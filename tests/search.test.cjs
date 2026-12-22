@@ -462,24 +462,31 @@ test('adaptive gap coding preserves page boundaries and rejects a corrupted nume
   assert.throws(()=>db.decodeNumbers(first,bad));
 });
 
-test('sparse building batches retain physical positions and avoid translated legacy offsets',async()=>{
+test('sparse relationship batches translate omitted positions before fetching and bound row buffers',async()=>{
   const db=companionContext(),table={tree:{}},idx={meta:{}};
-  const wanted={shared:new Map([[{start:0},new Set([15,91])],[{start:1000},new Set([8,99])]])};
+  const wanted=new Map([[1,new Set()]]);
+  wanted.shared=new Map([[{start:0},new Set([15,91])],[{start:1000},new Set([8,99])]]);
+  const batch=async omit=>{
+    idx.meta={segments:[...wanted.shared.keys()],omit};
+    return db.relationshipBatch(table,idx,wanted,0,idx.meta.segments.length);
+  };
   let calls=0;
   db.sparseRows=async(t,positions)=>{
     calls++;
     assert.equal(t,table);
-    assert.deepEqual(Array.from(positions),[15,91,1008,1099]);
+    assert.deepEqual(Array.from(positions),calls===1?[15,91,1008,1099]:[14,90,1097]);
     return positions.map(i=>[String(i)]);
   };
-  const rows=await db.buildingRows(table,idx,wanted);
+  const {rows}=await batch();
   assert.equal(rows.get(1008)[0],'1008');
   assert.equal(rows.get(91)[0],'91');
   assert.equal(rows.has(92),false);
-  assert.equal(await db.buildingRows(table,{meta:{omit:[1]}},wanted),undefined);
+  const translated=await batch([1,1008]);
+  assert.equal(translated.rows.get(1097)[0],'1097');
+  assert.equal(translated.rows.has(1007),false);
   wanted.shared.set({start:2000},new Set(Array.from({length:129},(_,i)=>i)));
-  assert.equal(await db.buildingRows(table,idx,wanted),undefined);
-  assert.equal(calls,1);
+  assert.equal((await batch()).rows,undefined);
+  assert.equal(calls,2);
 });
 
 test('portable display preferences select tables by name and exclude search state',()=>{
@@ -889,7 +896,7 @@ test('parallel digit terms keep column and conflict masks separate and reuse sco
   vm.runInContext(`
     laneIndexes=new Map([[5,idx]]);
     numberPool={lanes:[lane],pending:new Map(),owners:new Map([[seg,{slot:5,owner:0}]])};
-    globalThis.complete=d=>{numberPool.pending.get(d.ticket)(d);numberPool.pending.delete(d.ticket)}
+    globalThis.complete=d=>{numberPool.pending.get(d.ticket)?.(d);numberPool.pending.delete(d.ticket)}
   `,db);
   const verify=async blocked=>{
     const plan=db.persistentPlan({indexFile:idx},{qs:{all:'123 567'},custom:[]},{},{skip:new Set([1]),blocked});
@@ -980,7 +987,7 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
   vm.runInContext(`
     laneIndexes=new Map([[4,idx]]);
     numberPool={lanes:[lane,lane],pending:new Map(),owners:new Map(segs.map(s=>[s,{slot:4,owner:0}]))};
-    globalThis.complete=d=>{numberPool.pending.get(d.ticket)(d);numberPool.pending.delete(d.ticket)}
+    globalThis.complete=d=>{numberPool.pending.get(d.ticket)?.(d);numberPool.pending.delete(d.ticket)}
   `,db);
   const blocked=new Uint32Array(Math.ceil(meta.total/32)),hide=seg.start+33;
   blocked[hide>>>5]|=1<<(hide&31);
@@ -1034,9 +1041,9 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
     const query=plan({person:text},exact),get=schedule(query);
     await get(0);
     const [result]=db.intersectBatch(idx,[segments[0]],query);
-    assert.ok(result.verify);
+    assert.equal(result.verify,false);
     const test=db.makeTest({qs:{person:text},exact,custom:[]},m);
-    for(const [i,row] of rows.entries())if(test(row))assert.ok(!result.none&&result.mask[i>>>5]&(1<<(i&31)));
+    for(const [i,row] of rows.entries())assert.equal(!result.none&&!!(result.mask[i>>>5]&(1<<(i&31))),test(row));
   }
   db.pauseLane=true;
   const probing=db.initialNameHits([0],['משפחה','שם'],()=>true);
@@ -1078,7 +1085,7 @@ test('two-word probes respect selected sources, full-name tokens and omitted row
   vm.runInContext(`
     laneIndexes=new Map([[1,idx]]);
     numberPool={lanes:[lane,lane],pending:new Map(),owners:new Map([[idx.meta.segments[0],{owner:1,slot:1}]])};
-    globalThis.postMessage=d=>{numberPool.pending.get(d.ticket)(d);numberPool.pending.delete(d.ticket)};
+    globalThis.postMessage=d=>{numberPool.pending.get(d.ticket)?.(d);numberPool.pending.delete(d.ticket)};
   `,db);
   const words=['אהרן','משה'];
   assert.equal(await db.initialNameHits([0],words,()=>true),undefined);
@@ -1152,7 +1159,7 @@ test('UTF-8 dictionary masks match string search at every alignment and fall bac
   for(const n of [0,13,17,33,65,5013]){
     const keys=Array.from({length:n},(_,i)=>'a'.repeat(i%17)+words[i%words.length]).concat(words);
     const data=bytes(keys);
-    for(const chars of ['יעקב','אב','קב','א','ab','0123','123','abab','יעק','א'.repeat(64),'חסר'])for(const exact of [false,true]){
+    for(const chars of ['יעקב','אב','קב','א','ab','0123','123','abab','יעק','בית יעקב','א'.repeat(64),'חסר'])for(const exact of [false,true]){
       const ids=db.byteMatches(data,keys.length,{chars,exact});
       const expected=keys.flatMap((s,i)=>(exact?s===chars:s.includes(chars))?[i]:[]);
       assert.deepEqual([...ids],expected,chars+' '+n);
@@ -1161,7 +1168,10 @@ test('UTF-8 dictionary masks match string search at every alignment and fall bac
   for(const keys of [['א"יעקב','יעקב'],['יעקב','a\\b'],['a\nb','יעקב']]){
     assert.equal(db.byteMatches(bytes(keys),keys.length,{chars:'יעקב'}),undefined);
   }
-  assert.equal(db.byteMatches(bytes(words),words.length,{chars:'בית יעקב'}),undefined);
+  for(const edge of ['start','end']){
+    const expected=words.flatMap((s,i)=>(edge==='start'?s.startsWith('יעקב'):s.endsWith('יעקב'))?[i]:[]);
+    assert.deepEqual([...db.byteMatches(bytes(words),words.length,{chars:'יעקב',edge})],expected);
+  }
   assert.equal(db.byteMatches(bytes(words),words.length,{chars:'א'.repeat(65)}),undefined);
   assert.equal(db.byteMatches(bytes(words),words.length-1,{chars:'יעקב'}),undefined);
   const large=bytes(['א'.repeat(4194304),'יעקב','ירושלים']);
@@ -1340,4 +1350,128 @@ test('unfiltered merged scroll offsets are lazy and resume safely after cancella
   assert.equal(final.at(-1).pos+final.at(-1).offsets.at(-1),n-1);
   await db.peopleWindow(index,1,2);
   assert.equal(index.direct[1].view.total,n/2);
+});
+
+async function compareIndexedRows(cols,rows,queries){
+  const db=companionContext(),m=db.infer(cols),chunks=[];
+  const out={size:0,lex:[],shared:new Map(),write(b){chunks.push(b);this.size+=b.length}};
+  const ids=[m.first,m.last,m.city,m.address,m.person].filter(i=>i!=null);
+  const Segment=vm.runInContext('IndexSegment',db);
+  const b=new Segment(0,ids,true,null,false,m.phone,m);
+  b.append(rows,cols.length);
+  const seg=await b.store(out),file=await companion(new Blob(chunks));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const meta={version:3,numeric:true,compact:2,ids,lex:out.lex,segments:[seg],phoneColumn:m.phone,
+    nameColumns:db.nameMapping(m)};
+  const idx={meta,file,used:0,cache:new Map()};
+  for(const [qs,exact=false,custom=[],verify] of queries){
+    const msg={qs,exact,custom},test=db.makeTest(msg,m);
+    const plan=db.persistentPlan({indexFile:idx},msg,m);
+    assert.ok(plan,JSON.stringify(msg));
+    const [state]=db.intersectBatch(idx,[seg],plan);
+    if(verify!=null)assert.equal(state.verify,verify,JSON.stringify(msg));
+    assert.deepEqual(rows.map((r,i)=>!state.none&&!!(state.mask[i>>>5]&(1<<(i&31)))&&(!state.verify||test(r))),
+      rows.map(test),JSON.stringify(msg));
+    assert.equal(idx.used,[...idx.cache.values()].reduce((n,p)=>n+p.weight,0));
+  }
+}
+test('ordered split names cover compound names, edges, absent companions and isolated field masks',async()=>{
+  const rows=[['יוסף יעקב','כהן'],['יעקב','יוסף'],['יעקב',''],['','יעקב'],['יעקב','כהן לוי'],
+    ['יעקב','-'],['יוספי','יעקבי'],['יוסף יעקב','לוי כהן'],['יעקב','לוי'],['',''],['יעקב','null'],
+    ['יָעֲקֹב','משה כהן'],['יוסף','יעקב כהן'],['יעקב','יעקב'],['יעקב','נח']];
+  const cases=['יעקב','יוסף יעקב','יעקב כהן','יוסף יעקב כהן','יעקב יעקב','יעקב לוי כהן','קב כ','יוסף יעקב לוי כהן'];
+  await compareIndexedRows(['first','last'],rows,[
+    ...cases.flatMap(person=>[[{person}],[{person},true]]),
+    [{first:'יעקב',last:'כהן'}],[{first:'יעקב'}],[{first:'יעקב'},true],
+    [{},false,[{op:'exclude',index:0,v:'יעקב'}]],[{first:'יעקב'}],
+    [{},false,[{op:'blank',index:1,v:''}]],[{},false,[{op:'exclude',index:1,v:'חסר'}]],
+    [{},false,[{op:'prefix',index:0,v:'יעקב'}]],[{first:'יעקב',person:'יעקב כהן'}],
+    [{person:'יוסף יעקב'}],[{person:'יוסף יעקב',last:'כהן'}],
+    [{all:'"יוסף יעקב"'}],[{all:'"יעקב יעקב"'}]]);
+  await compareIndexedRows(['fullname','notes'],[['יעקב יוסף',''],['יוסף יעקב',''],['יעקב','יוסף']],
+    [[{person:'יוסף יעקב'},false,[],true],[{all:'"יוסף יעקב"'},false,[],true]]);
+});
+test('phrase proofs require the same column and preserve unrelated matches in free search',async()=>{
+  await compareIndexedRows(['first','last','notes'],[['יוסף יעקב','כהן',''],['יעקב','יוסף',''],['יוסף','כהן','יעקב יוסף']],
+    [[{all:'"יוסף יעקב"'},false,[],true],[{all:'יוסף יעקב'}],[{all:'"יעקב יוסף"'}]]);
+  await compareIndexedRows(['first','notes'],[['בית יעקב',''],['','בית'],['יעקב','']],
+    [[{all:'"בית יעקב"'},false,[],false]]);
+});
+test('dense numeric filters honor exact, prefix, substring and unscoped lookalike tokens',async()=>{
+  const cols=['apartment','phone','notes'];
+  const rows=[['12','0501234567','X12'],['120','501234567','X12'],['012','+972-50-123-4567','X12'],['0','123','X12']];
+  await compareIndexedRows(cols,rows,[
+    [{phone:'0501234567'},true],[{phone:'501234567'},true],[{phone:'501'},true],[{phone:'501'}],
+    [{apartment:'12'},true,[],false],[{apartment:'12'},false,[],false],
+    [{},false,[{op:'blank',index:0,v:''}],false],
+    ...['prefix','equal','contains','exclude'].map(op=>[{},false,[{index:0,v:'12',op}],false])]);
+  await compareIndexedRows(cols,[...rows,['12ב','0501234567;123','']],
+    [[{apartment:'12'},false,[],true],[{phone:'0501234567'},true,[],true]]);
+});
+test('age masks respect birthdays, leap dates, invalid values and the original parser fallback',async()=>{
+  const db=companionContext();
+  const dates=['2000-02-29','1900-02-29','2001-03-01','2001-02-28','1901/07/04','2029-01-01','2001-02-30','1999-00-01'];
+  const today=new Date(2026,1,28,12);
+  for(const n of [1,8,33,1025]){
+    const values=Array.from({length:n},(_,i)=>dates[i%dates.length]);
+    for(const flat of [true,false]){
+      const buf=new Uint8Array(n*(flat?11:10));
+      for(const [row,v] of values.entries())for(let j=0;j<10;j++)buf[flat?row*11+j:j*n+row]=v.charCodeAt(j);
+      for(const age of [0,24,25,26,125,126]){
+        const mask=new Uint32Array(Math.ceil(n/32));
+        assert.equal(db.dateMatches(buf,flat?1:n,flat?11:1,{year:2026-age,md:228},mask),true);
+        assert.deepEqual(values.map((_,i)=>!!(mask[i>>>5]&(1<<(i&31)))),values.map(v=>db.ageOf(v,today)===String(age)));
+      }
+    }
+  }
+  const queries=[[{age:'26'}],[{age:'25'}],[{age:'0'}]];
+  await compareIndexedRows(['birth_date'],dates.map(v=>[v]),queries);
+  await compareIndexedRows(['birth_date'],[...dates,'01/03/2000',''].map(v=>[v]),queries);
+});
+test('projection restores original column positions and grouped reads leave full records intact',()=>{
+  const db=vm.createContext({FileReaderSync:class{},VFS:{Base:class{}},str:v=>v==null?'':String(v)});
+  vm.runInContext(read('web/disk.js'),db);
+  const data=[99,'one',null,42];
+  const subset=db.restoreProjection(data,[9,0,3],1);
+  assert.equal(subset[9],'one');assert.equal(subset[0],'');assert.equal(subset[3],'42');
+  assert.equal(2 in subset,false);
+  assert.deepEqual(Array.from(db.restoreProjection(data,null,1)),['one','','42']);
+  assert.deepEqual(data,[99,'one',null,42]);
+});
+
+test('warmed word batches obey their budget and skip missing terms without hiding later matches',async()=>{
+  const db=companionContext();
+  vm.runInContext(read('web/parallel.js'),db);
+  const m=db.infer(['first','last','notes']),ids=[0,1],buffers=[];
+  const out={size:0,shared:new Map(),lex:[],write(b){buffers.push(b);this.size+=b.length}};
+  const Segment=vm.runInContext('IndexSegment',db);
+  const builder=new Segment(0,ids,true,null,false,null,m);
+  builder.append(Array.from({length:4600},(_,i)=>[i===5?'שמואל':'שם'+i,i===5?'מאיר':'בדיקה','הערה'+i]),3);
+  const seg=await builder.store(out),file=await companion(new Blob(buffers));
+  file.localBase='local';
+  file.slice=(at,end)=>({offset:at,size:end-at});
+  file.readRanges=async slices=>Buffer.concat(slices.map(s=>file.bytes.slice(s.offset,s.offset+s.size)));
+  const meta={version:3,compact:2,total:4600,ids,lex:out.lex,segments:[seg]};
+  const idx={meta,file,cache:new Map(),used:0,byStart:new Map([[0,seg]]),
+    keyRoom:1048576,keyBytes:new Map(),pageRoom:1048576,packed:new Map(),expanded:new Map()};
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  await db.warmSegment(idx,seg,new Set(),0);
+  await db.warmPostings(idx,seg,0);
+  assert.ok(idx.keyRoom<1048576&&idx.keyRoom>=0);
+  assert.equal(idx.pageRoom,1048576-Object.values(seg.parts).reduce((n,p)=>n+db.postingWeight(seg,p),0));
+  assert.ok(idx.expanded.has(seg.parts[-1]));
+  db.idx=idx;db.requestedBytes=0;db.performance=performance;db.postMessage=d=>db.answer=d;
+  vm.runInContext('laneIndexes=new Map([[3,idx]])',db);
+  const run=async words=>{
+    const msg={slot:3,start:0,ticket:1,queries:words.map((text,i)=>({text,i,required:true}))};
+    msg.ahead=db.readWordAhead(msg);
+    await db.wordMessage(msg);
+    return db.answer;
+  };
+  assert.equal((await run(['נעדר','שמואל'])).empty,true);
+  const note=await run(['הערה4599']);
+  assert.equal(note.matches[0].mask[4599>>>5],1<<(4599&31));
+  const ok=await run(['שמואל','מאיר']);
+  for(const {mask} of ok.matches)assert.equal(mask[0],32);
+  assert.equal((await run(['בת','שבע'])).empty,true);
 });
