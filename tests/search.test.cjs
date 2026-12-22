@@ -1475,3 +1475,88 @@ test('warmed word batches obey their budget and skip missing terms without hidin
   for(const {mask} of ok.matches)assert.equal(mask[0],32);
   assert.equal((await run(['בת','שבע'])).empty,true);
 });
+
+test('dense Hebrew and ASCII dictionaries preserve ordinals, boundaries and repeats',()=>{
+  const keys=['',...Array.from({length:526},(_,i)=>
+    'א'.repeat(i%33)+['בת שבע','שמואל מאיר','שמו 32','מאיר מאיר','תא','a32z'][i%6]+i),'ת','אאא'];
+  const bytes=Buffer.from(JSON.stringify(keys));
+  const dense=ctx.denseKeys(bytes,keys.length);
+  assert.ok(dense&&dense.weight<=bytes.length);
+  for(const chars of ['בת','שבע','שמואל','שמו 32','מאיר','ת','תא','3','32','a32','אא','aa','é','À','']){
+    for(const [edge,exact] of chars?[[null,true],['start',false],['end',false],[null,false]]:[['blank',true],['missing',false]]){
+      const accept=edge==='missing'||edge==='blank'?k=>!k:ctx.fieldMatch(chars,exact,edge);
+      const want=keys.flatMap((key,i)=>accept(key)?[i]:[]);
+      assert.deepEqual(Array.from(ctx.denseMatches(dense,keys.length,{chars,edge,exact})),want);
+    }
+  }
+  for(const key of ['שם"משפחה','א\\א','abc\n','testé','אֶ','漢字']){
+    assert.equal(ctx.denseKeys(Buffer.from(JSON.stringify([key])),1),undefined);
+  }
+  assert.equal(ctx.denseKeys(bytes,keys.length+1),undefined);
+});
+test('integer substring scans and resident pair masks exclude the sentinel and preserve zeroes',()=>{
+  const db=companionContext();
+  const ids=['0','1','00','001','10','000000000','011111112','352003209','999999999','',
+    ...Array.from({length:1500},(_,i)=>String(i*616011%1e9).padStart(i%10,'0'))];
+  const column=db.idColumn(Uint32Array.from(ids,id=>id?Number('1'+id):0));
+  const n=ids.length,stride=Math.ceil(n/32),bits=new Uint32Array(stride*100);
+  column.addPairs(bits,stride);
+  for(const q of [...Array.from({length:100},(_,i)=>String(i).padStart(2,'0')),
+    '0','1','999999999','00000','000000000','5200','123','101','003209','12a','+']){
+    const mask=new Uint32Array(stride);
+    column.scan(q,mask);
+    for(let i=0;i<n;i++){
+      const expected=ids[i].includes(q);
+      assert.equal(!!(mask[i>>>5]&(1<<(i&31))),expected);
+      if(q.length===2)assert.equal(!!(bits[+q*stride+(i>>>5)]&(1<<(i&31))),expected);
+    }
+  }
+});
+test('two-digit free search respects a changed address mask and falls back when room is exhausted',()=>{
+  const db=companionContext(),n=65,bytes=400*Math.ceil(n/32);
+  const a={width:9,column:4},b={width:9,column:'both'};
+  const seg={n,digits:[a,b]},state={seg},first=new Uint32Array(n),second=new Uint32Array(n);
+  first[0]=132;first[64]=132;second[32]=132;
+  const idx={resident:new Map([[a,db.idColumn(first)],[b,db.idColumn(second)]]),room:bytes-1};
+  db.warmPairs(idx,seg);
+  assert.equal(seg.pairs,undefined);
+  idx.room=bytes;
+  db.warmPairs(idx,seg);
+  assert.equal(idx.room,0);
+  assert.equal(seg.pairs.members.size,2);
+  const get=q=>{
+    const mask=new Uint32Array(3);
+    db.freeNumbers(idx,[state],{raw:'32',alias:'',...q},new Map([[state,mask]]));
+    return Array.from(mask);
+  };
+  assert.deepEqual(get({}),[1,1,1]);
+  const hidden={skip:new Set([4])};
+  assert.deepEqual(get({hidden}),[0,1,0]);
+  assert.deepEqual(Array.from(hidden.address),[1,0,1]);
+  assert.deepEqual(get({field:4}),[1,0,1]);
+});
+
+test('concurrent numeric and dictionary reads own their bytes and cancellation tickets',async()=>{
+  const db=companionContext();
+  Object.assign(db,{AbortController,performance,requestedBytes:0});
+  vm.runInContext(read('web/parallel.js'),db);
+  const pending=new Map(),answers=[];
+  db.postMessage=m=>answers.push(m);
+  const bytes=Buffer.from('305272');
+  const part={width:2,at:0,len:6,plain:6,column:'both',crc:db.indexCheck(bytes)};
+  const file={size:6,slice:()=>({}),readRanges:(_,signal)=>new Promise((resolve,reject)=>{
+    signal.addEventListener('abort',()=>reject(new Error('cancelled')));
+    pending.set(pending.size,resolve);
+  })};
+  db.idx={file,cache:new Map(),resident:new Map(),room:0,byStart:new Map([[0,{n:3,digits:[part]}]])};
+  vm.runInContext('laneIndexes=new Map([[2,idx]])',db);
+  const run=(ticket,raw)=>db.numericMessage({ticket,slot:2,start:0,op:'digitSearch',requests:[{i:0,raw,alias:''}]});
+  const a=run(5,'32'),b=run(6,'07'),c=run(7,'52');
+  vm.runInContext('cancelledThrough=5; stopWordReads(5); requestedBytes+=15000',db);
+  pending.get(2)(bytes);
+  await c;
+  pending.get(1)(bytes);
+  await Promise.all([a,b]);
+  assert.deepEqual(answers.map(m=>[m.ticket,m.bytes,m.matches[0].mask[0]]),[[7,6,4],[6,6,2]]);
+  assert.equal(vm.runInContext('wordReads.size',db),0);
+});
