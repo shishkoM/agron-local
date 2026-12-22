@@ -148,7 +148,7 @@ async function learnCount(s,count){
 }
 // Service viewport and page requests between scan batches, on the same SQLite
 // connection. Never read past the stable prefix already announced to the UI.
-let streaming=null;
+let streaming=null,readingLinks=false;
 async function serviceViews(stream){
   if(!stream||stream!==streaming)return;
   for(const request of stream.pending.splice(0)){
@@ -204,13 +204,15 @@ async function search(msg,token){
     const wanted=relevantLinks(msg,m),test=relationTest(link,msg.item,m),data=[];
     const start=msg.offset||0;
     path='relations';
-    let shown=0,batchEnd=0;
+    let shown=0,batchEnd=0,neighbors;
     for(let segment=0;segment<idx.meta.segments.length;segment++){
       if(!active())return;
       const seg=idx.meta.segments[segment];
       if(segment===batchEnd){
         batchEnd=Math.min(segment+32,idx.meta.segments.length);
         prepareLinks(idx,wanted,segment,batchEnd);
+        neighbors=link==='building'?await buildingRows(table,idx,wanted):null;
+        if(!active())return;
       }
       let candidates=relationRows(idx,seg,wanted);
       const omit=idx.meta.omit;
@@ -221,19 +223,21 @@ async function search(msg,token){
         let end=first+1;
         while(end<candidates.length&&candidates[end]-candidates[end-1]<=3&&candidates[end]-candidates[first]<128)end++;
         const base=seg.start+candidates[first];
-        const rows=await portion(table,base,seg.start+candidates[end-1]+1-base);
+        const last=seg.start+candidates[end-1];
+        const buffered=neighbors?.has(base)&&neighbors.has(last);
+        const rows=buffered?null:await portion(table,base,last+1-base);
         if(!active())return;
         const offsets=[];
         const begin=total;
         for(;first<end;first++){
-          const i=seg.start+candidates[first],row=rows[i-base];inspected++;
+          const i=seg.start+candidates[first],row=buffered?neighbors.get(i):rows[i-base];inspected++;
           if(!row)problem('הרשומות השתנו בזמן הקריאה. טענו שוב את הקובץ.');
           if(!test(row,i))continue;
           if(total>=start&&data.length<msg.limit)data.push({s,i,row});
           total++;offsets.push(i-base);
         }
         if(offsets.length){
-          hits.push({s,begin,pos:base,n:offsets.length,offsets:offsets.length===rows.length?null:Uint16Array.from(offsets)});
+          hits.push({s,begin,pos:base,n:offsets.length,offsets:offsets.length===last+1-base?null:Uint16Array.from(offsets)});
           if(!start&&data.length>shown&&(!shown||data.length===msg.limit||performance.now()-t>30)){
             shown=data.length;send({tag:'relPreview',total,data});
           }
@@ -435,8 +439,10 @@ async function process(msg,token){
   }
   if(msg.op==='demo'){matrix('נתוני דוגמה',msg.data);ready()}
   if(msg.op==='search'){
+    if(msg.link)readingLinks=true;
     try{await search(msg,token)}
     finally{
+      if(msg.link)readingLinks=false;
       if(!msg.link&&streaming?.token===token){
         const last=streaming;
         while(last.pending.length&&last===streaming&&token===generation)await serviceViews(last);

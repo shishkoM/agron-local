@@ -460,3 +460,23 @@ test('adaptive gap coding preserves page boundaries and rejects a corrupted nume
   bad[0]^=1;
   assert.throws(()=>db.decodeNumbers(first,bad));
 });
+
+test('sparse building batches retain physical positions and avoid translated legacy offsets',async()=>{
+  const db=companionContext(),table={tree:{}},idx={meta:{}};
+  const wanted={shared:new Map([[{start:0},new Set([15,91])],[{start:1000},new Set([8,99])]])};
+  let calls=0;
+  db.sparseRows=async(t,positions)=>{
+    calls++;
+    assert.equal(t,table);
+    assert.deepEqual(Array.from(positions),[15,91,1008,1099]);
+    return positions.map(i=>[String(i)]);
+  };
+  const rows=await db.buildingRows(table,idx,wanted);
+  assert.equal(rows.get(1008)[0],'1008');
+  assert.equal(rows.get(91)[0],'91');
+  assert.equal(rows.has(92),false);
+  assert.equal(await db.buildingRows(table,{meta:{omit:[1]}},wanted),undefined);
+  wanted.shared.set({start:2000},new Set(Array.from({length:129},(_,i)=>i)));
+  assert.equal(await db.buildingRows(table,idx,wanted),undefined);
+  assert.equal(calls,1);
+});

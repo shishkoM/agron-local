@@ -274,10 +274,10 @@ function warmDigits(){
   let at=0;
   const next=()=>{
     if(cycle!==warmCycle||at===steps.length)return;
-    if(!streaming&&!writingIndex){
+    if(!streaming&&!readingLinks&&!writingIndex){
       try{steps[at++]()}catch{} // A foreground read will report corrupt pages.
     }
-    setTimeout(next,streaming||writingIndex?200:4);
+    setTimeout(next,streaming||readingLinks||writingIndex?200:4);
   };
   if(steps.length)setTimeout(next,8);
 }

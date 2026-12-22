@@ -276,6 +276,19 @@ function sharedLinks(idx,wanted,segments){
   }
   idx.readAhead=null;
 }
+// A building can have dozens of residents scattered across distant
+// SQLite leaves. Read the current batch together, still verifying each
+// row against the selected address. Larger batches keep streaming.
+async function buildingRows(table,idx,wanted){
+  if(!table.tree||!wanted.shared?.size||idx.meta.omit?.length)return;
+  const positions=[];
+  for(const [seg,rows] of wanted.shared){
+    if(positions.length+rows.size>128)return;
+    for(const row of rows)positions.push(seg.start+row);
+  }
+  const data=await sparseRows(table,positions);
+  if(data)return new Map(positions.map((pos,i)=>[pos,data[i]]));
+}
 function prepareLinks(idx,wanted,from,end){
   if(idx.meta.compact>=2&&wanted.size){
     sharedLinks(idx,wanted,idx.meta.segments.slice(from,end));
