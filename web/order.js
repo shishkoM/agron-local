@@ -63,7 +63,7 @@ function orderValue(text,kind){
 // field or a numeric identity does not require retrieving the source records.
 function orderFromIndex(table,column,kind,add){
   const idx=table.indexFile;
-  if(!idx||idx.meta.version!==2||kind==='person'||kind==='age')return false;
+  if(!idx||idx.meta.version<2||kind==='person'||kind==='age')return false;
   const {segments,omit}=idx.meta;
   if(omit?.length){
     const emit=add;

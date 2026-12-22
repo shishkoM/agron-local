@@ -439,6 +439,7 @@ function reset(){
   resetTiming();
   $('q').value='';$('exact').checked=false;
   for(const a of $('dynamic').querySelectorAll('input'))a.value='';
+  hideEmptyFilters();
   if($('dynamic').children.length)empty($('custom'));
   else $('custom').querySelectorAll('.more').forEach(w=>{w.querySelector('input').value='';w.querySelector('input').hidden=false;w.querySelectorAll('select')[1].value='contains'});
   $('dynamic').scrollLeft=0;
@@ -480,7 +481,7 @@ $('speedDetails').onclick=()=>{
   const m=measurement;if(!m||m.end==null)return;
   const {path,inspected,bytes}=m.stats||{};
   const method={diskIndex:'אינדקס קבוע בכונן',diskCheck:'אינדקס קבוע ואימות מול המאגר',hebrew:'סריקה מהירה בעברית',index:'אינדקס זמני בעברית',repeat:'תוצאות שמורות בזיכרון',narrow:'צמצום תוצאות קודמות',memory:'עמודות בזיכרון',mixed:'שילוב שיטות',scan:'סריקה'}[path]||'סריקה';
-  const lines=['אגרון מקומי · גרסה 12',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
+  const lines=['אגרון מקומי · גרסה 13',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
     m.first==null?'לא נמצאו התאמות':'תוצאה ראשונה — '+elapsed(m.first),
@@ -807,7 +808,7 @@ function details(pos,selected=null,goBack=null,view=null,member=0){
     picker.onchange=()=>details(pos,group,goBack,view,Number(picker.value));
     label.append(picker);body.append(label);
   }
-  const title=displayName(r,m)||v('place')||home(r,m)||r.find(Boolean)||'רשומה';
+  const title=displayName(r,m)||v('place')||home(r,m)||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
   const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
   addLinks(item,reopen);
   if(v('booth')||v('place')||v('dest')){
@@ -821,15 +822,15 @@ function details(pos,selected=null,goBack=null,view=null,member=0){
   if(dbs.length>1)anotherSource(item);
   const parts=[];
   const add=(key,val)=>{
-    if(!val||/^null$/i.test(val))return;
+    if(!hasCellValue(val))return;
     parts.push(key+' — '+val);
     const a=el('div','cardline');a.append(el('span',null,key),textLine('b',val),btn('','square',()=>copyText(val),'copy','העתקת '+key));body.append(a);
   };
   meta.cols.forEach((c,i)=>{
     if(i===m.age)return;
-    const k=Object.keys(m).find(k=>m[k]===i)||c.toLowerCase(),shown=displayField(k,r[i]);
+    const k=m.number===i?'number':Object.keys(m).find(k=>m[k]===i)||c.toLowerCase(),shown=displayField(k,r[i]);
     add(labelFor(c,m,i),shown);
-    if(shown&&shown!==r[i]&&k!=='gender')add('כפי שנשמר בקובץ',r[i]);
+    if(shown&&shown!==r[i]&&k!=='gender'&&k!=='number')add('כפי שנשמר בקובץ',r[i]);
     if(i===m.born||i===m.death){
       add(i===m.born?'תאריך לידה עברי':'תאריך פטירה עברי',hebrew(r[i]));
       if(i===m.born){

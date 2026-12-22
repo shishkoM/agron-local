@@ -26,13 +26,55 @@ function columnSelection(hits,sources){
   }
   return masks;
 }
+// An ordered result consists of disjoint source-position blocks. Probe
+// sparse columns through those blocks, including other members of a person.
+function hitProbe(hits){
+  const blocks=new Map(),index=hits.people;
+  for(const hit of hits){
+    if(!blocks.has(hit.s))blocks.set(hit.s,[]);
+    blocks.get(hit.s).push(hit);
+  }
+  function match(s,i){
+    const list=blocks.get(s);
+    if(!list)return false;
+    let lo=0,hi=list.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(list[mid].pos<=i)lo=mid+1;else hi=mid;
+    }
+    if(!lo)return false;
+    const {pos,n,offsets}=list[lo-1];
+    return offsets?offsets.includes(i-pos):i-pos<n;
+  }
+  return (s,i)=>{
+    if(match(s,i))return true;
+    if(index?.columns[s]==null)return false;
+    const id=index.starts[s]+i;
+    if(!index.next[id])return false;
+    for(let r=index.next[id]-1;r!==id;r=index.next[r]-1){
+      const other=sourceAt(index.starts,r);
+      if(match(other,r-index.starts[other]))return true;
+    }
+    return false;
+  };
+}
 function columnSeeds({sources,ports,direct,serial:request}){
   if(!direct&&request!==serial){
     for(const port of ports){port.postMessage(null);port.close()}
     return;
   }
-  const masks=direct?null:columnSelection(results,sources);
-  sources.forEach(({s,id,label},i)=>provideIndexSource({s,id,label,port:ports[i],probe:true,selection:masks?.get(s)}));
+  let probe;
+  const scan=[];
+  sources.forEach(({s,id,label,fields,age},i)=>{
+    const sparse=collections[s]?.indexFile?.meta.sparse;
+    if(!direct&&!age&&sparse&&fields.every(([col])=>Array.isArray(sparse[col]))){
+      probe??=hitProbe(results);
+      const keys=fields.filter(([col])=>sparse[col].some(pos=>probe(s,pos))).map(([,key])=>key);
+      ports[i].postMessage({filled:keys});ports[i].close();
+    }else scan.push({s,id,label,port:ports[i]});
+  });
+  const masks=direct||!scan.length?null:columnSelection(results,scan);
+  for(const source of scan)provideIndexSource({...source,probe:true,selection:masks?.get(source.s)});
 }
 async function* selectedBlocks(table,ids){
   if(!table.selection){
@@ -55,6 +97,7 @@ async function* selectedBlocks(table,ids){
 async function checkColumns({sources,ports}){
   for(const [i,{s,fields,age}] of sources.entries()){
     const t=await readSeed(ports[i]);
+    if(t.filled){postMessage({tag:'filled',s,keys:t.filled});continue}
     const pending=new Map();
     for(const [column,key] of fields){
       if(!pending.has(column))pending.set(column,[]);

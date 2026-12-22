@@ -56,7 +56,7 @@ async function convertTable(t,file,m,identity){
     pieces.push(new Blob([b]));this.size+=b.byteLength;
   }};
   out.write(idxEncoder.encode(indexMagic));
-  const meta={version:2,identity,compact:1,numeric:true,ids,relations,linksOnly:false,
+  const meta={version:3,identity,compact:2,numeric:true,ids,relations,linksOnly:false,
     phoneColumn:m.phone??null,numberColumn:m.number??null,nameColumns:nameMapping(m),
     populated:t.cols.map(()=>false),segments:[],lex:out.lex};
   const omit=[],lexMap=new Map();

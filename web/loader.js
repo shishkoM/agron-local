@@ -10,7 +10,7 @@ const clean=v=>String(v??'').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\x0
 let collections=[],warnings=[];
 const problem=message=>{throw new Error('!'+message)};
 const labels={name:'שם מלא',first:'שם פרטי',last:'שם משפחה',phone:'טלפון',email:'דוא״ל',city:'עיר',address:'כתובת',org:'ארגון',role:'תפקיד',group:'קבוצה',birthday:'תאריך לידה',notes:'הערות'};
-const str=v=>v==null?'':v instanceof Uint8Array?'[קובץ בינארי]':typeof v==='object'?JSON.stringify(v):clean(v);
+const str=v=>v==null?'':v instanceof Uint8Array?(v.length?'[קובץ בינארי]':''):typeof v==='object'?JSON.stringify(v):clean(v);
 function readRows(label,keys,rows){
   if(!rows.length)problem('לא נמצאו רשומות.');
   let n=keys.length;

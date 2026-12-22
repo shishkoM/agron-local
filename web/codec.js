@@ -180,7 +180,14 @@ async function sharedLexicon(out,keys){
   const prev=out.shared.get(tag);
   if(prev&&prev.text===text)return prev.id;
   const [data,z]=compactBytes(bytes),id=out.lex.length;
-  out.lex.push({at:out.size,len:data.length,crc:sum,raw:z?bytes.length:0});
+  const chars=new Set();
+  for(const key of keys){
+    if(typeof key!=='string'){chars.clear();break}
+    for(const c of key)chars.add(c);
+    if(chars.size>120)break;
+  }
+  out.lex.push({at:out.size,len:data.length,crc:sum,raw:z?bytes.length:0,
+    chars:chars.size&&chars.size<=120?[...chars].join(''):undefined});
   if(out.shared.size>48)out.shared.clear();
   if(text.length<3000000)out.shared.set(tag,{text,id});
   await out.write(data);return id;

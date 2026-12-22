@@ -73,16 +73,22 @@ function lookupNumbers(idx,states,ranges){
   const jobs=[];
   for(const state of states){
     const {seg}=state;
-    for(const part of seg.numbers){
+    for(const part of state.pages||seg.numbers){
       if(!ranges.some(([a,b])=>a<=part.max&&b>=part.min))continue;
       const apply=values=>{
-        for(const v of values){
-          const key=Math.floor(v/idStride);
-          if(!ranges.some(([a,b])=>key>=a&&key<=b))continue;
-          const row=v%idStride;
-          checkIndex(Number.isInteger(row)&&row>=0&&row<seg.n);
-          state.mask??=new Uint32Array(Math.ceil(seg.n/32));
-          state.mask[row>>>5]|=1<<(row&31);
+        for(const [low,high] of ranges){
+          if(low>part.max||high<part.min)continue;
+          let lo=0,hi=values.length;
+          while(lo<hi){
+            const mid=(lo+hi)>>>1;
+            if(values[mid]<low*idStride)lo=mid+1;else hi=mid;
+          }
+          for(;lo<values.length&&values[lo]<(high+1)*idStride;lo++){
+            const row=values[lo]%idStride;
+            checkIndex(Number.isInteger(row)&&row>=0&&row<seg.n);
+            state.mask??=new Uint32Array(Math.ceil(seg.n/32));
+            state.mask[row>>>5]|=1<<(row&31);
+          }
         }
       };
       if(idx.cache.has(part))apply(idx.cache.get(part).values);
@@ -114,6 +120,18 @@ class IndexSegment{
     for(const id of ids){
       if(numeric&&id===mapping.person&&id!==mapping.first&&id!==mapping.last)continue;
       const g=new PostingGroup(id,this);this.groups.set(id,g);this.fields[id]=g;
+    }
+    if(numeric&&this.links){
+      // Use each numeric column once, including for reverse family lookups.
+      this.routes=new Map();
+      this.links.shared=this;
+      this.addressFields=this.links.address&&addressColumns.every(k=>this.fields[mapping[k]]);
+      for(const [key,domain] of [['key',1],['parent1',2],['parent2',2],['spouse',3],['kids',4]]){
+        const col=mapping[key];
+        if(col==null||this.fields[col]||col===phoneColumn||col===mapping.person)continue;
+        if(!this.routes.has(col))this.routes.set(col,{domains:[],values:[]});
+        this.routes.get(col).domains.push(domain);
+      }
     }
   }
   append(rows,nCols,projection){
@@ -153,6 +171,18 @@ class IndexSegment{
       if(this.formatted)desc.formatted=true;
       await storeIdentityPages(desc,Float64Array.from(this.identities).sort(),out);
     }
+    if(this.addressFields)desc.addressFields=true;
+    if(this.routes){
+      for(const [col,{domains,values,prefix}] of this.routes){
+        if(col===this.mapping.number){
+          desc.numberDomains=domains;
+        }else if(values.length){
+          const route={domains,prefix};
+          await storeIdentityPages(route,Float64Array.from(values).sort(),out);
+          (desc.routes??=[]).push(route);
+        }
+      }
+    }
     if(this.links)desc.links=await this.links.store(out);
     return desc;
   }
@@ -185,20 +215,26 @@ async function buildPersistent(msg){
     const ids=[...new Set(idxFields.map(k=>msg.mapping[k]).filter(x=>Number.isInteger(x)&&x>=0&&x<t.cols.length))];
     const relations=msg.relations===false?null:linkMapping(msg.mapping);
     const linksOnly=!!msg.linksOnly&&!!relations;
-    const meta={version:2,identity,total:0,segments:[],keys:[],numeric:!!msg.numeric&&!linksOnly,ids:linksOnly?[]:ids,lex:out.lex,relations,linksOnly,phoneColumn:msg.mapping.phone??null};
-    meta.compact=meta.numeric?1:0;
+    const meta={version:3,identity,total:0,segments:[],keys:[],numeric:!!msg.numeric&&!linksOnly,ids:linksOnly?[]:ids,lex:out.lex,relations,linksOnly,phoneColumn:msg.mapping.phone??null};
+    meta.compact=meta.numeric?2:0;
     meta.nameColumns=nameMapping(msg.mapping);
     meta.numberColumn=msg.mapping.number??null;
     meta.populated=t.cols.map(()=>false);
-    const unseen=new Set(t.cols.keys());
+    // Only store row positions for very sparse fields. A filtered view
+    // can then decide whether to show them without a second full scan.
+    const sparse=new Map(t.cols.map((_,i)=>[i,[]]));
     await out.write(idxEncoder.encode(indexMagic));
     let last=0;
     const raw={qs:{},custom:[],building:true};
     for await(const {data,pos} of searchBlocks(t,null,raw,{},true)){
       checkBuild(job);
       if(!data||pos!==total)problem('הקריאה נקטעה לפני סיום הטבלה.');
-      for(const col of unseen)if(data.some(row=>hasCellValue(row[col]))){
-        meta.populated[col]=true;unseen.delete(col);
+      for(const [col,positions] of sparse){
+        for(let i=0;i<data.length;i++)if(hasCellValue(data[i][col])){
+          meta.populated[col]=true;
+          if(positions.length===128){sparse.delete(col);break}
+          positions.push(pos+i);
+        }
       }
       if(!segment)segment=new IndexSegment(pos,meta.ids,meta.numeric,relations,linksOnly,meta.phoneColumn,msg.mapping);
       segment.append(data,t.cols.length);total+=data.length;
@@ -211,6 +247,7 @@ async function buildPersistent(msg){
     meta.linkDirs=await storeLinkDirs(out);
     if(t.count!=null&&total!==t.count||await indexIdentity(t)!==identity)problem('הקובץ השתנה במהלך ההכנה. פתחו אותו מחדש.');
     meta.total=total;
+    meta.sparse=Object.fromEntries([...sparse].filter(([,rows])=>rows.length&&rows.length*8<total));
     if(t.keys)for(const [pos,id] of t.keys)if(pos%batchSize===0&&pos<total)meta.keys.push([pos,String(id)]);
     // A final anchor also proves whether the last partial block has gaps.
     if(t.keySQL&&total&&(total-1)%batchSize){
@@ -247,9 +284,9 @@ function indexHeader(file){
 }
 function readIndex(file){
   const {meta,end}=indexHeader(file);
-  checkIndex((meta.version===idxVersion||meta.version===2)&&Array.isArray(meta.segments)&&Array.isArray(meta.ids)&&Array.isArray(meta.keys));
+  checkIndex((meta.version===idxVersion||meta.version===2||meta.version===3)&&Array.isArray(meta.segments)&&Array.isArray(meta.ids)&&Array.isArray(meta.keys));
   const blocks=[];
-  if(meta.version===2){
+  if(meta.version>=2){
     checkIndex(Array.isArray(meta.lex));
     for(const lex of meta.lex){
       checkIndex(Number.isSafeInteger(lex.len)&&lex.len>0&&lex.info==null);
@@ -267,8 +304,8 @@ function readIndex(file){
     checkIndex(seg.start===pos&&Number.isSafeInteger(seg.n)&&seg.n>0&&seg.n<=524288);
     pos+=seg.n;
     for(const p of Object.values(seg.parts)){
-      checkIndex(Number.isInteger(p.size)&&p.size>0&&Number.isInteger(p.info)&&p.info>0&&(meta.version===2?Number.isInteger(p.plain)&&p.plain>=p.size&&p.plain<=536870912&&p.len<=p.plain:p.len>=p.size));
-      if(meta.version===2)checkIndex(Number.isInteger(p.lex)&&!!meta.lex[p.lex]);
+      checkIndex(Number.isInteger(p.size)&&p.size>0&&Number.isInteger(p.info)&&p.info>0&&(meta.version>=2?Number.isInteger(p.plain)&&p.plain>=p.size&&p.plain<=536870912&&p.len<=p.plain:p.len>=p.size));
+      if(meta.version>=2)checkIndex(Number.isInteger(p.lex)&&!!meta.lex[p.lex]);
       else checkIndex(p.lex==null&&p.info>p.size*8);
       blocks.push(p);
     }
@@ -280,17 +317,29 @@ function readIndex(file){
         blocks.push(p);
       }
     }
-    if(seg.numbers){
-      checkIndex(Array.isArray(seg.numbers));
-      for(const p of seg.numbers){
-        if(meta.compact)checkIndex(Number.isInteger(p.count)&&p.count>0&&p.count<=idPageSize&&p.len<=p.plain&&p.plain<=idPageSize*9);
+    const validDomains=items=>Array.isArray(items)&&items.length<=5&&items.every(id=>Number.isInteger(id)&&id>=1&&id<=4);
+    if(seg.numberDomains)checkIndex(meta.compact>=2&&seg.numbers&&validDomains(seg.numberDomains));
+    if(seg.routes)checkIndex(meta.compact>=2&&Array.isArray(seg.routes)&&seg.routes.length<=5);
+    if(seg.addressFields)checkIndex(meta.compact>=2&&hasAddress(meta.relations)&&addressColumns.every(k=>seg.parts[meta.relations[k]]));
+    for(const group of [seg,...seg.routes||[]]){
+      if(group!==seg)checkIndex(typeof group.prefix==='string'&&/^[a-z]{0,8}$/.test(group.prefix)&&validDomains(group.domains));
+      if(!group.numbers&&group===seg)continue;
+      checkIndex(Array.isArray(group.numbers));
+      let prior=0,count=0;
+      for(const p of group.numbers){
+        if(meta.compact){
+          count+=p.count;
+          checkIndex(Number.isInteger(p.count)&&p.count>0&&p.count<=idPageSize&&p.len<=p.plain&&p.plain<=idPageSize*9&&
+            count<=seg.n&&p.min>=prior&&p.max<2000000000);
+          prior=p.max;
+        }
         else checkIndex(p.len%8===0&&p.len<=8*idPageSize);
         checkIndex(!p.info&&Number.isInteger(p.min)&&Number.isInteger(p.max)&&p.min<=p.max);
         blocks.push(p);
       }
     }
     if(seg.links){
-      checkIndex(meta.version===2&&meta.relations&&Number.isInteger(seg.links.info));
+      checkIndex(meta.version>=2&&meta.relations&&Number.isInteger(seg.links.info));
       if(seg.links.dir!=null)checkIndex(seg.links.info===0&&seg.links.dir===dirs++);
       else checkIndex(seg.links.info>0);
       blocks.push(seg.links);
@@ -313,6 +362,7 @@ function describeIndex({file,meta,automatic,persistent,profile}){
     if(numeric)numericSize+=numeric.info+numeric.len;
     for(const part of segment.digits||[])numericSize+=part.len;
     for(const part of segment.numbers||[])numericSize+=part.len;
+    for(const route of segment.routes||[])for(const part of route.numbers)numericSize+=part.len;
   }
   return {packed:!!file.packed,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
@@ -326,7 +376,7 @@ async function attachIndex(file,only=-1,extra={},identities=null){
     if(!t.file||t.count!=null&&t.count!==meta.total)continue;
     if(identities&&t.indexFile&&extra.automatic){
       const current=t.indexFile.meta;
-      if(!(meta.compact&&!current.compact)&&current.populated&&(t.indexFile.automatic||!hasFamily(meta.relations||{})||hasFamily(current.relations||{}))||!meta.populated)continue;
+      if(!((meta.compact||0)>(current.compact||0))&&current.populated&&(t.indexFile.automatic||!hasFamily(meta.relations||{})||hasFamily(current.relations||{}))||!meta.populated)continue;
     }
     let identity=identities?.get(t);
     if(!identity){
@@ -397,6 +447,13 @@ function includeList(bytes,mask,rows){
     row+=code;checkIndex(row<rows);mask[row>>>5]|=1<<(row&31);
   }
 }
+function skipTerms(idx,part,cond){
+  if(!cond.chars||part.lex==null)return false;
+  const chars=idx.meta.lex[part.lex].chars;
+  if(chars==null)return false;
+  for(const c of cond.chars)if(!chars.includes(c))return true;
+  return false;
+}
 function matchingTerms(cond,names){
   cond.cache??=new WeakMap();
   let selected=cond.cache.get(names);
@@ -409,7 +466,7 @@ function matchingTerms(cond,names){
 }
 function readMatching(idx,seg,cond){
   const part=seg.parts[cond.group];
-  if(!part)return null;
+  if(!part||skipTerms(idx,part,cond))return null;
   const dir=indexDirectory(idx,part),{names,offsets,checks}=dir;
   const selected=matchingTerms(cond,names);
   if(!selected.length)return null;
@@ -437,7 +494,7 @@ function persistentPlan(t,msg,m){
   const required=[],tests=[],seen=new Set();
   let ranges;
   const token=(text,alias='')=>{
-    required.push({free:true,raw:text,alias,match:key=>key.includes(text)});
+    required.push({free:true,raw:text,alias,chars:text,match:key=>key.includes(text)});
   };
   const fragments=(q,telephone=false)=>{
     const words=q.match(idxWordPattern)||[];
@@ -486,7 +543,7 @@ function persistentPlan(t,msg,m){
         if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(x))return digits(x).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
         return x===q;
       };
-      tests.push({group:id,match:pred,backup:simple?q:null});
+      tests.push({group:id,match:pred,backup:simple?q:null,chars:simple?q:null});
     }else{
       tests.push({verify:true});
       if(simple||k==='person')fragments(q);
@@ -507,7 +564,11 @@ function persistentPlan(t,msg,m){
     }
   }
   if(!ranges&&!required.length&&!tests.some(x=>!x.verify))return null;
-  return {required,tests,ranges};
+  // A field or word can eliminate most segments before a numeric substring
+  // needs any decoding. Bounded batches also let a new keystroke cancel it.
+  const numeric=q=>!!(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw));
+  required.sort((a,b)=>Number(numeric(a))-Number(numeric(b)));
+  return {required,tests,ranges,numeric:required.some(numeric)};
 }
 function intersectBatch(idx,segments,plan){
   const states=segments.map(seg=>({seg,verify:false,mask:null,none:false}));
@@ -526,7 +587,6 @@ function intersectBatch(idx,segments,plan){
     }
   }
   if(plan.ranges)lookupNumbers(idx,states,plan.ranges);
-  for(const q of plan.required)filter(states.filter(s=>!s.none),q);
   for(const q of plan.tests){
     const available=[],fallback=[];
     for(const s of states){
@@ -540,6 +600,24 @@ function intersectBatch(idx,segments,plan){
       filter(fallback.filter(s=>!s.none),{group:-1,free:!!idx.meta.compact,match:key=>key.includes(w)});
     }
   }
+  for(const q of plan.required){
+    const candidates=states.filter(s=>!s.none);
+    if(!candidates.length)break;
+    if(q.raw&&/^[0-9+.-]+$/.test(q.raw)){
+      // A rare field hit plus a number is cheaper to check at the source
+      // than decoding every numeric column for a single surviving row.
+      for(const state of candidates){
+        if(!state.mask)continue;
+        let count=0;
+        for(const word of state.mask){
+          for(let bits=word;bits&&count<=4;bits&=bits-1)count++;
+          if(count>4)break;
+        }
+        if(count<=4)state.checkNumber=state.verify=true;
+      }
+      filter(candidates.filter(s=>!s.checkNumber),q);
+    }else filter(candidates,q);
+  }
   return states;
 }
 // A portable range request can carry multiple disjoint blocks. Collect the
@@ -547,7 +625,7 @@ function intersectBatch(idx,segments,plan){
 // Small batches leave the worker available for cancellation and streaming rows.
 function primeTerms(idx,segments,cond){
   idx.readAhead=null;
-  if(!idx.file.localBase||!cond||cond.verify||idx.meta.version!==2)return;
+  if(!idx.file.localBase||!cond||cond.verify||idx.meta.version<2)return;
   const dirs=new Map(),jobs=[],parts=[],pages=new Map();
   let bytes=0;
   function add(store,at,n){
@@ -557,7 +635,7 @@ function primeTerms(idx,segments,cond){
   }
   for(const seg of segments)for(const group of cond.groups||[cond.group]){
     const part=seg.parts[group];
-    if(!part||part.lex==null)continue;
+    if(!part||part.lex==null||skipTerms(idx,part,cond))continue;
     parts.push([part,group]);
     if(idx.cache.has(part))continue;
     const lex=idx.meta.lex[part.lex];
@@ -618,7 +696,7 @@ async function* indexedBlocks(t,plan){
     for(let k=0;k<segments.length;k++){
       if(k===until){
         base=k;
-        until=Math.min(segments.length,k+(plan.ranges?32:k?12:1));
+        until=Math.min(segments.length,k+(plan.numeric?1:plan.ranges?32:k?12:1));
         batch=intersectBatch(idx,segments.slice(k,until),plan);
       }
       const {seg,mask,verify,none}=batch[k-base];
@@ -658,8 +736,17 @@ async function* indexedBlocks(t,plan){
           yield {pos,length,chosen,data:null,via:'diskIndex'};continue;
         }
         const start=chosen[0],n=chosen[chosen.length-1]-start+1;
-        const all=await portion(t,pos+start,n),data=[];
-        for(const i of chosen)data[i]=all[i-start];
+        const data=[];
+        if(n>32*chosen.length){
+          const batch=t.tree&&await sparseRows(t,chosen.map(i=>pos+i));
+          for(let j=0;j<chosen.length;j++){
+            const i=chosen[j];
+            data[i]=batch?batch[j]:(await portion(t,pos+i,1))[0];
+          }
+        }else{
+          const all=await portion(t,pos+start,n);
+          for(const i of chosen)data[i]=all[i-start];
+        }
         yield {pos,length,data,via:'diskCheck'};
       }
     }

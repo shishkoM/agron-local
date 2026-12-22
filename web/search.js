@@ -100,6 +100,21 @@ async function page(hits,offset,count){
     const mid=Math.floor((lo+hi)/2),b=hits[mid];
     if(b.begin+b.n<=offset)lo=mid+1;else hi=mid;
   }
+  // Batch sparse rows even when they come from different posting blocks.
+  if(count>=3&&count<=128&&hits[lo]&&collections[hits[lo].s].tree){
+    const s=hits[lo].s,positions=[];
+    let end=lo;
+    while(end<hits.length&&hits[end].s===s&&hits[end].begin<offset+count){
+      const b=hits[end++];
+      for(let j=Math.max(0,offset-b.begin);j<Math.min(b.n,offset+count-b.begin);j++)
+        positions.push(b.pos+(b.offsets?b.offsets[j]:j));
+    }
+    const rows=await sparseRows(collections[s],positions);
+    if(rows){
+      for(let j=0;j<rows.length;j++)out.push({s,i:positions[j],row:rows[j]});
+      lo=end;
+    }
+  }
   for(let blockId=lo;blockId<hits.length;blockId++){
     const block=hits[blockId];
     if(block.begin>=offset+count)break;
@@ -460,7 +475,7 @@ onmessage=e=>{
   if(msg.op==='written'){const done=blockWritten;blockWritten=null;done?.();return}
   if(msg.op==='cancelLink'){relatedGeneration++;linkedResults=[];return}
   if(msg.op==='cancel'){generation++;results=[];return}
-  if(msg.op==='append'||msg.op==='remove'){generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
+  if(msg.op==='append'||msg.op==='remove'){warmCycle++;generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
   const token=msg.op==='order'?orderGeneration:msg.op==='search'?(msg.link?++relatedGeneration:++generation):null;
   queue=queue.then(()=>process(msg,token)).catch(e=>postMessage({tag:'error',link:msg.link,uid:msg.uid,request:msg.request,serial:msg.serial,text:reason(e)}));
 };

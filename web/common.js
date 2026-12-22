@@ -56,7 +56,15 @@ function creditRow(row,column){
   return typeof text==='string'&&text.length>=creditMarker.length&&text.toLowerCase().includes(creditMarker);
 }
 function hasCellValue(value){
-  return value!=null&&!/^\s*(?:null)?\s*$/i.test(value);
+  if(value==null||value==='')return false;
+  return !/^[\s\u0000\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069]*(?:null|undefined|n\/a|[-–—]+|\[\s*\]|\{\s*\})?[\s\u0000\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069]*$/i.test(value);
+}
+function displayIdentity(raw){
+  if(!hasCellValue(raw))return '';
+  const text=String(raw).trim();
+  if(/^\d+$/.test(text))return text.replace(/^0+(?=\d)/,'');
+  const number=identityNumber(text);
+  return number?String(number):text;
 }
 function parseDate(s){
   if(!s)return;
@@ -80,7 +88,7 @@ function ageColumns(m){return m.born==null?[]:[m.born,m.death??null]}
 function nameMapping(m){return [m.person??null,m.first??null,m.last??null]}
 function displayName(row,m){
   const get=k=>value(row,m,k);
-  return get('person')||[get('first'),get('last')].filter(Boolean).join(' ');
+  return hasCellValue(get('person'))?get('person'):[get('first'),get('last')].filter(hasCellValue).join(' ');
 }
 function genderLetter(raw){
   const v=norm(raw);
@@ -139,7 +147,8 @@ function phoneLocal(raw){
   return /^(?:\+|00)?9720?\d{8,9}$/.test(v)?v.replace(/^(?:\+|00)?9720?/,'0'):raw;
 }
 function displayField(k,raw){
-  if(!raw||/^null$/i.test(raw))return '';
+  if(!hasCellValue(raw))return '';
+  if(k==='number')return displayIdentity(raw);
   if(['city','street','address'].includes(k))return raw.replace(/(?: |-)0$/,'').trim()||raw;
   if(k==='phone')return phoneLocal(raw);
   if(k==='gender')return /^(?:m|male)$/i.test(raw)?'זכר':/^(?:f|female)$/i.test(raw)?'נקבה':raw;
@@ -183,7 +192,7 @@ async function indexHeaders(scope){
 }
 
 function labelFor(c,m,i){
-  const id=Object.keys(m).find(k=>m[k]===i);
+  const id=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
   if(id)return fields[id][0];
   return Object.hasOwn(titles,c.toLowerCase())?titles[c.toLowerCase()]:c;
 }

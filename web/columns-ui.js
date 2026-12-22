@@ -4,6 +4,20 @@ const columnChoices=new Map();
 function chosenColumn(f){
   return columnChoices.get(f.key)??!f.internal;
 }
+function hideEmptyFilters(){
+  const sources=sheetSources();
+  for(const label of $('dynamic').children){
+    const input=label.querySelector('input');
+    if(!input)continue;
+    const k=input.name;
+    const ids=k==='age'?['born']:k==='person'?['person','first','last']:k==='house'?['house','min','max']:[k];
+    label.hidden=!input.value&&!sources.some(s=>ids.some(id=>{
+      const col=maps[s][id];
+      return col!=null&&dbs[s].accelerated?.populated?.[col]!==false;
+    }));
+  }
+  sizeSearchFields();
+}
 function refreshColumns(v){
   if(v!==sheet)return;
   const cols=v.allColumns.filter(f=>v.present.has(f.key)&&chosenColumn(f));
@@ -27,7 +41,7 @@ function stopColumnCheck(v){
   v.columnWorker?.terminate();v.columnWorker=null;
 }
 function scheduleColumnCheck(v){
-  if(v!==sheet||!v.complete||v.checkTimer||v.n<=windowSize||v.present.size===v.allColumns.length)return;
+  if(v!==sheet||!v.complete||v.checkTimer||v.n<=(v.direct?windowSize:v.seed.length)||v.present.size===v.allColumns.length)return;
   // Let fast successive searches settle before probing unseen columns.
   v.checkTimer=setTimeout(()=>checkColumns(v),550);
 }
@@ -50,7 +64,7 @@ function checkColumns(v){
         if(id==null||t.emptyColumns?.has(id))continue;
         const populated=t.accelerated?.populated?.[id];
         if(populated===false)continue;
-        if(v.direct&&populated)v.present.add(f.key);
+        if(v.direct&&populated&&t.accelerated.compact>=2)v.present.add(f.key);
         else fields.push([id,f.key]);
       }
     }
@@ -88,10 +102,10 @@ $('sheetColumns').onclick=()=>{
   const grid=el('div','columnChoices'),checks=[];
   body.append(el('p',null,'סמנו את העמודות שיוצגו. עמודות ריקות מוסתרות אוטומטית. הבחירה נשמרת בחלון זה.'),grid);
   for(const f of v.allColumns){
+    if(!v.present.has(f.key))continue;
     const label=el('label'),check=el('input');check.type='checkbox';check.checked=chosenColumn(f);
     const title=el('span',null,f.internal?'ID · מזהה פנימי':f.label);
     label.title=f.raw;label.append(check,title);
-    if(!v.present.has(f.key))label.append(el('small',null,'ללא נתונים כעת'));
     grid.append(label);checks.push([f,check]);
   }
   foot.append(btn('ברירת מחדל','link',()=>{for(const [f,c] of checks)c.checked=!f.internal}),

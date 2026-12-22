@@ -115,7 +115,7 @@ test('identical and missing values collapse, distinct values and source details 
   const values=mapped=>Array.from(db.sheetValues({mapped,idx:new Map(db.maps.map((m,s)=>[s,m[mapped]]))},item),v=>v.text);
   assert.deepEqual(values('city'),['North','South']);
   assert.deepEqual(values('phone'),['555']);
-  assert.deepEqual(values('number'),['012345678']);
+  assert.deepEqual(values('number'),['12345678']);
   assert.deepEqual(Array.from(db.sheetValues({src:true},item),x=>x.text),['one','two','three']);
   assert.equal(tables[0].rows[0][0],'12345678');
   const fav=await search({},{onlyFav:true,favs:['0:0','1:0']});
@@ -159,7 +159,7 @@ test('a short complete result is merged before the background reader finishes',(
   assert.equal(complete.total,1);
   assert.equal(ui.sheet.people.lines,2);
   const field={mapped:'number',idx:new Map([[0,0],[1,1]])};
-  assert.equal(ui.sheetValues(field,complete.data[0])[0].text,'012345678');
+  assert.equal(ui.sheetValues(field,complete.data[0])[0].text,'12345678');
 });
 test('column detection includes late linked values, excludes non-matches, and treats zero as data',async()=>{
   assert.ok(ctx.hasCellValue('0'));
@@ -379,4 +379,84 @@ test('conversion translates orders and links past banner positions and keeps a n
   const index={next:new Uint32Array([4,0,5,1,3]),lines:2};
   assert.deepEqual([...db.translatePeople(index,[1]).next],[3,4,1,2]);
   assert.throws(()=>db.translatePeople(index,[0]));
+});
+
+test('identity formatting is confined to display, placeholders do not reveal empty columns',()=>{
+  for(const [raw,expected] of [['000000340','340'],['000-000-340','340'],['0','0'],['000','0'],['A03','A03']]){
+    assert.equal(ctx.displayField('number',raw),expected);
+  }
+  assert.equal(ctx.displayField('phone','0501234567'),'0501234567');
+  assert.equal(ctx.displayField('key','000000340'),'000000340');
+  for(const v of ['\u200b\u200f','\u2066 \u2069','-',' — ',' [] ','NULL','N/A','{}','undefined'])
+    assert.equal(ctx.hasCellValue(v),false);
+  for(const v of [0,'0',123,'0.00','שם','א-ב'])assert.equal(ctx.hasCellValue(v),true);
+});
+
+test('sparse column probes agree with full result selection across merged sources',async()=>{
+  const {db,search}=peopleFixture([
+    {cols:['tz','city'],rows:Array.from({length:2501},(_,i)=>[String(100+i),i%5?'A':'B'])},
+    {cols:['tz','city'],rows:Array.from({length:3000},(_,i)=>[String(3210-i),i%7?'C':'A'])}
+  ]);
+  await search({city:'A'});
+  const masks=vm.runInContext('columnSelection(results,[{s:0},{s:1}])',db);
+  const probe=vm.runInContext('hitProbe(results)',db);
+  for(let s=0;s<2;s++)for(let i=0;i<(s?3000:2501);i++){
+    const mask=masks.get(s).get(i-i%1024);
+    assert.equal(probe(s,i),!!(mask?.[(i%1024)>>>5]&(1<<(i&31))));
+  }
+});
+
+test('shared numeric pages match a scan for every relationship and free or combined search',async()=>{
+  const db=companionContext(),parts=[];
+  const cols=['tz','first_name','city','street','house_number','father_tz','mother_tz','spouse_tz','children','phone','notes'];
+  const rows=[
+    ['000000340','שם','צפון','רחוב','002','00000500','600','800','200;201','0501234567','R10020031'],
+    ['341','שם','צפון','רחוב','2','500','600','850','201','+972-50-123-4567','R10020032'],
+    ['500','שם','צפון','רחוב','2','','','','340,341','','בדיקה'],
+    ['00000600','שם','צפון','רחוב','2','','','','340','','בדיקה'],
+    ['200','שם','צפון','רחוב','2','340','','','','','R10020031,R10020032'],
+    ['201','שם','צפון','רחוב','2','000000340','','','','',''],
+    ['800','שם','צפון','רחוב','3','','','340','','',''],
+    ['AC5','שם','צפון','רחוב','2','AC6','600','AC7','','',''],
+    ['AC6','שם','צפון','רחוב','2','','','','AC5','',''],
+    ['AC7','שם','צפון','רחוב','002','','','AC5','','','']
+  ];
+  const m=db.infer(cols),ids=[m.first,m.city,m.street,m.house],relations=db.linkMapping(m);
+  const out={size:0,lex:[],shared:new Map(),write(b){parts.push(b);this.size+=b.length}};
+  const Segment=vm.runInContext('IndexSegment',db);
+  const builder=new Segment(0,ids,true,relations,false,m.phone,m);
+  builder.append(rows,cols.length);
+  const seg=await builder.store(out),file=await companion(new Blob(parts));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const meta={version:3,compact:2,relations,numeric:true,total:rows.length,ids,lex:out.lex,segments:[seg],phoneColumn:m.phone,numberColumn:m.number,nameColumns:db.nameMapping(m)};
+  const idx={file,meta,cache:new Map(),used:0},table={indexFile:idx};
+  assert.ok(seg.routes.length>=3&&seg.addressFields);
+  assert.ok(seg.digits.some(p=>p.column==='both'));
+  for(const [i,row] of rows.entries())for(const link of ['parents','kids','spouses','siblings','building']){
+    const item={i,row},wanted=db.relevantLinks({link,item},m);
+    db.prepareLinks(idx,wanted,0,1);
+    const check=db.relationTest(link,item,m);
+    const candidates=Array.from(db.relationRows(idx,seg,wanted));
+    assert.deepEqual(candidates.filter(j=>check(rows[j],j)),rows.map((_,j)=>j).filter(j=>check(rows[j],j)),link+' '+i);
+  }
+  for(const all of ['צפון','12345','0501234567','972501234567','+972-50-123-4567','r1002','20032','r','ac','ac7','5','500','000000340','341','002','200;201','12345 שם','צפון 600','00000600']){
+    const msg={qs:{all},custom:[],compat:true};
+    const [state]=db.intersectBatch(idx,[seg],db.persistentPlan(table,msg,m));
+    const test=db.makeTest(msg,m);
+    assert.deepEqual(rows.map((r,i)=>!state.none&&!!(state.mask[0]&(1<<i))&&(!state.verify||test(r))),rows.map(r=>test(r)),all);
+  }
+});
+
+test('adaptive gap coding preserves page boundaries and rejects a corrupted numeric page',async()=>{
+  const db=companionContext(),chunks=[],desc={};
+  const out={size:0,write(b){chunks.push(b);this.size+=b.length}};
+  const values=Float64Array.from({length:8230},(_,i)=>(1000000000+i)*524288+(i*19)%8230);
+  await db.storeIdentityPages(desc,values,out);
+  assert.ok(desc.numbers.some(p=>p.delta));
+  assert.equal(desc.numbers.length,3);
+  const bytes=chunks[0];
+  assert.deepEqual([...desc.numbers].flatMap(p=>Array.from(db.decodeNumbers(p,bytes.slice(p.at,p.at+p.len)))),[...values]);
+  const first=desc.numbers[0],bad=bytes.slice(0,first.len);
+  bad[0]^=1;
+  assert.throws(()=>db.decodeNumbers(first,bad));
 });

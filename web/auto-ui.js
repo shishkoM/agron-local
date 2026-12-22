@@ -30,15 +30,15 @@ async function indexStorage(key,op='get',value){
 function mappedFields(m){
   return [...new Set(['first','last','person','city','street','house','booth','place','address','dest'].map(k=>m[k]).filter(k=>k!=null))].sort((a,b)=>a-b);
 }
-const mapProfile=m=>JSON.stringify([1,mappedFields(m),linkMapping(m),m.phone??null,
+const mapProfile=m=>JSON.stringify([2,mappedFields(m),linkMapping(m),m.phone??null,
   m.number??null,nameMapping(m)]);
 function matchesProfile(a,m){
-  return a?.version===2&&a.populated&&a.numeric&&!a.linksOnly&&
+  return a?.version>=2&&a.populated&&a.numeric&&!a.linksOnly&&
     JSON.stringify([a.compact,a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null,a.numberColumn??null,a.nameColumns])===mapProfile(m);
 }
 function autoKey(t){return JSON.stringify([t.fileId,t.label,t.signature])}
 function stopAutomatic(clear=false){
-  clearTimeout(autoTimer);
+  clearTimeout(autoTimer);clearTimeout(warmTimer);
   if(autoJob){autoJob.worker?.terminate();autoJob.controller?.abort();autoJob=null}
   if(clear){manualOnly.clear();autoFailures.clear()}
 }
@@ -74,7 +74,13 @@ function nextAutomatic(){
   if(s<0){
     refreshIndexButton();
     clearTimeout(warmTimer);
-    warmTimer=setTimeout(()=>{if(!waiting&&!editing&&!pending)post({op:'warmWords'})},350);
+    const owner=executor;
+    const warm=()=>{
+      if(!owner||owner!==executor||demo||editing||autoJob)return;
+      if(waiting||pending){warmTimer=setTimeout(warm,350);return}
+      post({op:'warmWords'});
+    };
+    warmTimer=setTimeout(warm,350);
     return;
   }
   const t=dbs[s],j=autoJob={owner:executor,key:autoKey(t),profile:mapProfile(maps[s]),token:++autoToken,
@@ -161,7 +167,7 @@ function automaticReply(d){
   }
   const t=dbs[autoSource(j)];
   t.accelerated=d.accelerated;t.count=d.count;t.countFile=null;
-  autoJob=null;refreshIndexButton();listSources();showSize();queueAutomatic();
+  autoJob=null;hideEmptyFilters();refreshIndexButton();listSources();showSize();queueAutomatic();
 }
 function autoFailed(j){
   if(j!==autoJob)return;

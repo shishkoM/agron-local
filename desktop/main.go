@@ -267,7 +267,7 @@ func (l *local) save(r *http.Request) (entry, error) {
 		Identity string
 		Total    int64
 	}
-	if json.Unmarshal(doc, &m) != nil || m.Version != 2 || len(m.Identity) != 64 || m.Total < 0 {
+	if json.Unmarshal(doc, &m) != nil || (m.Version != 2 && (m.Version != 3 || m.Kind != "")) || len(m.Identity) != 64 || m.Total < 0 {
 		return entry{}, bad
 	}
 	return l.appendIndex(dir, tmp, m.Kind, m.Identity, r.Header.Get("X-Index-Scope"), h.Sum(nil), size)

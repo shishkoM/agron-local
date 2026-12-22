@@ -13,7 +13,7 @@ function sizeSearchFields(){
   const minQuick=width($('q').placeholder)+(innerWidth<=920?55:117);
   const quick=Math.max(minQuick,Math.min(width($('q').value)+85,innerWidth*.38));
   $('quick').style.setProperty('--quick-width',quick+'px');
-  const fields=[...fieldRail.children],gap=7;
+  const fields=[...fieldRail.children].filter(label=>!label.hidden),gap=7;
   const available=Math.max(0,strip.clientWidth-64);
   let total=0,filled=0,maxEmpty=0;
   for(const label of fields){

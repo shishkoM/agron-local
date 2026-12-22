@@ -290,6 +290,10 @@ function paintSheet(v){
     const cached=v.cache.get(start);
     if(!v.direct&&waiting&&!start&&first===0&&v.seed.length<20&&v.n>v.seed.length)continue;
     if(!v.direct&&!start&&v.seed.length>=Math.min(windowSize,v.n))continue;
+    // Do not fetch 44 more scattered records while the initial result
+    // already covers the viewport. Scroll and keyboard navigation still
+    // request the next window immediately.
+    if(!v.direct&&first===0&&v.pendingDetail==null&&last<=v.seed.length&&v.active<v.seed.length)continue;
     if(cached&&cached.length>=Math.min(windowSize,v.n-start))continue;
     v.busy=++requestSeq;v.expected=Math.min(windowSize,v.n-start);
     const skip=!start&& !v.direct?Math.min(v.expected,v.seed.length):0;

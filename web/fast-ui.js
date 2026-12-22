@@ -22,7 +22,7 @@ function indexBreakdown(live){
     }
   };
   item('קשרים וכתובות',live.relationsSize);
-  item('רשימות מספריות',live.numericSize);
+  item(live.compact>=2?'מספרים וקשרים משותפים':'רשימות מספריות',live.numericSize);
   item(live.linksOnly?'נתוני עזר':'מילים, שדות ונתוני עזר',live.size-live.numericSize-live.relationsSize);
   return node;
 }

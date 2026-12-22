@@ -24,13 +24,38 @@ class RelationBuilder{
     if(this.family){
       const a=getLinks(row,this.map);
       if(a.id){
-        this.add(1,a.id,i);
-        for(const parent of a.parents)this.add(2,parent,i);
-        this.add(3,a.partner,i);
-        for(const kid of a.kids)this.add(4,kid,i);
+        const add=(key,domain,id)=>{
+          if(!id)return;
+          const col=this.map[key],route=this.shared?.routes.get(col);
+          if(route){
+            const raw=value(row,this.map,key);
+            if(col===this.shared.mapping.number){
+              if(/^\d{1,9}$/.test(raw))return;
+            }else{
+              const parts=/^([a-z]{0,8})(\d{1,9})$/i.exec(raw);
+              if(parts){
+                const prefix=parts[1].toLowerCase();
+                route.prefix??=prefix;
+                if(route.prefix===prefix){
+                  if(route.last!==i){
+                    route.values.push(Number('1'+parts[2])*idStride+i);
+                    route.last=i;this.shared.memory+=12;
+                  }
+                  return;
+                }
+              }
+            }
+          }
+          this.add(domain,id,i);
+        };
+        add('key',1,a.id);
+        add('parent1',2,ref(value(row,this.map,'parent1')));
+        add('parent2',2,ref(value(row,this.map,'parent2')));
+        add('spouse',3,a.partner);
+        for(const kid of a.kids)add('kids',4,kid);
       }
     }
-    if(this.address)this.add(5,building(row,this.map),i);
+    if(this.address&&!this.shared?.addressFields)this.add(5,building(row,this.map),i);
   }
   async store(out){
     if(!this.total)return null;
@@ -109,6 +134,7 @@ function relevantLinks(msg,m){
   const a=getLinks(msg.item.row,m),groups=new Map();
   function need(domain,value){
     if(!value)return;
+    (groups.terms??=[]).push([domain,value]);
     const hash=linkHash(domain,value),id=hash>>>12;
     if(!groups.has(id))groups.set(id,new Set());
     groups.get(id).add(hash&4095);
@@ -163,8 +189,9 @@ function linkPage(idx,at,n,crc,input){
 }
 function relationRows(idx,seg,wanted){
   const part=seg.links;
-  if(!part||!wanted.size)return [];
-  const hits=new Set();
+  if(!wanted.size)return [];
+  const hits=wanted.shared?.get(seg)||new Set();
+  if(!part||seg.addressFields&&wanted.terms?.[0][0]===5)return [...hits].sort((a,b)=>a-b);
   for(const [key,codes] of wanted){
     const [start,end,crc]=relationRange(idx,part,key);
     checkIndex(end>=start&&end<=part.len);
@@ -206,7 +233,54 @@ function gatherRanges(file,jobs){
     }
   }
 }
+// Integer IDs, parent and partner references share sorted pages with free
+// search. The three address fields already have independent posting lists.
+// Source verification remains mandatory for both old and new candidates.
+function sharedLinks(idx,wanted,segments){
+  const shared=wanted.shared=new Map();
+  const address=wanted.terms?.find(([domain])=>domain===5);
+  const states=[];
+  if(address){
+    const parts=JSON.parse(address[1]);
+    const tests=addressColumns.map((key,i)=>({
+      group:idx.meta.relations[key],match:x=>x===parts[i]||ref(x)===parts[i]
+    }));
+    states.push(...intersectBatch(idx,segments.filter(s=>s.addressFields),{tests,required:[]}));
+  }else{
+    const requests=new Map();
+    for(const seg of segments)for(const group of [seg,...seg.routes||[]]){
+      const domains=group===seg?seg.numberDomains:group.domains;
+      if(!domains)continue;
+      for(const [domain,text] of wanted.terms||[]){
+        if(!domains.includes(domain))continue;
+        const parts=/^([a-z]{0,8})(\d{1,9})$/i.exec(text);
+        if(!parts||parts[1].toLowerCase()!==(group.prefix||''))continue;
+        const key=parts[2];
+        if(!requests.has(key))requests.set(key,[]);
+        requests.get(key).push({seg,pages:group.numbers});
+      }
+    }
+    for(const [key,items] of requests){
+      lookupNumbers(idx,items,numberRanges(key,false));
+      states.push(...items);
+    }
+  }
+  for(const {seg,mask,none} of states){
+    if(!mask||none)continue;
+    if(!shared.has(seg))shared.set(seg,new Set());
+    const rows=shared.get(seg);
+    for(let j=0;j<mask.length;j++)for(let b=mask[j];b;b&=b-1){
+      const i=j*32+31-Math.clz32(b&-b);
+      if(i<seg.n)rows.add(i);
+    }
+  }
+  idx.readAhead=null;
+}
 function prepareLinks(idx,wanted,from,end){
+  if(idx.meta.compact>=2&&wanted.size){
+    sharedLinks(idx,wanted,idx.meta.segments.slice(from,end));
+    if(wanted.terms?.[0][0]===5&&idx.meta.segments.slice(from,end).every(s=>s.addressFields))return;
+  }
   if(!wanted.size||wanted.size>256||end-from===1&&wanted.size===1)return;
   const dirs=[],buckets=[];
   for(let i=from;i<end;i++){

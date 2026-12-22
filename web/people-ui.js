@@ -103,24 +103,18 @@ function sheetText(field,{s,row}){
   const idx=field.idx.get(s);
   if(field.mapped==='age')return calculatedAge(row,maps[s]);
   if(field.mapped==='person')return displayName(row,maps[s]);
-  return idx!=null?row[idx]??'':'';
+  const raw=idx!=null?row[idx]??'':'';
+  return field.mapped==='number'?displayIdentity(raw):raw;
 }
 function sheetValues(field,item){
   if(!item.members){
     const text=sheetText(field,item);
     return hasCellValue(text)?[{text,title:text}]:[];
   }
-  // Keep the most complete spelling supplied by the sources, including
-  // significant formatting, without inventing extra leading zeros.
-  if(field.mapped==='number'){
-    const forms=item.members.map(m=>sheetText(field,m));
-    const text=forms.reduce((a,b)=>digits(a).length>=digits(b).length?a:b);
-    return [{text,title:item.members.map((m,i)=>forms[i]+' · '+dbs[m.s].label).join('\n')}];
-  }
   const values=new Map();
   for(const member of item.members){
     let text=sheetText(field,member);
-    if(!text||/^null$/i.test(text))continue;
+    if(!hasCellValue(text))continue;
     if(!values.has(text))values.set(text,[]);
     values.get(text).push(dbs[member.s].label);
   }

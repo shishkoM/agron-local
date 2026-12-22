@@ -290,6 +290,10 @@ async function expandPeople(items,index){
 async function readMembers(requests){
   for(const [s,need] of requests){
     need.sort((a,b)=>a.i-b.i);
+    if(collections[s].tree){
+      const rows=await sparseRows(collections[s],need.map(m=>m.i));
+      if(rows){for(let j=0;j<need.length;j++)need[j].row=rows[j];continue}
+    }
     for(let j=0;j<need.length;){
       const start=need[j].i;
       let end=j+1;

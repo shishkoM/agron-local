@@ -76,6 +76,12 @@ class LocalFiles extends VFS.Base{
       while(done<buf.length&&offset<file.size){
         const start=offset-offset%unit,key=id+':'+start;
         let block=this.cache.get(key);
+        if(!block&&sparseRead?.file===file){
+          const bytes=sparseRead.pages.get(offset);
+          if(bytes&&bytes.length===buf.length-done){
+            buf.set(bytes,done);done+=bytes.length;break;
+          }
+        }
         if(!block&&pointLookup&&buf.length<=65536){
           // A keyed lookup generally needs only one leaf and a few B-tree
           // pages. Let SQLite retain them instead of reading 128 KiB per seek.
@@ -132,6 +138,73 @@ async function* dbChunks(t,indices,start=0){
     }
     if(page.length)yield {pos,data:page};
   }
+}
+// A sparse viewport can otherwise require dozens of synchronous round trips.
+// Only use keys in a proven gap-free interval. SQLite still reads every cell,
+// verifies the projection, and handles unusual keys and overflow pages.
+let sparseRead=null;
+function pointKey(t,pos){
+  const start=pos-pos%batchSize,key=t.keys.get(start);
+  if(!Number.isSafeInteger(key)||key<0)return;
+  if(start===pos)return key;
+  const end=Math.min(start+batchSize,t.count-1),next=t.keys.get(end);
+  if(Number.isSafeInteger(next)&&next-key===end-start)return key+pos-start;
+}
+function prefetchLeaves(t,keys){
+  const {size,pages,rootPage}=t.tree,file=t.dbFile;
+  const branches=t.tree.branches??=new Map(),loaded=new Map();
+  let level=new Map([[rootPage,keys]]);
+  for(let depth=0;level.size&&depth<12;depth++){
+    const jobs=[],next=new Map();
+    for(const pg of level.keys()){
+      if(!Number.isSafeInteger(pg)||pg<2||pg>pages)return;
+      if(branches.has(pg))loaded.set((pg-1)*size,branches.get(pg));
+      else jobs.push({at:(pg-1)*size,n:size,apply:b=>loaded.set((pg-1)*size,b)});
+    }
+    gatherRanges(file,jobs);
+    for(const [pg,ids] of level){
+      const bytes=loaded.get((pg-1)*size);
+      if(bytes[0]===13)continue;
+      const n=readShort(bytes,3);
+      if(bytes[0]!==5||12+2*n>size)return;
+      if(branches.size*size>=2097152)branches.delete(branches.keys().next().value);
+      branches.set(pg,bytes);
+      for(const id of ids){
+        let lo=0,hi=n;
+        while(lo<hi){
+          const mid=(lo+hi)>>>1,cell=readShort(bytes,12+mid*2);
+          if(cell<12+2*n||cell+5>size)return;
+          let key=0;
+          for(let j=cell+4;;j++){
+            if(j>=size||j>=cell+12)return;
+            const b=bytes[j];key=key*128+(b&127);
+            if(b<128)break;
+          }
+          if(key<id)lo=mid+1;else hi=mid;
+        }
+        const child=readLong(bytes,lo===n?8:readShort(bytes,12+2*lo));
+        if(!next.has(child))next.set(child,[]);
+        next.get(child).push(id);
+      }
+    }
+    level=next;
+  }
+  return {file,pages:loaded};
+}
+async function sparseRows(t,positions){
+  if(!t.tree||!t.indexFile||!t.dbFile?.localBase||positions.length<3||positions.length>128||
+      positions.at(-1)-positions[0]<positions.length*2)return;
+  const keys=positions.map(i=>pointKey(t,i));
+  if(keys.some(k=>k==null))return;
+  const previous=pointLookup;
+  try{
+    sparseRead=prefetchLeaves(t,keys);
+    pointLookup=true;
+    const sql='SELECT '+t.keySQL+','+t.expr.join(',')+t.from+' WHERE '+t.keySQL+
+      ' IN ('+keys.map(()=>'?').join(',')+') ORDER BY '+t.keySQL;
+    const rows=await query(t.db,sql,keys);
+    if(rows.length===keys.length&&rows.every((r,i)=>r[0]===keys[i]))return rows.map(r=>r.slice(1).map(str));
+  }finally{sparseRead=null;pointLookup=previous}
 }
 async function dbPage(t,pos,n){
   // Resume from the closest known rowid. Never assume consecutive or positive keys.
@@ -264,6 +337,7 @@ async function sqlite(label,file){
         const expr=actual.map(c=>'CASE WHEN typeof('+quote(c)+")='blob' THEN NULL ELSE CAST("+quote(c)+' AS TEXT) END');
         const item={db,from,expr,tableName:table,dbFile:file,indices:cols.map((_,i)=>i),label:title,cols,count,mode:'SQLite',primary};
         item.keySQL=keySQL;
+        if(geometry&&keySQL&&rootPage>1&&table===name)item.tree={...geometry,rootPage};
         if(number==null&&geometry&&item.keySQL&&rootPage>1&&table===name&&info.every(([,,,hidden,d])=>!hidden&&(d==null||/^(?:null|''|""|[-+]?\d+(?:\.\d+)?)$/i.test(String(d).trim())))){
           item.rootPage=rootPage;item.geometry=geometry;
         }
