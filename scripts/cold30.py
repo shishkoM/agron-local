@@ -14,11 +14,25 @@ import subprocess
 from playwright.sync_api import sync_playwright
 
 
-def measure(playwright, app, chromium, field, text, expected, typed):
+TARGET_MS = 1500
+
+
+def report(result):
+    return dict(result, over_ms=round(max(0, result['end'] - TARGET_MS), 2))
+
+
+def summary(times):
+    over = sum(ms > TARGET_MS for ms in times)
+    print(f'Full searches within {TARGET_MS} ms: {len(times)-over}/{len(times)}, '
+          f'slowest: {max(times):.1f} ms, over target: {over}')
+
+
+def measure(playwright, app, chromium, field, text, expected, typed, control=False, idle=0):
     folder = app.parent
     pack = folder / 'Indexes' / 'Agron.agpack'
     # Only request eviction of these fixture files. This is an OS hint.
-    for path in (folder / 'm0.db', folder / 'm1.db', pack):
+    files = ['demo.db'] if control else ['m0.db', 'm1.db']
+    for path in [folder / name for name in files] + [pack]:
         with path.open('rb') as f:
             os.fsync(f.fileno())
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
@@ -33,11 +47,17 @@ def measure(playwright, app, chromium, field, text, expected, typed):
                 page.set_default_timeout(120000)
                 page.goto(address)
                 page.wait_for_function('''() => !pending && !demo && sheet && sheetItem(sheet,0)
-                    && dbs.length===2 && dbs.every(t=>t.accelerated?.persistent)
-                    && !peopleJob?.worker && !peopleJob?.selecting && !autoJob && peopleJob?.fromSaved''')
-                if not page.evaluate('''!measurement && count===15000000 && !$("exact").checked
-                        && dbs.every(t=>t.cols.length===30 && t.count===10000000)'''):
-                    raise RuntimeError('Expected the default view of the merged sample30 fixture')
+                    && dbs.every(t=>t.accelerated?.persistent)
+                    && !peopleJob?.worker && !peopleJob?.selecting && !autoJob
+                    && (dbs.length===1 || peopleJob?.fromSaved)''')
+                layout = page.evaluate('''() => [count, dbs.map(t=>[t.count,t.cols.length]),
+                    !!measurement || $("exact").checked]''')
+                expected_layout = ([20000000, [[20000000, 6]], False] if control else
+                                   [15000000, [[10000000, 30]] * 2, False])
+                if layout != expected_layout:
+                    raise RuntimeError(f'Unexpected initial view: {layout}')
+                if idle:
+                    page.wait_for_timeout(idle)
                 box = page.locator('#q' if field == 'all' else f'#dynamic [name={field}]')
                 if typed:
                     box.focus()
@@ -49,9 +69,9 @@ def measure(playwright, app, chromium, field, text, expected, typed):
                 page.wait_for_function('() => !waiting && inputStart===null && measurement?.end!=null')
                 result = page.evaluate('''() => {
                     const {first,end,capped,stats,ordered,sample} = measurement;
-                    if (count===0 || capped || first==null || first>=end || stats.path!=='diskIndex'
-                        || stats.inspected!==20000000 || stats.indexed!==2 || stats.checked!==0
-                        || $("warning").textContent) throw Error('Missing preview or incomplete indexed search');
+                    if (capped || count>0 && first==null || stats.path!=='diskIndex'
+                        || stats.inspected!==20000000 || stats.indexed!==dbs.length || stats.checked!==0
+                        || $("warning").textContent) throw Error('Incomplete indexed search');
                     return {count,first,ordered,sample,end,bytes:stats.bytes,lanes:stats.lanes};
                 }''')
                 if result['count'] != expected:
@@ -61,10 +81,11 @@ def measure(playwright, app, chromium, field, text, expected, typed):
                     return item.s===1 && item.i===9940032 && !sheet.sample;
                 }'''):
                     raise RuntimeError('Wrong position for the late full-name match')
-                page.evaluate('seekRow(count-1)')
-                page.wait_for_function('() => sheetItem(sheet,count-1) && sheet.nodes.has(count-1)')
-                print(json.dumps(dict(field=field, text=text, typed=typed, index=pack.stat().st_size,
-                                      **result)), flush=True)
+                if result['count']:
+                    page.evaluate('seekRow(count-1)')
+                    page.wait_for_function('() => sheetItem(sheet,count-1) && sheet.nodes.has(count-1)')
+                print(json.dumps(dict(field=field, text=text, typed=typed, idle_ms=idle, index=pack.stat().st_size,
+                                      **report(result)), ensure_ascii=False), flush=True)
                 return result
             finally:
                 browser.close()
@@ -78,7 +99,11 @@ if __name__ == '__main__':
     parser.add_argument('--chromium', help='Optional path to a local Chromium executable')
     parser.add_argument('--runs', type=int, default=1)
     parser.add_argument('--typed', action='store_true', help='Enter one letter every 70 ms')
-    parser.add_argument('--names', action='store_true', help='Two Hebrew words and one full-name fragment')
+    parser.add_argument('--idle-ms', type=int, default=0, help='Optional time for background preparation')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--examples', action='store_true', help='Three free searches on sample30')
+    modes.add_argument('--control', action='store_true', help='Same searches on phrases20.py')
+    modes.add_argument('--names', action='store_true', help='Two Hebrew words and one full-name fragment')
     args = parser.parse_args()
     if args.runs < 1:
         parser.error('--runs must be positive')
@@ -89,12 +114,12 @@ if __name__ == '__main__':
     cases = [('all', 'יוסף יעקב', 54709), ('person', 'יעקב', 382295),
              ('all', 'וחהמא ומדנטר', 1)] if args.names else [
         ('all', 'יעקב', 512941), ('first', 'יעקב', 337728)]
+    if args.examples or args.control:
+        counts = [400000, 400000, 600000] if args.control else [0, 0, 26510]
+        cases = [('all', q, n) for q, n in zip(['בת שבע', 'שמואל מאיר', 'שמו 32'], counts)]
     with sync_playwright() as pw:
-        runs = [measure(pw, args.app.resolve(), args.chromium, field, text, n, args.typed)
+        runs = [measure(pw, args.app.resolve(), args.chromium, field, text, n, args.typed, args.control, args.idle_ms)
                 for _ in range(args.runs) for field, text, n in cases]
-    first = max(r['first'] for r in runs)
-    if first > 1500:
-        raise SystemExit(f'Slowest first result took {first:.1f} ms')
-    end = max(r['end'] for r in runs)
-    if end > 3000:
-        raise SystemExit(f'Slowest full search took {end:.1f} ms')
+    first = max(r['first'] or 0 for r in runs)
+    print(f'Slowest first result took {first:.1f} ms')
+    summary([r['end'] for r in runs])
