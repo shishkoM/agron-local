@@ -14,7 +14,7 @@ const licenses=['@fontsource-variable/assistant','wa-sqlite','@e965/xlsx','fflat
   .concat(fs.readdirSync(path.join(root,'licenses')).sort().map(name=>name+'\n'+read('licenses/'+name)));
 const replacements={
   style:web('style.css table.css desktop.css convert.css'),
-  app:web('app.js sources-ui.js transfer-ui.js filter-ui.js people-ui.js table-ui.js order-ui.js columns-ui.js links-ui.js fast-ui.js convert-ui.js auto-ui.js'),
+  app:web('app.js sources-ui.js transfer-ui.js filter-ui.js people-ui.js table-ui.js order-ui.js columns-ui.js links-ui.js fast-ui.js convert-ui.js settings-ui.js auto-ui.js'),
   common:web('common.js'),art:web('art.svg'),work,licenses:licenses.join('\n').replaceAll('--','- -')
 };
 for(const lang of ['latin','hebrew'])replacements[lang]=data('@fontsource-variable/assistant/files/assistant-'+lang+'-wght-normal.woff2');

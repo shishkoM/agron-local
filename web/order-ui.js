@@ -15,11 +15,12 @@ function sortable(cell,field){
   const choose=()=>{
     if(v!==sheet)return;
     if(!field){
-      wantedOrder=null;
+      wantedOrder=null;saveOrdering();
       if(v.sortJob||v.sorted){post({op:'cancelOrder'});applyOrder(v,null)}
       return;
     }
     wantedOrder={tables:dbs,src:source,key:field.key,desc:!!selected&&!desc};
+    saveOrdering();
     if(v.sortJob){
       post({op:'cancelOrder',keep:!!v.sorted});v.sortJob=null;
     }
@@ -68,7 +69,7 @@ function orderReply(d){
     schedulePaint(v);return;
   }
   if(d.tag==='orderFailed'){
-    wantedOrder=null;v.sortJob=null;v.rebuild=true;schedulePaint(v);
+    wantedOrder=null;saveOrdering();v.sortJob=null;v.rebuild=true;schedulePaint(v);
     toast('המיון לא הושלם. אפשר לנסות שוב.');return;
   }
   job.fromSaved=d.fromSaved;

@@ -100,7 +100,7 @@ $('sheetColumns').onclick=()=>{
   const v=sheet;if(!v)return;
   pop('עמודות בטבלה');
   const grid=el('div','columnChoices'),checks=[];
-  body.append(el('p',null,'סמנו את העמודות שיוצגו. עמודות ריקות מוסתרות אוטומטית. הבחירה נשמרת בחלון זה.'),grid);
+  body.append(el('p',null,'סמנו את העמודות שיוצגו. עמודות ריקות מוסתרות אוטומטית. הבחירה נשמרת גם להפעלה הבאה.'),grid);
   for(const f of v.allColumns){
     if(!v.present.has(f.key))continue;
     const label=el('label'),check=el('input');check.type='checkbox';check.checked=chosenColumn(f);
@@ -112,6 +112,7 @@ $('sheetColumns').onclick=()=>{
     btn('הצגת הכול','link',()=>{for(const [,c] of checks)c.checked=true}),el('div','grow'),
     btn('ביטול','outlined',closePop),btn('אישור','primary',()=>{
       for(const [f,c] of checks)columnChoices.set(f.key,c.checked);
+      savePrefs();
       if(sheet)refreshColumns(sheet);
       closePop();
     },'check'));

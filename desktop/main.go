@@ -42,12 +42,13 @@ type entry struct {
 	folder   string
 }
 type local struct {
-	root   string
-	base   string
-	host   string
-	mu     sync.RWMutex
-	files  []entry
-	packMu sync.Mutex
+	root       string
+	base       string
+	host       string
+	mu         sync.RWMutex
+	files      []entry
+	packMu     sync.Mutex
+	settingsMu sync.Mutex
 }
 
 func (l *local) register(i os.FileInfo, skip []string, folder string) entry {
@@ -294,6 +295,8 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET ":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(page)
+	case "GET settings", "POST settings":
+		l.settings(w, r)
 	case "GET files":
 		w.Header().Set("Content-Type", "application/json")
 		l.mu.RLock()

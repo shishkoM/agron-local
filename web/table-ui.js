@@ -9,6 +9,7 @@ function changeView(mode){
   const was=sheetMode;
   sheetMode=mode==='sheet';
   cardView=mode==='grid';
+  savePrefs();
   if(sheetMode===was){if(!sheetMode)render();else sheetFrame.focus({preventScroll:true});return}
   discardSheet();
   $('run').lastChild.textContent=sheetMode?'סינון הטבלה':source===-2?'חיפוש במאגרים שנבחרו':source<0?'חיפוש בכל המאגרים':'חיפוש עד 200 תוצאות';
@@ -69,6 +70,7 @@ function createSheet(direct){
     seed:direct?[]:rows.slice(),active:-1,top:0,native:0,raf:0,logical:0,physical:0,
     busy:0,nodes:new Map(),jump:null,complete:!direct,axis:'',rebuild:true,failed:false};
   $('sheetSurface').setAttribute('aria-colcount','1');
+  if(viewPrefs.expanded)expandSheet(true);
   measureSheet(v);
   updateExtent();
 }
@@ -109,15 +111,18 @@ function measureSheet(v){
   let width=v.pin;
   for(const f of v.columns){
     f.offset=width;
-    f.width=savedWidths.get(f.raw)||Math.round(size*(f.src?16:f.mapped==='person'?13:clamp(Math.max(7.6,f.label.length*.54+2.6),7.6,18)));
+    f.width=savedWidths.get(f.key)||Math.round(size*(f.src?16:f.mapped==='person'?13:clamp(Math.max(7.6,f.label.length*.54+2.6),7.6,18)));
     width+=f.width;
   }
   if(width<sheetFrame.clientWidth&&v.columns.length){
     let left=sheetFrame.clientWidth-width;
-    v.columns.forEach((f,i)=>{
-      const extra=Math.floor(left/(v.columns.length-i));
-      f.offset+=sheetFrame.clientWidth-width-left;f.width+=extra;left-=extra;
-    });
+    let flexible=v.columns.filter(f=>!savedWidths.has(f.key)).length;
+    for(const f of v.columns){
+      f.offset+=sheetFrame.clientWidth-width-left;
+      if(savedWidths.has(f.key))continue;
+      const extra=Math.floor(left/flexible--);
+      f.width+=extra;left-=extra;
+    }
     width=sheetFrame.clientWidth;
   }
   $('sheetSurface').style.width=width+'px';
@@ -175,7 +180,7 @@ function tableCell(parent,f,i,value,heading){
     const grip=el('span','resizeColumn');
     grip.title='גרירה לשינוי רוחב · לחיצה כפולה לאיפוס';
     grip.onpointerdown=e=>resizeColumn(e,f);
-    grip.ondblclick=()=>{savedWidths.delete(f.raw);measureSheet(sheet)};
+    grip.ondblclick=()=>{savedWidths.delete(f.key);measureSheet(sheet);savePrefs()};
     sortable(c,f);
     grip.onclick=e=>e.stopPropagation();
     c.append(grip);
@@ -355,7 +360,7 @@ $('sheetJump').onsubmit=e=>{
 $('sheetStart').onclick=()=>seekRow(0);
 $('sheetEnd').onclick=()=>seekRow(Infinity);
 $('sheetResume').onclick=resumeTableCount;
-$('sheetExpand').onclick=()=>expandSheet(!$('results').classList.contains('expandedSheet'));
+$('sheetExpand').onclick=()=>saveExpansion(!$('results').classList.contains('expandedSheet'));
 sheetFrame.addEventListener('scroll',()=>{
   const v=sheet;if(!v)return;
   const physical=sheetFrame.scrollTop;
@@ -419,11 +424,11 @@ function resizeColumn(e,f){
   let frame=0;
   const move=ev=>{
     if(v!==sheet)return;
-    savedWidths.set(f.raw,clamp(Math.round(start+x-ev.clientX),78,800));
+    savedWidths.set(f.key,clamp(Math.round(start+x-ev.clientX),78,800));
     if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(v===sheet)measureSheet(v)});
   };
   const stop=()=>{
-    document.body.classList.remove('sizing');
+    document.body.classList.remove('sizing');savePrefs();
     window.removeEventListener('pointermove',move);
     for(const event of ['blur','pointerup','pointercancel'])window.removeEventListener(event,stop);
   };
@@ -434,7 +439,7 @@ document.addEventListener('keydown',e=>{
   if(modal.open)return;
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyF'){
     e.preventDefault();
-    if(document.body.classList.contains('tableExpanded'))expandSheet(false);
+    if(document.body.classList.contains('tableExpanded'))saveExpansion(false);
     $('q').focus();$('q').select();
   }
   if(e.key==='Escape'&&e.target===$('q')&&$('q').value){

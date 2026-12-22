@@ -7,7 +7,7 @@ function useSources(ids){
   chosenSources=dbs.flatMap((_,s)=>selected.has(s)?[s]:[]);
   if(!chosenSources.length)return;
   source=chosenSources.length===1?chosenSources[0]:chosenSources.length===dbs.length?-1:-2;
-  wantedOrder=null;onlyFav=false;
+  wantedOrder=null;onlyFav=false;saveScope();
   discardSheet();listSources();setup();
 }
 function chooseSources(){

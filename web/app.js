@@ -72,7 +72,7 @@ try{remember=localStorage.getItem(prefKey+'enabled')==='yes'}catch{}
 function restorePrefs(s){
   if(!remember||demo||!dbs[s]?.signature)return;
   try{
-    const saved=JSON.parse(localStorage.getItem(prefKey+dbs[s].signature));
+    const saved=portableMode?viewPrefs.records.get(dbs[s].signature):JSON.parse(localStorage.getItem(prefKey+dbs[s].signature));
     if(!saved||!Array.isArray(saved.stars))return;
     const m={};
     for(const [field,i] of Object.entries(saved.map||{})){
@@ -85,15 +85,25 @@ function restorePrefs(s){
 function storePrefs(s){
   if(!remember||demo||!dbs[s]?.signature)return;
   const stars=[...favorites].filter(k=>k.startsWith(s+':')).map(k=>+k.split(':')[1]);
+  if(portableMode){
+    viewPrefs.records.set(dbs[s].signature,{stars,map:maps[s]});
+    savePrefs();return;
+  }
   try{localStorage.setItem(prefKey+dbs[s].signature,JSON.stringify({stars,map:maps[s],quick:true}))}
   catch{toast('היישום לא הצליח לשמור את ההעדפות.')}
 }
 function rememberBox(){
   const wrap=el('div','remember'),label=el('label','check'),check=el('input');
   check.type='checkbox';check.checked=remember;check.id='remember';
-  label.append(check,'זכירת מועדפים ושיוך עמודות במכשיר זה');
+  label.append(check,portableMode?'זכירת מועדפים ושיוך עמודות בתיקיית התוכנה':'זכירת מועדפים ושיוך עמודות במכשיר זה');
   wrap.append(label,el('small',null,'נשמרים סימוני שורות ושיוך עמודות, ללא תוכן הרשומות. יש לפתוח שוב את אותו קובץ. כיבוי האפשרות מוחק את הסימונים השמורים מכל המקורות.'));
   check.onchange=()=>{
+    if(portableMode){
+      remember=check.checked;
+      if(remember)dbs.forEach((_,i)=>storePrefs(i));
+      else viewPrefs.records.clear();
+      savePrefs();return;
+    }
     try{
       if(check.checked){
         localStorage.setItem(prefKey+'enabled','yes');remember=true;
@@ -211,8 +221,13 @@ function amendResult(d){
     if(d.items.length<=prev){preparePeople();warning(d.warnings.join(' • ')||'לא נמצאו נתונים חדשים.');searchNow();return}
     for(const table of d.items.slice(prev))maps.push(infer(table.cols));
   }
-  dbs=d.items;source=dbs.length>1?-1:0;onlyFav=false;
+  dbs=d.items;onlyFav=false;
   if(msg.op==='append')for(let i=prev;i<dbs.length;i++)restorePrefs(i);
+  restoreViewScope();
+  if(msg.op==='remove'&&!demo&&dbs.length){
+    viewPrefs.sources=sheetSources().map(i=>tableIdentity(dbs[i]));
+    savePrefs();
+  }
   listSources();setup();restorePrevious();window.scrollTo(0,0);
   if(d.warnings.length)warning(d.warnings.slice(0,5).join(' • '));
   if(msg.loadedNote)toast(msg.loadedNote);
@@ -245,12 +260,12 @@ function load(files,loadedNote='',prepared=null){
     executor.onerror=()=>{if(indexJob)indexFail(indexJob,'העיבוד נעצר. נסו לבנות אינדקס בלי מספרים או סגרו כרטיסיות אחרות.');if(editing)doneAmend();stopBusy();warning('העיבוד הופסק. ניתן לטעון מחדש את הקובץ או לנסות קובץ קטן יותר.')};
     maps=dbs.map(d=>infer(d.cols));favorites.clear();onlyFav=false;dbs.forEach((_,i)=>restorePrefs(i));
     $('hero').hidden=!demo;$('files').hidden=demo;
-    source=dbs.length>1?-1:0;
+    restoreViewScope();
     listSources();
     if(d.warnings.length)warning('חלק מהנתונים לא נטענו. '+d.warnings.slice(0,5).join(' • ')+(d.warnings.length>5?' ועוד '+(d.warnings.length-5):''));
     setup();restorePrevious();window.scrollTo(0,0);
     if(demo)setTimeout(primeReader,0);
-    if(!modal.open)$('q').focus({preventScroll:true});
+    if(!modal.open&&!document.body.classList.contains('tableExpanded'))$('q').focus({preventScroll:true});
     if(loadedNote)toast(loadedNote);
     else if(!demo&&dbs.some(t=>t.count==null))toast('המאגר פתוח לחיפוש');
 
@@ -318,7 +333,7 @@ function learnTotal(d){
   t.count=d.count;t.countFile=null;
   listSources();showSize();
   // Earlier versions included the total in the key for saved stars and field choices.
-  if(!remember||!d.previous||!t.signature)return;
+  if(portableMode||!remember||!d.previous||!t.signature)return;
   try{
     const old=localStorage.getItem(prefKey+d.previous);
     if(!old||localStorage.getItem(prefKey+t.signature))return;
@@ -372,7 +387,7 @@ function countRows(indices,expand=false){
   worker.postMessage({op:'count',items:indices.map(index=>({index,tableName:dbs[index].tableName,from:dbs[index].from,file:dbs[index].countFile,key:dbs[index].keySQL}))});
 }
 function restorePrevious(){
-  if(!remember||demo)return;
+  if(portableMode||!remember||demo)return;
   try{
     if(!Object.keys(localStorage).some(k=>k.startsWith(prefKey)&&k!==prefKey+'enabled'&&!JSON.parse(localStorage.getItem(k))?.quick))return;
     const indices=dbs.flatMap((t,i)=>t.count==null&&t.signature&&!localStorage.getItem(prefKey+t.signature)?[i]:[]);
@@ -481,7 +496,7 @@ $('speedDetails').onclick=()=>{
   const m=measurement;if(!m||m.end==null)return;
   const {path,inspected,bytes}=m.stats||{};
   const method={diskIndex:'אינדקס קבוע בכונן',diskCheck:'אינדקס קבוע ואימות מול המאגר',hebrew:'סריקה מהירה בעברית',index:'אינדקס זמני בעברית',repeat:'תוצאות שמורות בזיכרון',narrow:'צמצום תוצאות קודמות',memory:'עמודות בזיכרון',mixed:'שילוב שיטות',scan:'סריקה'}[path]||'סריקה';
-  const lines=['אגרון מקומי · גרסה 13',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
+  const lines=['אגרון מקומי · גרסה 13.1',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
     m.first==null?'לא נמצאו התאמות':'תוצאה ראשונה — '+elapsed(m.first),
@@ -873,9 +888,6 @@ $('mapping').onclick=()=>{
     maps[source]=m;storePrefs(source);closePop();setup();
   },'check'),btn('זיהוי אוטומטי','outlined',()=>draw(infer(info.cols)),'reset'));
 };
-function savePrefs(){
-  try{localStorage.setItem('agron_local_display_v1',JSON.stringify({dark:document.documentElement.classList.contains('dark'),black:document.documentElement.classList.contains('black'),size:parseInt(document.documentElement.style.fontSize)||16,cardView}))}catch{}
-}
 function theme(dark,size){
   document.documentElement.classList.toggle('dark',!!dark);
   const px=Math.min(32,Math.max(10,Number(size)||16));
@@ -883,7 +895,7 @@ function theme(dark,size){
   document.documentElement.classList.toggle('largeText',px>19);
 }
 try{const opt=JSON.parse(localStorage.getItem('agron_local_display_v1'));if(opt){theme(opt.dark,opt.size);document.documentElement.classList.toggle('black',!!opt.black);cardView=!!opt.cardView}}catch{}
-$('grid').addEventListener('click',savePrefs);$('list').addEventListener('click',savePrefs);
+
 $('prefs').onclick=()=>{
   pop('תצוגה והעדפות');
   const prefs=el('div','prefs'),label=el('label','check'),dark=el('input'),size=el('input'),slabel=el('label'),v=el('span');
@@ -892,10 +904,10 @@ $('prefs').onclick=()=>{
   black.type='checkbox';black.checked=document.documentElement.classList.contains('black');black.id='black';
   blackLabel.append(black,'רקע שחור מלא במצב לילה');
   size.type='range';size.min=10;size.max=32;size.step=1;size.dir='ltr';size.value=parseInt(getComputedStyle(document.documentElement).fontSize);
-  const update=()=>{theme(dark.checked,size.value);black.disabled=!dark.checked;document.documentElement.classList.toggle('black',black.checked);v.textContent='גודל טקסט · '+size.value;savePrefs()};
+  const update=(persist=true)=>{theme(dark.checked,size.value);black.disabled=!dark.checked;document.documentElement.classList.toggle('black',black.checked);v.textContent='גודל טקסט · '+size.value;if(persist)savePrefs()};
   const numeric=el('input');numeric.type='number';numeric.min=10;numeric.max=32;numeric.value=size.value;numeric.setAttribute('aria-label','גודל טקסט במספרים');
   numeric.onchange=()=>{size.value=numeric.value;numeric.value=size.value;update()};
-  size.oninput=()=>{numeric.value=size.value;update()};black.onchange=dark.onchange=update;update();slabel.append(v, size);const sizing=el('div','sizeRow');sizing.append(slabel,numeric);prefs.append(label,blackLabel,sizing,rememberBox());body.append(prefs);
+  size.oninput=()=>{numeric.value=size.value;update()};black.onchange=dark.onchange=update;update(false);slabel.append(v, size);const sizing=el('div','sizeRow');sizing.append(slabel,numeric);prefs.append(label,blackLabel,sizing,rememberBox());body.append(prefs,el('p','zipHint','התצוגה ובחירת המאגרים נשמרות אוטומטית. כל הפעלה מתחילה בחיפוש ריק.'));
   foot.append(btn('סיום','primary',closePop),btn('ברירת מחדל','outlined',()=>{dark.checked=false;black.checked=false;size.value=numeric.value=16;update()},'reset'));
 };
 function template(){
@@ -933,7 +945,7 @@ $('help').onclick=$('moreformats').onclick=help;
 document.addEventListener('keydown',e=>{
   if(modal.open)return;
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('q').focus()}
-  if(e.key==='Escape'&&$('results').classList.contains('expandedSheet')){expandSheet(false);return}
+  if(e.key==='Escape'&&$('results').classList.contains('expandedSheet')){saveExpansion(false);return}
   if(e.key==='Escape'&&waiting)$('cancel').click();else if(e.key==='Escape'&&counting)stopCounting();
 });
 let linkState=null,linkToken=0;
@@ -1040,7 +1052,7 @@ async function manager(){
       const primary=dbs.findIndex(t=>t.fileId===id&&t.primary);
       const s=primary<0?unit(id):primary,t=dbs[s],tables=dbs.filter(o=>o.fileId===id);
       const row=manageLine(t.origin||t.label,(tables.length===1?'טבלה אחת':num(tables.length)+' טבלאות')+' · '+sizeLabel(t.fileSize));
-      const choose=btn('הצגה','link',()=>{source=s;$('source').value=String(s);closePop();setup()});
+      const choose=btn('הצגה','link',()=>{closePop();useSources([s])});
       const quit=btn('','square',()=>{pop('סגירת מאגר');body.append(el('p',null,'כל הטבלאות של '+t.origin+' ייסגרו. קובץ המקור וכל עותק ששמרתם יישארו ללא שינוי.'));foot.append(btn('סגירת המאגר','primary',()=>closeGroup(id)),btn('חזרה','outlined',manager))},'close','סגירת מאגר');
       row.append(choose,quit);active.append(row);
     }

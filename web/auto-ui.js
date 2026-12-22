@@ -206,4 +206,10 @@ async function openLocalFolder(){
     load();
   }catch{load();warning('לא ניתן לקרוא את תיקיית המאגרים. פתחו שוב את התוכנה מהכונן.')}
 }
-try{if(portableMode&&document.documentElement.dataset.convert)converterUI();else if(portableMode)openLocalFolder();else load()}catch{warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.')}
+async function startApplication(){
+  if(portableMode&&document.documentElement.dataset.convert)return converterUI();
+  await loadViewPrefs();
+  if(portableMode)return openLocalFolder();
+  load();
+}
+startApplication().catch(()=>warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.'));

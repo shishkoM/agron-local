@@ -480,3 +480,31 @@ test('sparse building batches retain physical positions and avoid translated leg
   assert.equal(await db.buildingRows(table,idx,wanted),undefined);
   assert.equal(calls,1);
 });
+
+test('portable display preferences select tables by name and exclude search state',()=>{
+  const ui=vm.createContext({document:{documentElement:{style:{fontSize:'19px'},classList:{contains:()=>false,toggle(){}}}},
+    $:()=>({classList:{toggle(){}}}),portableMode:true,sheetMode:true,cardView:false,demo:false,
+    savedWidths:new Map(),columnChoices:new Map(),theme(){},remember:true,
+    chosenSources:[],source:0,wantedOrder:null,getSheetColumns:()=>[{key:'field:city'}],
+    dbs:['new','a','c','d'].map(label=>({label,origin:label+'.db'})),
+    onlyFav:true,qs:{all:'secret-search'},custom:[{v:'hide-token'}],rows:[{name:'record-data'}]});
+  vm.runInContext(read('web/settings-ui.js'),ui);
+  ui.applyPrefs({version:1,mode:'grid',size:19,widths:{'field:city':310,bad:900},
+    columns:{'field:street':false},sources:[ui.dbs[1],ui.dbs[3]].map(t=>JSON.stringify([t.origin,t.label])),
+    sort:{key:'field:city',desc:true},remember:false});
+  ui.restoreViewScope();
+  assert.deepEqual([...ui.chosenSources],[1,3]);
+  assert.equal(ui.source,-2);
+  assert.ok(ui.wantedOrder.desc&&ui.cardView&&!ui.sheetMode);
+  assert.equal(ui.savedWidths.get('field:city'),310);
+  assert.equal(ui.savedWidths.has('bad'),false);
+  assert.equal(ui.columnChoices.get('field:street'),false);
+  assert.doesNotMatch(JSON.stringify(ui.viewSnapshot()),/secret-search|hide-token|record-data|onlyFav/);
+  ui.dbs.splice(1);
+  ui.restoreViewScope();
+  assert.equal(ui.source,0);
+  assert.equal(ui.wantedOrder,null);
+  ui.dbs.push({label:'d',origin:'d.db'});
+  ui.restoreViewScope();
+  assert.equal(ui.source,1);
+});
