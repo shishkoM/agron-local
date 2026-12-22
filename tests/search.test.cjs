@@ -206,7 +206,7 @@ function companionContext(){
   const db=vm.createContext({TextDecoder,TextEncoder,Blob,crypto:require('node:crypto').webcrypto,
     navigator:{deviceMemory:4},problem:s=>{throw new Error(s)},readBytes:(file,a,b)=>file.bytes.slice(a,b),
     ...require('fflate')});
-  vm.runInContext(['common','archive','codec','relations','fast-index','people','order','search'].map(name=>read('web/'+name+'.js')).join('\n'),db);
+  vm.runInContext(['common','archive','codec','relations','free-index','fast-index','people','order','search'].map(name=>read('web/'+name+'.js')).join('\n'),db);
   return db;
 }
 async function companion(blob){
@@ -219,7 +219,7 @@ test('saved people require the same ordered source fingerprints, mappings, count
   assert.notEqual(key,await db.peopleIdentity(tables,[0,null,0]));
   assert.notEqual(key,await db.peopleIdentity([...tables].reverse(),[2,null,0]));
   const counts=[2,null,2];
-  const pack=async next=>companion(db.packPeople(key,{lines:2,next:Uint32Array.from(next)},counts));
+  const pack=async next=>companion(db.packPositions({kind:'people',identity:key,counts,total:4},new Uint8Array(Uint32Array.from(next).buffer)));
   const file=await pack([4,0,0,1]);
   assert.equal(db.restorePeople(file,'stale',tables),undefined);
   const {index}=db.restorePeople(file,key,tables);
@@ -303,4 +303,80 @@ test('a single bucket page serves parent lookups across multiple large link segm
   for(let s=0;s<3;s++)assert.ok(db.relationRows(idx,segments[s],wanted).includes(9000+s));
   assert.equal(reads.length,4);
   assert.ok(reads[0]<1024);
+});
+
+test('packed vectors preserve large jumps, high bits and final partial pages',()=>{
+  const db=companionContext();
+  for(const n of [0,1,255,256,257,4097]){
+    const values=Uint32Array.from({length:n},(_,i)=>[0,1,0xffffffff,0x80000000,i,i*i][i%6]);
+    const packed=db.packVector(values);
+    assert.deepEqual(Array.from(db.unpackVector(packed,n)),Array.from(values));
+    if(n)assert.throws(()=>db.unpackVector(packed.slice(0,-1),n));
+  }
+});
+
+test('compact free search agrees with scanning for mixed words, phone aliases and digit fragments',async()=>{
+  const db=companionContext();
+  const rows=[
+    ['1','001234567','עיר65','בדיקה','דוגמה34 שם','+972-50-111-2222','2000-06-01','test@example.org'],
+    ['2','712345678','עיר6','אחר','מלה ארוכה','03-1234567','1988-06-01','משהו'],
+    ['3','061211111','צפון','בדיקה','שדה נוסף','','','עיר65'],
+    ['4','000000010','דרום','אחר','כותרת','','2000-07-02','שם']
+  ];
+  const m=db.infer(['id','tz','city','first_name','fullname','phone','birth_date','notes']);
+  const ids=[m.city,m.first,m.person],parts=[];
+  const out={size:0,lex:[],shared:new Map(),write(b){parts.push(b);this.size+=b.length}};
+  const Segment=vm.runInContext('IndexSegment',db);
+  const builder=new Segment(0,ids,true,null,false,m.phone,m);
+  builder.append(rows,rows[0].length);
+  const seg=await builder.store(out),file=await companion(new Blob(parts));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const meta={version:2,numeric:true,compact:1,total:rows.length,ids,lex:out.lex,segments:[seg],phoneColumn:m.phone,numberColumn:m.number,nameColumns:db.nameMapping(m)};
+  const idx={file,meta,cache:new Map(),used:0},table={indexFile:idx};
+  for(const term of ['עיר65','עיר6','עיר65 בדיקה','דוגמה34','2000-06','00','7124','001234567',
+      '0501112222','test@example.org','0','בדיקה','שם','עיר65','חסר']){
+    const msg={qs:{all:term},custom:[],compat:true};
+    const plan=db.persistentPlan(table,msg,m);
+    const test=db.makeTest(msg,m);
+    const [state]=db.intersectBatch(idx,[seg],plan);
+    assert.equal(state.verify,false);
+    assert.deepEqual(rows.map((_,i)=>!state.none&&!!(state.mask[0]&(1<<i))),rows.map(row=>test(row)),term);
+  }
+});
+
+test('a projection keeps non-adjacent matches and never exposes a hidden group head',()=>{
+  const db=companionContext();
+  const full={...db.linkPeople(new Uint32Array([7,8,7,9,7,10,7,9]),[0,2,4,6]),
+    columns:[0,0,0,0],counts:[2,2,2,2]};
+  const copy=full.next.slice(),view=db.projectPeople(full,[1,3]);
+  assert.deepEqual([...view.next],[3,4,1,2]);
+  assert.deepEqual([...view.removed],[0,0,0,2]);
+  assert.deepEqual([...view.columns],[null,0,null,0]);
+  assert.deepEqual(full.next,copy);
+  assert.equal(db.projectPeople(full,[2]),null);
+});
+
+test('age uses birthdays and death dates, ignoring outdated stored values',()=>{
+  const db=companionContext(),m=db.infer(['birth_date','death_date','age']);
+  const now=new Date(2026,0,1,8);
+  assert.equal(db.calculatedAge(['2026-01-01','','90'],m,now),'0');
+  assert.equal(db.calculatedAge(['01/01/2000','','90'],m,now),'26');
+  assert.equal(db.calculatedAge(['02/01/2000','','90'],m,now),'25');
+  assert.equal(db.calculatedAge(['02/01/2000','01/01/2020','90'],m,now),'19');
+  for(const bad of ['','2026-02-30','2025-12','2028-01-01'])assert.equal(db.calculatedAge([bad,'','90'],m,now),'');
+  const test=db.makeTest({qs:{age:'19'},compat:true,custom:[]},m);
+  assert.equal(test(['02/01/2000','01/01/2020','90']),true);
+  assert.equal(test(['','', '19']),false);
+});
+
+test('conversion translates orders and links past banner positions and keeps a normal ID 2',()=>{
+  const db=companionContext();
+  vm.runInContext(read('web/convert.js'),db);
+  assert.equal(db.creditRow(['2','000000002'],1),false);
+  assert.equal(db.creditRow(['10','---- Created By @theisraelisbot @the_israelis ----'],1),true);
+  const result=db.translateOrder({order:[4,1,2,0,3],filled:3},[1,3]);
+  assert.equal(result.filled,2);assert.deepEqual([...result.order],[2,1,0]);
+  const index={next:new Uint32Array([4,0,5,1,3]),lines:2};
+  assert.deepEqual([...db.translatePeople(index,[1]).next],[3,4,1,2]);
+  assert.throws(()=>db.translatePeople(index,[0]));
 });

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"syscall"
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
@@ -13,7 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const title = "אגרון מקומי"
+var title = "אגרון מקומי"
 
 var (
 	kernel     = windows.NewLazySystemDLL("kernel32.dll")
@@ -49,7 +48,6 @@ func wide(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
 func showError(err error) {
 	user.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(wide(err.Error()))), uintptr(unsafe.Pointer(wide(title))), 0x180010)
 }
-func publish(a, b string) error { return syscall.MoveFile(wide(a), wide(b)) }
 
 // LPARAM can be a small integer. Keep its native word type until the
 // message identifies a structure supplied by Windows.
@@ -96,6 +94,9 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 }
 
 func launch(address string) error {
+	if mode == "convert" {
+		title = "אגרון • המרת אינדקסים"
+	}
 	v, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err != nil || v == "" {
 		return errors.New("להצגת החלון יש להתקין או לתקן את Microsoft Edge WebView2 Runtime של Microsoft ולהפעיל שוב את אגרון מקומי.")
@@ -161,4 +162,9 @@ func launch(address string) error {
 		translate.Call(uintptr(unsafe.Pointer(&msg)))
 		dispatch.Call(uintptr(unsafe.Pointer(&msg)))
 	}
+}
+
+func lockPack(f *os.File) error {
+	// Reserve a byte beyond the data rather than locking existing read ranges.
+	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{OffsetHigh: 0x7ffffffe})
 }

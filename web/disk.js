@@ -137,6 +137,15 @@ async function dbPage(t,pos,n){
   // Resume from the closest known rowid. Never assume consecutive or positive keys.
   let start=pos-pos%batchSize;
   if(!t.keys.has(start))start=pos-pos%checkpointRows;
+  if(!t.keys.has(start)&&t.indexFile?.meta.omit?.length){
+    const keys=t.indexFile.meta.keys;
+    let lo=0,hi=keys.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(keys[mid][0]<=pos)lo=mid+1;else hi=mid;
+    }
+    if(lo)start=keys[lo-1][0];
+  }
   let key=t.keys.get(start);
   // With unique integer rowids, this boundary difference proves that the
   // entire interval is gap-free. Otherwise retain the explicit offset.
@@ -184,20 +193,30 @@ async function countTables(items){
   for(const t of items)t.file=asFile(t.file);
   let db,last;
   try{
-    for(const {file,tableName,index,key} of items){
+    for(const {file,tableName,index,key,from} of items){
       if(last!==file){
         if(db){await engine.close(db);db=null}
         db=await openSQLite(file);last=file;
       }
       let count;
       if(key){
-        try{count=await countForScrolling(db,file,index,tableName,key)}catch{}
+        try{count=await countForScrolling(db,file,index,tableName,key,from)}catch{}
       }
-      if(count==null)count=Number((await query(db,'SELECT count(*) FROM '+quote(tableName)))[0][0]);
+      if(count==null)count=Number((await query(db,'SELECT count(*)'+(from||' FROM '+quote(tableName))))[0][0]);
       postMessage({tag:'counted',index,count});
     }
     postMessage({tag:'countDone'});
   }finally{if(db)await engine.close(db)}
+}
+// Keep counting, anchors, search, relationship and sort positions in the same
+// logical projection. SQLite can still push the rowid range into the subquery.
+function visibleSource(table,key,column){
+  const source=' FROM '+quote(table)+' NOT INDEXED';
+  if(column==null)return source;
+  const id=quote(column);
+  return ' FROM (SELECT '+(key?key+' AS '+key+',':'')+'*'+source+
+    ' WHERE CASE WHEN typeof('+id+")='text' AND length("+id+')>='+creditMarker.length+
+    " THEN instr(lower("+id+"),'"+creditMarker+"')=0 ELSE 1 END)";
 }
 async function sqlite(label,file){
   const db=await openSQLite(file);
@@ -233,7 +252,10 @@ async function sqlite(label,file){
         if(!info.length)continue;
         const actual=info.map(row=>row[0]);
         const cols=table===name?actual:actual.map((c,i)=>columnNames?.[i]||c.replace(/^c\d+/,'')||c);
-        const from=' FROM '+quote(table)+' NOT INDEXED';
+        const lower=actual.map(c=>c.toLowerCase());
+        const keySQL=/\bWITHOUT\s+ROWID\b/i.test(sql)?null:['rowid','_rowid_','oid'].find(c=>!lower.includes(c));
+        const number=infer(cols).number;
+        const from=visibleSource(table,keySQL,actual[number]);
         // A quick search displays at most 200 matches. Read one extra row to detect more.
         const large=file.size>4*1024*1024;
         const countQuery=large?'SELECT count(*) FROM (SELECT 1'+from+' LIMIT 201)':'SELECT count(*)'+from;
@@ -241,9 +263,8 @@ async function sqlite(label,file){
         const count=large&&n===201?null:n;
         const expr=actual.map(c=>'CASE WHEN typeof('+quote(c)+")='blob' THEN NULL ELSE CAST("+quote(c)+' AS TEXT) END');
         const item={db,from,expr,tableName:table,dbFile:file,indices:cols.map((_,i)=>i),label:title,cols,count,mode:'SQLite',primary};
-        const lower=actual.map(c=>c.toLowerCase());
-        item.keySQL=/\bWITHOUT\s+ROWID\b/i.test(sql)?null:['rowid','_rowid_','oid'].find(c=>!lower.includes(c));
-        if(geometry&&item.keySQL&&rootPage>1&&table===name&&info.every(([,,,hidden,d])=>!hidden&&(d==null||/^(?:null|''|""|[-+]?\d+(?:\.\d+)?)$/i.test(String(d).trim())))){
+        item.keySQL=keySQL;
+        if(number==null&&geometry&&item.keySQL&&rootPage>1&&table===name&&info.every(([,,,hidden,d])=>!hidden&&(d==null||/^(?:null|''|""|[-+]?\d+(?:\.\d+)?)$/i.test(String(d).trim())))){
           item.rootPage=rootPage;item.geometry=geometry;
         }
         item.keys=new Map();item.lanes=new Map();item.quoted=actual.map(quote);
@@ -269,7 +290,7 @@ function csvRows(t,part){
 async function csvFile(label,file,ext){
   const format=csvEncoding(file);
   const decoder=new TextDecoder(format);
-  let start=0,pending='',header=null,options,parser,n=0,count=0,sample,tick=0;
+  let start=0,pending='',header=null,number,options,parser,n=0,count=0,sample,tick=0;
   const parts=[],unit=512*1024;
   while(start<file.size){
     const end=Math.min(file.size,start+unit),last=end===file.size;
@@ -285,8 +306,9 @@ async function csvFile(label,file,ext){
     if(!last&&s.endsWith('\r')){tail='\r';s=s.slice(0,-1)}
     const parsed=parser.parse(s,0,!last);
     if(parsed.errors.some(er=>er.type==='Quotes'&&(last||er.code!=='MissingQuotes')))problem('שגיאת מירכאות בקובץ.');
-    const rows=parsed.data;pending=last?'':s.slice(parsed.meta.cursor||0)+tail;
-    if(!header&&rows.length){header=rows.shift();n=header.length}
+    let rows=parsed.data;pending=last?'':s.slice(parsed.meta.cursor||0)+tail;
+    if(!header&&rows.length){header=rows.shift();n=header.length;number=infer(header).number}
+    if(number!=null)rows=rows.filter(row=>!creditRow(row,number));
     if(rows.length){
       for(const row of rows){
         if(row.length>n)n=row.length;
@@ -330,8 +352,8 @@ async function portion(t,pos,n){
 // Collect sparse rowid checkpoints while counting. A distant viewport can then be
 // fetched with a keyset query instead of walking the entire prefix on every scroll.
 const checkpointRows=4096;
-async function countForScrolling(db,file,index,tableName,key){
-  const source=' FROM '+quote(tableName)+' NOT INDEXED';
+async function countForScrolling(db,file,index,tableName,key,from){
+  const source=from||' FROM '+quote(tableName)+' NOT INDEXED';
   let last,total=0,points=[],tick=performance.now();
   function flush(){
     if(!points.length)return;
@@ -358,7 +380,7 @@ async function browseWindow(msg){
   const data=[];
   let skip=msg.start;
   for(let s=0;s<collections.length&&data.length<msg.limit;s++){
-    if(msg.src>=0&&msg.src!==s)continue;
+    if(!inSourceScope(msg,s))continue;
     const t=collections[s];
     const index=msg.people&&msg.src<0?people:null;
     const count=t.count==null?null:t.count-(index?.removed[s]||0);

@@ -53,7 +53,7 @@ async function* selectedBlocks(table,ids){
   }
 }
 async function checkColumns({sources,ports}){
-  for(const [i,{s,fields}] of sources.entries()){
+  for(const [i,{s,fields,age}] of sources.entries()){
     const t=await readSeed(ports[i]);
     const pending=new Map();
     for(const [column,key] of fields){
@@ -61,13 +61,19 @@ async function checkColumns({sources,ports}){
       pending.get(column).push(key);
     }
     try{
-      for await(const {data} of selectedBlocks(t,[...pending.keys()])){
+      let checkAge=!!age;
+      const ids=new Set(pending.keys());
+      if(age)for(const c of ageColumns(age))if(c!=null)ids.add(c);
+      for await(const {data} of selectedBlocks(t,[...ids])){
         const keys=[];
+        if(checkAge&&data.some(row=>calculatedAge(row,age))){
+          checkAge=false;keys.push('field:age');
+        }
         for(const [col,names] of pending)if(data.some(row=>hasCellValue(row[col]))){
           keys.push(...names);pending.delete(col);
         }
         if(keys.length)postMessage({tag:'filled',keys,s});
-        if(!pending.size)break;
+        if(!pending.size&&!checkAge)break;
       }
       postMessage({tag:'filled',s,keys:[],empty:[...pending.keys()]});
     }finally{if(t.db)await engine.close(t.db)}

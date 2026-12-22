@@ -27,6 +27,8 @@ import (
 //go:embed agron-local.html
 var page []byte
 
+var mode string
+
 type entry struct {
 	Name     string   `json:"name"`
 	Size     int64    `json:"size"`
@@ -34,15 +36,18 @@ type entry struct {
 	Slot     int      `json:"slot"`
 	Auto     bool     `json:"managed,omitempty"`
 	Skip     []string `json:"skip,omitempty"`
+	Packed   bool     `json:"packed,omitempty"`
+	offset   int64
 	info     os.FileInfo
 	folder   string
 }
 type local struct {
-	root  string
-	base  string
-	host  string
-	mu    sync.RWMutex
-	files []entry
+	root   string
+	base   string
+	host   string
+	mu     sync.RWMutex
+	files  []entry
+	packMu sync.Mutex
 }
 
 func (l *local) register(i os.FileInfo, skip []string, folder string) entry {
@@ -80,11 +85,12 @@ func (l *local) indexFolder() (string, error) {
 	}
 	return dir, nil
 }
-func (l *local) discover() error {
+func (l *local) directorySources() ([]entry, error) {
 	rows, err := os.ReadDir(l.root)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var sources []entry
 	files := map[string]int64{}
 	var candidates []os.FileInfo
 	for _, row := range rows {
@@ -139,10 +145,21 @@ func (l *local) discover() error {
 				}
 			}
 		}
-		l.register(i, skip, l.root)
+		item := l.register(i, skip, l.root)
+		if !strings.EqualFold(filepath.Ext(item.Name), ".agidx") {
+			sources = append(sources, item)
+		}
+	}
+	return sources, nil
+}
+
+func (l *local) discover() error {
+	if _, err := l.directorySources(); err != nil {
+		return err
 	}
 	// Keep reading legacy companions in the root, without moving user files.
 	if dir, err := l.indexFolder(); err == nil {
+		l.loadPack(dir)
 		indexes, _ := os.ReadDir(dir)
 		for _, row := range indexes {
 			if !strings.EqualFold(filepath.Ext(row.Name()), ".agidx") || row.Type()&os.ModeSymlink != 0 {
@@ -171,6 +188,9 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := filepath.Join(d.folder, d.Name)
+	if d.Packed {
+		p = filepath.Join(d.folder, packName)
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		http.Error(w, "missing", 410)
@@ -178,7 +198,7 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 	now, err := f.Stat()
-	if err != nil || !os.SameFile(d.info, now) || d.Size != now.Size() || !d.info.ModTime().Equal(now.ModTime()) {
+	if err != nil || !os.SameFile(d.info, now) || now.Size() < d.offset+d.Size || !d.Packed && (d.Size != now.Size() || !d.info.ModTime().Equal(now.ModTime())) {
 		http.Error(w, "changed", 409)
 		return
 	}
@@ -197,7 +217,7 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "range", 416)
 			return
 		}
-		sections = append(sections, io.NewSectionReader(f, pos, size))
+		sections = append(sections, io.NewSectionReader(f, d.offset+pos, size))
 		total += size
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -250,49 +270,7 @@ func (l *local) save(r *http.Request) (entry, error) {
 	if json.Unmarshal(doc, &m) != nil || m.Version != 2 || len(m.Identity) != 64 || m.Total < 0 {
 		return entry{}, bad
 	}
-	if err = tmp.Sync(); err != nil {
-		return entry{}, err
-	}
-	if err = tmp.Close(); err != nil {
-		return entry{}, err
-	}
-	// Use a content-addressed name. Never overwrite an existing user file.
-	prefix := "agron-auto-"
-	if m.Kind == "people" {
-		prefix = "agron-people-"
-	} else if m.Kind == "order" {
-		prefix = "agron-order-" + m.Identity[:16] + "-"
-		if _, err = hex.DecodeString(m.Identity); err != nil {
-			return entry{}, bad
-		}
-	} else if m.Kind != "" {
-		return entry{}, bad
-	}
-	dest := filepath.Join(dir, prefix+hex.EncodeToString(h.Sum(nil)[:16])+".agidx")
-	if exists, e := os.Lstat(dest); e == nil {
-		if !exists.Mode().IsRegular() || exists.Size() != size {
-			return entry{}, bad
-		}
-		prev, e := os.Open(dest)
-		if e != nil {
-			return entry{}, e
-		}
-		digest := sha256.New()
-		_, e = io.Copy(digest, prev)
-		prev.Close()
-		if e != nil || !bytes.Equal(h.Sum(nil), digest.Sum(nil)) {
-			return entry{}, bad
-		}
-	} else if !os.IsNotExist(e) {
-		return entry{}, e
-	} else if err = publish(tmp.Name(), dest); err != nil {
-		return entry{}, err
-	}
-	info, err := os.Lstat(dest)
-	if err != nil || !info.Mode().IsRegular() {
-		return entry{}, bad
-	}
-	return l.register(info, nil, dir), nil
+	return l.appendIndex(dir, tmp, m.Kind, m.Identity, r.Header.Get("X-Index-Scope"), h.Sum(nil), size)
 }
 func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -324,6 +302,24 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(data)
 	case "GET read":
 		l.read(w, r)
+	case "POST sources":
+		if r.Header.Get("X-Index") != "agron-v10" {
+			http.Error(w, "invalid request", 403)
+			return
+		}
+		sources, err := l.directorySources()
+		if err != nil {
+			http.Error(w, "directory unavailable", 409)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(sources)
+	case "POST retire":
+		if r.Header.Get("X-Index") != "agron-v10" || !l.retire(r.URL.Query().Get("i")) {
+			http.Error(w, "index retained", 409)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	case "POST save":
 		d, e := l.save(r)
 		if e != nil {
@@ -358,6 +354,9 @@ func run() error {
 	l.base = "/" + hex.EncodeToString(key) + "/"
 	page = bytes.Replace(page, []byte("connect-src 'none'"), []byte("connect-src 'self'"), 1)
 	page = bytes.Replace(page, []byte("<html lang="), []byte("<html data-portable=\"1\" lang="), 1)
+	if mode == "convert" {
+		page = bytes.Replace(page, []byte("<html "), []byte(`<html data-convert="1" `), 1)
+	}
 	address := "http://" + l.host + l.base
 	server := &http.Server{Handler: l, ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 100 * time.Second}
 	go func() { _ = server.Serve(ln) }()

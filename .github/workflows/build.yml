@@ -37,3 +37,8 @@ jobs:
           name: Agron-Portable-Windows-x64
           path: dist/Agron-Portable.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Agron-Index-Converter-Windows-x64
+          path: dist/Agron-Index-Converter.exe
+          if-no-files-found: error

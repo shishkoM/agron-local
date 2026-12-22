@@ -1,7 +1,7 @@
 // Cross-table links, stored separately from the per-table indexes. Positions are in source order.
 // A zero link means a standalone row. A group is a ring of 1-based positions,
 // each pointing to its predecessor, so only its first row points forward.
-let people=null;
+let people=null,allPeople=null;
 
 function linkPeople(numbers,starts){
   // Two stable radix passes on 30-bit numbers. Avoid a Map of strings/objects
@@ -55,16 +55,33 @@ async function peopleIdentity(tables,columns){
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
 function packPeople(identity,index,counts){
-  const bytes=index.lines===1?new Uint8Array():new Uint8Array(index.next.buffer);
-  return packPositions({kind:'people',identity,counts,total:index.next.length},bytes);
+  // A forward edge is redundant: every later member already points back.
+  const next=index.lines===1?new Uint32Array():index.next.map((v,i)=>v>i+1?0:v);
+  return packPositions({kind:'people',identity,counts,total:index.next.length,backward:true},new Uint8Array(next.buffer));
 }
 function packPositions(fields,bytes){
-  const meta={...fields,version:2,crc:indexCheck(bytes),created:Date.now()};
+  let payload=bytes,plain=0;
+  if(bytes.length){
+    const packed=packVector(new Uint32Array(bytes.buffer,bytes.byteOffset,bytes.length/4));
+    const [data]=packed.length<256*1048576?compactBytes(packed):[packed];
+    if(data.length<bytes.length){payload=data;plain=packed.length}
+  }
+  const meta={...fields,version:2,crc:indexCheck(payload),plain,created:Date.now()};
   const doc=idxEncoder.encode(JSON.stringify(meta)),tail=new Uint8Array(16);
   const view=new DataView(tail.buffer);
   view.setUint32(0,doc.length,true);view.setUint32(4,indexCheck(doc),true);
   tail.set(idxEncoder.encode(indexMagic),8);
-  return new Blob([indexMagic,bytes,doc,tail]);
+  return new Blob([indexMagic,payload,doc,tail]);
+}
+function readPositions(file,meta,end){
+  const data=indexSlice(file,8,end-8);
+  checkIndex(indexCheck(data)===meta.crc);
+  if(!meta.plain){
+    checkIndex(!data.length||data.length===meta.total*4);
+    return new Uint32Array(data.buffer);
+  }
+  checkIndex(meta.plain>=data.length&&meta.plain<=meta.total*4+Math.ceil(meta.total/256));
+  return unpackVector(meta.plain===data.length?data:unpackBytes(data,meta.plain),meta.total);
 }
 // Each ring starts with its only forward edge. Every other edge must
 // descend to an earlier source and terminate at that same head.
@@ -80,10 +97,17 @@ function restorePeople(file,identity,tables){
     checkIndex(Number.isSafeInteger(counts[s])&&counts[s]>=0&&(t.count==null||counts[s]===t.count));
     pos+=counts[s];
   }
-  checkIndex(pos===total&&pos<=0xffffffff&&(end===8||end===8+4*total));
-  const data=indexSlice(file,8,end-8);
-  checkIndex(indexCheck(data)===meta.crc);
-  const next=new Uint32Array(data.buffer);
+  checkIndex(pos===total&&pos<=0xffffffff);
+  const next=readPositions(file,meta,end);
+  if(meta.backward)for(let i=0;i<next.length;i++){
+    if(!next[i])continue;
+    const previous=next[i]-1;
+    checkIndex(previous<starts[sourceAt(starts,i)]);
+    let head=previous;
+    while(next[head]&&next[head]-1<head)head=next[head]-1;
+    checkIndex((next[head]||head+1)===previous+1);
+    next[head]=i+1;
+  }
   let lines=1,links=0;
   for(let i=0;i<next.length;i++){
     if(!next[i])continue;
@@ -101,6 +125,27 @@ function restorePeople(file,identity,tables){
   checkIndex(links===0);
   return {index:{starts,next,removed,lines},counts};
 }
+// When a new source is added, decode just the ID pages of unchanged tables.
+// Formatted identities need the original spelling, so fall back to a single
+// projected column for such tables or when a page fails its checksum.
+function indexedIdentities(t,column){
+  if(!t.companion)return;
+  const file=asFile(t.companion),meta=readIndex(file);
+  if(meta.identity!==t.identity||meta.numberColumn!==column||meta.total!==t.count||
+     !meta.segments.every(s=>s.numbers&&!s.formatted))return;
+  const ids=new Uint32Array(meta.total);
+  for(const seg of meta.segments){
+    gatherRanges(file,seg.numbers.map(p=>({at:p.at,n:p.len,apply:b=>{
+      for(const v of decodeNumbers(p,b)){
+        const local=v%idStride,code=Math.floor(v/idStride);
+        checkIndex(Number.isInteger(local)&&local<seg.n);
+        const pos=meta.omit?logicalRow(meta.omit,seg.start+local):seg.start+local;
+        if(pos>=0)ids[pos]=code-10**Math.floor(Math.log10(code));
+      }
+    }})));
+  }
+  return ids;
+}
 async function buildPeople({ports,columns,files=[]}){
   const tables=await Promise.all(ports.map(p=>p?readSeed(p,false):null));
   let identity;
@@ -114,10 +159,15 @@ async function buildPeople({ports,columns,files=[]}){
     }catch{} // An incomplete or damaged file is never used for browsing.
   }
   const starts=[],chunks=[],counts=columns.map(()=>null),anchors=[];
-  let total=0;
+  let total=0,reused=0;
   for(const [s,column] of columns.entries()){
     starts.push(total);
     if(column==null)continue;
+    let existing;
+    try{existing=indexedIdentities(tables[s],column)}catch{}
+    if(existing){
+      chunks.push(existing);counts[s]=existing.length;total+=existing.length;reused++;continue;
+    }
     const table=await openSeed(tables[s]);
     const raw={qs:{},custom:[],building:true};
     try{
@@ -139,7 +189,7 @@ async function buildPeople({ports,columns,files=[]}){
   const index=linkPeople(numbers,starts);
   let file;
   if(identity)try{file=packPeople(identity,index,counts)}catch{}
-  postMessage({tag:'peopleReady',index,counts,anchors,file},[index.next.buffer]);
+  postMessage({tag:'peopleReady',index,counts,anchors,file,reused},[index.next.buffer]);
 }
 
 // Build logical hit blocks without modifying the raw results used by the
@@ -183,9 +233,10 @@ function personHits(index,all=false){
     return total;
   }};
 }
-function installPeople(index){
+function installPeople(index,projected=false){
+  if(!projected)allPeople=index;
   people=index;
-  if(!index)return;
+  if(!index||index.direct)return;
   index.direct=index.columns.map((column,s)=>{
     if(column==null||!index.removed[s])return null;
     const view=personHits(index,true);
@@ -247,4 +298,36 @@ async function readMembers(requests){
       for(;j<end;j++)need[j].row=data[need[j].i-start];
     }
   }
+}
+
+// Project the existing rings onto a subset of sources. Even when the first
+// member is hidden, the surviving rows form one ring in original source order.
+// Never copy cell values, read databases, or save an index per combination.
+function projectPeople(index,sources){
+  const enabled=new Set(sources);
+  const columns=index.columns.map((c,s)=>enabled.has(s)?c:null);
+  if(columns.filter(c=>c!=null).length<2)return null;
+  let size=0,lines=1;
+  const starts=index.counts.map((n,s)=>{
+    const base=size;
+    if(columns[s]!=null)size+=n;
+    return base;
+  });
+  const next=new Uint32Array(size),removed=columns.map(()=>0);
+  for(let i=0;i<index.next.length;i++){
+    if(index.next[i]<=i+1)continue;
+    let first=-1,prev=-1,prevSource,count=0;
+    for(let row=index.next[i]-1;;row=index.next[row]-1){
+      const s=sourceAt(index.starts,row);
+      if(columns[s]!=null){
+        const pos=starts[s]+row-index.starts[s];
+        if(first<0)first=pos;
+        else{next[prev]=pos+1;removed[prevSource]++}
+        prev=pos;prevSource=s;count++;
+      }
+      if(row===i)break;
+    }
+    if(count>1){next[prev]=first+1;lines=Math.max(lines,count)}
+  }
+  return lines>1?{columns,counts:index.counts,starts,next,removed,lines}:null;
 }

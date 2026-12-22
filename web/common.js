@@ -49,22 +49,34 @@ function identityNumber(raw){
   const number=digits(text);
   return number.length<=9?Number(number):0;
 }
+// A publisher banner in the identity cell is metadata, regardless of the row ID.
+const creditMarker='created by @theisraelisbot @the_israelis';
+function creditRow(row,column){
+  const text=row[column];
+  return typeof text==='string'&&text.length>=creditMarker.length&&text.toLowerCase().includes(creditMarker);
+}
 function hasCellValue(value){
   return value!=null&&!/^\s*(?:null)?\s*$/i.test(value);
 }
 function parseDate(s){
   if(!s)return;
   const t=String(s).trim().split(/[T ]/)[0];
-  let m=t.match(/^(\d{4})[-./]?(\d\d?)[-./]?(\d\d?)$/),y,mo,d;
+  let m=t.match(/^(\d{4})[-./](\d\d?)[-./](\d\d?)$/)||t.match(/^(\d{4})(\d\d)(\d\d)$/),y,mo,d;
   if(m)[,y,mo,d]=m;
   else if((m=t.match(/^(\d\d?)[./-](\d\d?)[./-](\d{4})$/)))[,d,mo,y]=m;else return;
   const date=new Date(+y,+mo-1,+d,12);
   if(+y>999&&date.getFullYear()===+y&&date.getMonth()+1===+mo&&date.getDate()===+d)return date;
 }
 function ageOf(birth,ref=new Date()){
-  const b=parseDate(birth);if(!b||b>ref)return '';
-  return String(ref.getFullYear()-b.getFullYear()-Number(ref.getMonth()<b.getMonth()||ref.getMonth()===b.getMonth()&&ref.getDate()<b.getDate()));
+  const b=parseDate(birth);if(!b||!ref)return '';
+  const years=ref.getFullYear()-b.getFullYear()-Number(ref.getMonth()<b.getMonth()||ref.getMonth()===b.getMonth()&&ref.getDate()<b.getDate());
+  return years<0?'':String(years);
 }
+function calculatedAge(row,m,now=new Date()){
+  const death=value(row,m,'death');
+  return ageOf(value(row,m,'born'),death?parseDate(death):now);
+}
+function ageColumns(m){return m.born==null?[]:[m.born,m.death??null]}
 function nameMapping(m){return [m.person??null,m.first??null,m.last??null]}
 function displayName(row,m){
   const get=k=>value(row,m,k);
@@ -162,4 +174,54 @@ function linkMapping(m){
 function sameLinkMap(saved,m,isAddress){
   return !!saved&&(isAddress?hasAddress(saved):hasFamily(saved))&&
     (isAddress?addressColumns:familyColumns).every(k=>saved[k]===m[k]);
+}
+
+async function indexHeaders(scope){
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(scope)));
+  const key=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
+  return {'X-Index':'agron-v10','X-Index-Scope':key};
+}
+
+function labelFor(c,m,i){
+  const id=Object.keys(m).find(k=>m[k]===i);
+  if(id)return fields[id][0];
+  return Object.hasOwn(titles,c.toLowerCase())?titles[c.toLowerCase()]:c;
+}
+
+function inSourceScope(msg,s){
+  return msg.sources?msg.sources.includes(s):msg.src<0||msg.src===s;
+}
+function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]){
+  const fields=[],names=new Map();
+  if(source<0)fields.push({key:'source',label:'מקור',raw:'מקור הנתונים',src:true});
+  for(const s of sources){
+    const seen=new Set();
+    // Older saved mappings predate the explicit gender field.
+    dbs[s].genderColumn=dbs[s].cols.findIndex(c=>['gender','sex','מין','מגדר'].includes(slug(c)));
+    dbs[s].cols.forEach((raw,i)=>{
+      const m=maps[s];
+      const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
+      const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
+      let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
+      while(seen.has(key))key+=' ';
+      seen.add(key);
+      let field=names.get(key);
+      if(!field){
+        field={key,internal,label:labelFor(raw,maps[s],i),mapped,raw,idx:new Map()};
+        fields.push(field);names.set(key,field);
+      }
+      field.idx.set(s,i);
+    });
+  }
+  if(!names.has('field:person')&&sources.some(s=>maps[s].first!=null||maps[s].last!=null)){
+    fields.push({key:'field:person',mapped:'person',raw:'שם מלא',label:'שם מלא',idx:new Map()});
+  }
+  if(!names.has('field:age')&&sources.some(s=>maps[s].born!=null)){
+    fields.push({key:'field:age',mapped:'age',label:'גיל',raw:'גיל',idx:new Map()});
+  }
+  const labels=new Map();
+  for(const f of fields)labels.set(f.label,(labels.get(f.label)||0)+1);
+  for(const f of fields)if(labels.get(f.label)>1&&!f.src)f.label=f.raw;
+  const rank=f=>f.src?100:({'שם מלא':0,'שם פרטי':1,'שם משפחה':2,'תעודת זהות':3,'עיר':4,'רחוב':5,'מספר בית':6})[f.label]??10;
+  return fields.sort((a,b)=>rank(a)-rank(b));
 }

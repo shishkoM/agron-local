@@ -4,6 +4,7 @@ let peopleJob=null,peopleFiles=[];
 function peopleStatus(){
   if(!peopleJob)return '';
   if(peopleJob.worker)return 'בודק איחוד רשומות';
+  if(peopleJob.reused&&peopleJob.persistent)return 'האיחוד עודכן בעזרת '+num(peopleJob.reused)+' אינדקסים קיימים';
   if(peopleJob.fromSaved)return 'איחוד הרשומות נטען מהאינדקס';
   if(peopleJob.persistent==null)return 'שומר את אינדקס האיחוד';
   return peopleJob.persistent?'אינדקס האיחוד נשמר':'איחוד זמני. לא ניתן לשמור את אינדקס האיחוד בתיקייה או בדפדפן.';
@@ -12,10 +13,11 @@ async function savePositions(job,file,files){
   try{
     if(!file)throw Error();
     if(job.slot!=null){
-      const res=await fetch(localBase+'save?i='+job.slot,{method:'POST',headers:{'X-Index':'agron-v10'},body:file});
+      const res=await fetch(localBase+'save?i='+job.slot,{method:'POST',headers:await indexHeaders(job.scope),body:file});
       if(!res.ok)throw Error();
       const saved=await res.json();
       if(saved.size!==file.size)throw Error();
+      notePacked(saved);
       files.unshift({...saved,localBase});
     }else await indexStorage(job.storage,'put',file);
     job.persistent=true;
@@ -36,7 +38,7 @@ function preparePeople(){
   const sources=dbs.filter((t,s)=>columns[s]!=null);
   const slot=sources.every(t=>t.slot!=null)?sources[0].slot:null;
   const storage=JSON.stringify(['people',columns,sources.map(t=>[t.label,t.fileSize])]);
-  const job=peopleJob={tables:dbs,key,slot,storage};
+  const job=peopleJob={tables:dbs,key,slot,storage,scope:['people',sources.map(t=>t.label)]};
   const fail=()=>{
     if(job!==peopleJob)return;
     stopPeople();schedulePaint(sheet);
@@ -49,26 +51,21 @@ function preparePeople(){
       if(job!==peopleJob)return;
       if(d.tag==='error')return fail();
       if(d.tag!=='peopleReady')return;
-      worker.terminate();job.worker=null;
+      worker.terminate();job.worker=null;job.reused=d.reused;
       if(d.fromSaved)job.fromSaved=job.persistent=true;
       else savePositions(job,d.file,peopleFiles).then(()=>{if(job===peopleJob)refreshIndexButton()});
       refreshIndexButton();
       const {lines,removed}=d.index;
       if(lines===1){if(sheet)resumeOrder(sheet);schedulePaint(sheet);return}
       executor.postMessage({op:'installPeople',anchors:d.anchors,index:{...d.index,columns,counts:d.counts}},[d.index.next.buffer]);
-      job.summary={lines,removed};
-      if(!sheet||source>=0)return;
-      const old=sheet,left=sheetFrame.scrollLeft,expanded=$('results').classList.contains('expandedSheet');
-      searchNow();
-      if(!sheet)return;
-      if(old.direct&&sheet.direct)setSheetTop(sheet,old.top/old.step*sheet.step);
-      sheetFrame.scrollLeft=left;
-      if(expanded)expandSheet(true);
+      job.summary={lines,removed};job.hasLinks=true;job.selection='';
+      syncPeopleScope();
+      if(!job.selecting)refreshPeopleSheet();
     };
     const ports=columns.map((column,s)=>{
       if(column==null)return null;
       const {port1,port2}=new MessageChannel(),t=dbs[s];
-      executor.postMessage({op:'autoSeed',s,id:t.fileId,label:t.label,port:port2},[port2]);
+      executor.postMessage({op:'autoSeed',identities:true,s,id:t.fileId,label:t.label,port:port2},[port2]);
       return port1;
     });
     const start=files=>{
@@ -104,6 +101,7 @@ function mergeShortSearch(d){
 function sheetText(field,{s,row}){
   if(field.src)return dbs[s].label;
   const idx=field.idx.get(s);
+  if(field.mapped==='age')return calculatedAge(row,maps[s]);
   if(field.mapped==='person')return displayName(row,maps[s]);
   return idx!=null?row[idx]??'':'';
 }
@@ -127,4 +125,30 @@ function sheetValues(field,item){
     values.get(text).push(dbs[member.s].label);
   }
   return [...values].map(([text,sources])=>({text,title:field.src?text:text+' · '+sources.join(', ')}));
+}
+
+let selectionRequest=0;
+function syncPeopleScope(){
+  const job=peopleJob;
+  if(!job?.hasLinks||source>=0)return;
+  const sources=selectedSources(),key=sources?.join(',')||'';
+  if(job.selection===key)return;
+  job.selection=key;job.summary=null;
+  job.selecting=++selectionRequest;
+  post({op:'peopleScope',request:job.selecting,sources});
+}
+function peopleScopeReady(d){
+  if(d.request!==peopleJob?.selecting)return;
+  peopleJob.selecting=null;peopleJob.summary=d.summary;
+  if(d.summary)refreshPeopleSheet();
+  else if(sheet)resumeOrder(sheet);
+}
+function refreshPeopleSheet(){
+  if(!sheet||source>=0)return;
+  const old=sheet,left=sheetFrame.scrollLeft,expanded=$('results').classList.contains('expandedSheet');
+  searchNow();
+  if(!sheet)return;
+  if(old.direct&&sheet.direct)setSheetTop(sheet,old.top/old.step*sheet.step);
+  sheetFrame.scrollLeft=left;
+  if(expanded)expandSheet(true);
 }

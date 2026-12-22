@@ -25,7 +25,7 @@ function getPacked(b,base,bit,width){
   const p=base+(bit>>>3),shift=bit&7;
   let x=(b[p]|(b[p+1]<<8)|(b[p+2]<<16)|(b[p+3]<<24))>>>shift;
   if(width+shift>32)x|=b[p+4]<<(32-shift);
-  return x&((1<<width)-1);
+  return width===32?x>>>0:x&((1<<width)-1);
 }
 // Split sorted integers into packed low bits and a unary-coded monotone high part.
 function efSize(k,last,l){
@@ -283,7 +283,8 @@ function readCompactTerms(idx,seg,part,dir,selected,mask){
     const unpacked=Math.min(listPageSize,part.plain-j*listPageSize);
     page=idx.pages.get(at);
     if(!page){
-      const b=idx.readAhead?.get(at)??indexSlice(idx.file,at,n);
+      const b=idx.readAhead?.get(at)??idx.warmPages?.get(at)??indexSlice(idx.file,at,n);
+      idx.warmPages?.delete(at);
       checkIndex(indexCheck(b)===checks[j]);
       page=n===unpacked?b:unpackBytes(b,unpacked);
       if(idx.pages.size>=640)idx.pages.delete(idx.pages.keys().next().value);
@@ -308,4 +309,46 @@ function readCompactTerms(idx,seg,part,dir,selected,mask){
     }
   }
   return mask;
+}
+
+// Encode integer vectors in independently decodable blocks. Store the smaller
+// of absolute offsets and signed deltas, then compress repetitions across blocks.
+function packVector(values){
+  const buf=new Uint8Array(values.length*4+Math.ceil(values.length/256));
+  let at=0,prev=0;
+  for(let start=0;start<values.length;start+=256){
+    const end=Math.min(values.length,start+256);
+    let peak=0,delta=0,last=prev;
+    for(let i=start;i<end;i++){
+      const v=values[i],d=v-last;
+      peak|=v;delta|=(d<<1)^(d>>31);last=v;
+    }
+    const diff=Math.clz32(delta)>Math.clz32(peak);
+    const width=32-Math.clz32(diff?delta:peak);
+    buf[at++]=width+(diff?64:0);
+    for(let i=start;i<end;i++){
+      const v=values[i],d=v-prev;
+      if(width)putPacked(buf,at,(i-start)*width,width,diff?(d<<1)^(d>>31):v);
+      prev=v;
+    }
+    at+=Math.ceil(width*(end-start)/8);
+  }
+  return buf.subarray(0,at);
+}
+function unpackVector(bytes,count){
+  checkIndex(Number.isSafeInteger(count)&&count>=0&&count<=0xffffffff&&bytes.length>=Math.ceil(count/256));
+  const values=new Uint32Array(count);
+  let at=0,prev=0;
+  for(let start=0;start<count;start+=256){
+    const flag=bytes[at++],width=flag&63,end=Math.min(start+256,count);
+    const size=Math.ceil(width*(end-start)/8);
+    checkIndex(flag<128&&width<=32&&at+size<=bytes.length);
+    for(let i=start;i<end;i++){
+      const x=width?getPacked(bytes,at,(i-start)*width,width):0;
+      values[i]=prev=flag&64?(prev+((x>>>1)^-(x&1)))>>>0:x;
+    }
+    at+=size;
+  }
+  checkIndex(at===bytes.length);
+  return values;
 }

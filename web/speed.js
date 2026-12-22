@@ -8,7 +8,7 @@ function forgetSearch(){
 }
 function queryKey(msg){
   if(msg.onlyFav)return null;
-  return JSON.stringify([msg.src,msg.qs,msg.custom,msg.exact,msg.compat,msg.maps,msg.link,msg.item?.i,new Date().toDateString()]);
+  return JSON.stringify([msg.sources||msg.src,msg.qs,msg.custom,msg.exact,msg.compat,msg.maps,msg.link,msg.item?.i,new Date().toDateString()]);
 }
 function keepResult(key,hits,total,capped,first,group=null){
   if(!key)return;
@@ -193,8 +193,11 @@ async function* searchBlocks(t,indices,msg,m,skipIndex=false){
 // Never use a capped result as a source, or infer a subset from a numeric change.
 function subsetSource(msg){
   if(msg.link||msg.onlyFav||!resultCache.size)return null;
+  // Avoid thousands of scattered SQLite seeks when the token index can
+  // answer a refinement directly.
+  if(msg.qs.all&&collections.every((t,s)=>msg.src>=0&&msg.src!==s||t.indexFile?.meta.compact))return null;
   let best=null;
-  const scope=JSON.stringify([msg.src,msg.custom,msg.exact,msg.compat,msg.maps]);
+  const scope=JSON.stringify([msg.sources||msg.src,msg.custom,msg.exact,msg.compat,msg.maps]);
   for(const [key,cached] of resultCache){
     if(cached.capped||cached.total>3000||cached.hits.length>120||best&&best.total<=cached.total)continue;
     const [src,qs,custom,exact,compat,maps,link,,day]=JSON.parse(key);

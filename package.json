@@ -1,6 +1,6 @@
 {
   "name":"agron-local",
-  "version":"11.0.0",
+  "version":"12.0.0",
   "private":true,
   "scripts":{
     "bundle":"node scripts/bundle.cjs",

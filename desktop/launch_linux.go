@@ -15,5 +15,8 @@ func launch(address string) error {
 	<-ch
 	return nil
 }
-func showError(e error)         { fmt.Fprintln(os.Stderr, e) }
-func publish(a, b string) error { return os.Link(a, b) }
+func showError(e error) { fmt.Fprintln(os.Stderr, e) }
+
+func lockPack(f *os.File) error {
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+}

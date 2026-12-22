@@ -41,6 +41,7 @@ function provideIndexSource(msg){
     if(!t||msg.id!==t.fileId||msg.label!==t.label)throw Error();
     const seed={identity:t.indexFile?.meta.identity};
     for(const key of ['file','dbFile','label','cols','count','tableName','from','expr','indices','quoted','keySQL','parts','rows'])seed[key]=t[key];
+    if(msg.identities&&t.indexFile?.meta.compact)seed.companion=t.indexFile.file;
     if(msg.probe){
       seed.selection=msg.selection;
       if(msg.selection)seed.anchors=t.keys;

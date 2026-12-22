@@ -22,11 +22,12 @@ function readRows(label,keys,rows){
     while(unique.has(h))h=base+' ('+(k++)+')';
     unique.add(h);return h;
   });
+  const number=infer(cols).number;
   let count=0;
   for(let r of rows){
     let nonempty=false;
     for(let j=0;j<r.length;j++){r[j]=str(r[j]);if(r[j])nonempty=true}
-    if(nonempty)rows[count++]=r;
+    if(nonempty&&!creditRow(r,number))rows[count++]=r;
   }
   if(!count)problem('לא נמצאו שורות עם נתונים.');
   rows.length=count;

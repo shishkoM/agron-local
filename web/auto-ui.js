@@ -1,7 +1,7 @@
 // One independent builder. The foreground reader always remains available.
 const portableMode=document.documentElement.dataset.portable==='1'&&location.hostname==='127.0.0.1'&&location.protocol==='http:';
 const localBase=portableMode?new URL('./',location.href).href:'';
-let autoJob=null,autoToken=0,autoTimer=0,indexDB=null;
+let warmTimer=0,autoJob=null,autoToken=0,autoTimer=0,indexDB=null;
 const manualOnly=new Set(),autoFailures=new Set();
 function openIndexStore(){
   if(!indexDB)indexDB=new Promise((resolve,reject)=>{
@@ -30,11 +30,11 @@ async function indexStorage(key,op='get',value){
 function mappedFields(m){
   return [...new Set(['first','last','person','city','street','house','booth','place','address','dest'].map(k=>m[k]).filter(k=>k!=null))].sort((a,b)=>a-b);
 }
-const mapProfile=m=>JSON.stringify([mappedFields(m),linkMapping(m),m.phone??null,
+const mapProfile=m=>JSON.stringify([1,mappedFields(m),linkMapping(m),m.phone??null,
   m.number??null,nameMapping(m)]);
 function matchesProfile(a,m){
   return a?.version===2&&a.populated&&a.numeric&&!a.linksOnly&&
-    JSON.stringify([a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null,a.numberColumn??null,a.nameColumns])===mapProfile(m);
+    JSON.stringify([a.compact,a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null,a.numberColumn??null,a.nameColumns])===mapProfile(m);
 }
 function autoKey(t){return JSON.stringify([t.fileId,t.label,t.signature])}
 function stopAutomatic(clear=false){
@@ -61,7 +61,7 @@ function nextAutomatic(){
     if(autoJob.pendingFile)attachAutomatic(autoJob);
     return;
   }
-  const pending=(t,i)=>{
+  const needsIndex=(t,i)=>{
     const key=autoKey(t),a=t.accelerated;
     if(manualOnly.has(key)||autoFailures.has(key))return false;
     if(!a)return true;
@@ -69,9 +69,14 @@ function nextAutomatic(){
     return (!a.populated||a.automatic||missingFamily)&&!matchesProfile(a,maps[i]);
   };
   // Prepare tables with missing family links before upgrading other indexes.
-  let s=dbs.findIndex((t,i)=>hasFamily(maps[i])&&!sameLinkMap(t.accelerated?.relations,maps[i],false)&&pending(t,i));
-  if(s<0)s=dbs.findIndex(pending);
-  if(s<0){refreshIndexButton();return}
+  let s=dbs.findIndex((t,i)=>hasFamily(maps[i])&&!sameLinkMap(t.accelerated?.relations,maps[i],false)&&needsIndex(t,i));
+  if(s<0)s=dbs.findIndex(needsIndex);
+  if(s<0){
+    refreshIndexButton();
+    clearTimeout(warmTimer);
+    warmTimer=setTimeout(()=>{if(!waiting&&!editing&&!pending)post({op:'warmWords'})},350);
+    return;
+  }
   const t=dbs[s],j=autoJob={owner:executor,key:autoKey(t),profile:mapProfile(maps[s]),token:++autoToken,
     label:t.label,id:t.fileId,slot:t.slot,signature:t.signature,total:0,phase:'lookup',pieces:[]};
   refreshIndexButton();lookupAutomatic(j);
@@ -118,11 +123,12 @@ async function finishAutomatic(j,d){
   try{
     if(j.slot!=null&&portableMode){
       j.controller=new AbortController();
-      const res=await fetch(localBase+'save?i='+j.slot,{method:'POST',headers:{'X-Index':'agron-v10'},
+      const res=await fetch(localBase+'save?i='+j.slot,{method:'POST',headers:await indexHeaders(['auto',j.label]),
         body:file,signal:j.controller.signal});
       if(!res.ok)throw Error();
       const item=await res.json();
       if(item.size!==file.size)throw Error();
+      notePacked(item);
       j.pendingFile={...item,localBase};
     }else{
       await indexStorage(j.signature,'put',{profile:j.profile,file});
@@ -183,6 +189,8 @@ async function openLocalFolder(){
     const r=await fetch(localBase+'files',{cache:'no-store'});
     if(!r.ok)throw Error();
     const items=(await r.json()).map(f=>({...f,localBase}));
+    items.forEach(notePacked);
+    oldCompanions=items.filter(f=>!f.packed&&/^agron-(?:auto|people|order-[0-9a-f]{16})-[0-9a-f]{32}\.agidx$/.test(f.name));
     peopleFiles=items.filter(f=>/^agron-people-.*\.agidx$/i.test(f.name)).sort((a,b)=>b.lastModified-a.lastModified);
     orderFiles=items.filter(f=>/^agron-order-.*\.agidx$/i.test(f.name)).sort((a,b)=>b.lastModified-a.lastModified);
     const files=items.filter(f=>!/^agron-(?:people|order)-.*\.agidx$/i.test(f.name));
@@ -192,4 +200,4 @@ async function openLocalFolder(){
     load();
   }catch{load();warning('לא ניתן לקרוא את תיקיית המאגרים. פתחו שוב את התוכנה מהכונן.')}
 }
-try{if(portableMode)openLocalFolder();else load()}catch{warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.')}
+try{if(portableMode&&document.documentElement.dataset.convert)converterUI();else if(portableMode)openLocalFolder();else load()}catch{warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.')}

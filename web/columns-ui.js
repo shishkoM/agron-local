@@ -37,7 +37,13 @@ function checkColumns(v){
   const sources=[];
   for(const s of sheetSources()){
     const t=dbs[s],fields=[];
+    let age;
     for(const f of missing){
+      if(f.mapped==='age'){
+        const {born,death}=maps[s];
+        if(born!=null&&t.accelerated?.populated?.[born]!==false)age={born,death};
+        continue;
+      }
       const i=f.idx.get(s);
       const ids=f.mapped==='person'?[i,maps[s].first,maps[s].last]:[i];
       for(const id of ids){
@@ -48,7 +54,7 @@ function checkColumns(v){
         else fields.push([id,f.key]);
       }
     }
-    if(fields.length)sources.push({s,fields,id:t.fileId,label:t.label});
+    if(fields.length||age)sources.push({s,fields,age,id:t.fileId,label:t.label});
   }
   refreshColumns(v);
   if(!sources.length)return;

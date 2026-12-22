@@ -6,6 +6,7 @@ desktop/agron-local.html
 *.dll
 *.part
 *.agidx
+*.agpack
 *.db*
 *.sqlite*
 *.csv

@@ -36,20 +36,20 @@ function sortable(cell,field){
 }
 function resumeOrder(v){
   if(!v.complete||!v.n||v.sortJob||wantedOrder?.tables!==dbs||wantedOrder.src!==v.src||v.sorted?.key===wantedOrder.key)return;
-  if(v.src<0&&peopleJob?.worker)return;
+  if(v.src<0&&(peopleJob?.worker||peopleJob?.selecting))return;
   const f=v.allColumns.find(col=>col.key===wantedOrder.key);
   if(!f)return;
   const sources=sheetSources().map(s=>dbs[s]);
   if(sources.some(t=>t.count==null)){if(!counting)countRows(countScope());return}
   const slot=sources.every(t=>t.slot!=null)?sources[0].slot:null;
   const storage=JSON.stringify(['order',f.key,sources.map(t=>[t.label,t.fileSize])]);
-  const job=v.sortJob={...wantedOrder,request:++requestSeq,slot,storage,status:'מכין מיון לפי '+f.label+'…'};
+  const job=v.sortJob={...wantedOrder,request:++requestSeq,slot,storage,scope:['order',f.key,sources.map(t=>t.label)],status:'מכין מיון לפי '+f.label+'…'};
   v.rebuild=true;schedulePaint(v);
   const start=files=>{
     if(sheet!==v||v.sortJob!==job)return;
     const kind=f.src?'source':f.mapped;
-    const ids=dbs.map((t,s)=>kind==='person'?nameMapping(maps[s]):[f.idx?.get(s)]);
-    post({op:'order',request:job.request,src:v.src,direct:v.direct,n:v.n,people:!!v.people,
+    const ids=dbs.map((t,s)=>kind==='age'?ageColumns(maps[s]):kind==='person'?nameMapping(maps[s]):[f.idx?.get(s)]);
+    post({op:'order',request:job.request,src:v.src,sources:selectedSources(),direct:v.direct,n:v.n,people:!!v.people,
       field:f.key,kind,ids,maps,files});
   };
   if(slot!=null||demo)start(orderFiles);

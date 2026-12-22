@@ -27,15 +27,8 @@ function makeTest({qs,custom,exact,compat},m){
       tests.push(row=>value(row,m,k).split(/[·;|,]/).some(s=>pq?(exact?phone(s)===pq:phone(s).includes(pq)):like(s,q)));
     }else if(k==='house')tests.push(row=>matchHouse(row,m,q));
     else if(k==='age'){
-      const year=new Date().getFullYear()-Number(q);
-      tests.push(row=>{
-        const birth=value(row,m,'born');
-        if(compat&&!exact&&birth&&Number.isInteger(year)){
-          const y=parseDate(birth)?.getFullYear()||Number(birth.match(/^([0-9]{4})/)?.[1]);
-          if(y)return y===year||y===year-1;
-        }
-        return String(value(row,m,'age')||ageOf(birth,parseDate(value(row,m,'death'))||new Date()))===q;
-      });
+      const now=new Date();
+      tests.push(row=>calculatedAge(row,m,now)===q);
     }
     else if(k==='booth'||k==='number')tests.push(row=>{
       const v=norm(value(row,m,k));
@@ -75,7 +68,7 @@ function lacksField(qs,m){
   return Object.keys(qs).some(k=>{
     if(!norm(qs[k])||k==='all')return false;
     if(k==='person')return nameMapping(m).every(i=>i==null);
-    if(k==='age')return m.age==null&&m.born==null;
+    if(k==='age')return m.born==null;
     if(k==='house')return m.house==null&&m.min==null&&m.max==null;
     return m[k]==null;
   });
@@ -93,7 +86,7 @@ function projection(msg,m){
     for(const k in msg.qs){
       if(k==='person')add('person','first','last');
       else if(k==='house')add('house','min','max','parity');
-      else if(k==='age')add('born','death','age');
+      else if(k==='age')add('born','death');
       else add(k);
     }
     for(const field of msg.custom)indices.add(field.index);
@@ -165,7 +158,7 @@ async function search(msg,token){
   if(!active())return;
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
-  const sources=msg.src<0?collections.map((_,i)=>i):[msg.src];
+  const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
   const size=sources.some(s=>collections[s].count==null)?null:sources.reduce((n,s)=>n+collections[s].count,0);
   const max=msg.deep||link?Infinity:200;
   let visited=0,capped=false,t=performance.now(),total=0;
@@ -204,7 +197,10 @@ async function search(msg,token){
         batchEnd=Math.min(segment+32,idx.meta.segments.length);
         prepareLinks(idx,wanted,segment,batchEnd);
       }
-      const candidates=relationRows(idx,seg,wanted);
+      let candidates=relationRows(idx,seg,wanted);
+      const omit=idx.meta.omit;
+      if(omit?.length)candidates=Array.from(candidates,r=>logicalRow(omit,seg.start+r))
+        .filter(i=>i>=0).map(i=>i-seg.start);
       let first=0;
       while(first<candidates.length){
         let end=first+1;
@@ -350,9 +346,17 @@ async function search(msg,token){
   send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
+  if(msg.op==='warmWords')return warmWords();
   if(msg.op==='columnSeeds')return columnSeeds(msg);
   if(msg.op==='checkColumns')return checkColumns(msg);
   if(msg.op==='buildPeople')return buildPeople(msg);
+  if(msg.op==='peopleScope'){
+    resultCache.clear();
+    const view=msg.sources&&allPeople?projectPeople(allPeople,msg.sources):allPeople;
+    installPeople(view,true);
+    postMessage({tag:'peopleScope',request:msg.request,summary:view?{lines:view.lines,removed:view.removed}:null});
+    return;
+  }
   if(msg.op==='installPeople'){
     if(people)resultCache.clear();
     installPeople(msg.index);
@@ -383,6 +387,7 @@ async function process(msg,token){
     collections[msg.s].indexFile=null;resultCache.clear();
     postMessage({tag:'indexActive',s:msg.s,accelerated:null});return;
   }
+  if(msg.op==='convert')return convertIndexes(msg.files);
   if(msg.op==='buildIndex')return buildPersistent(msg);
   if(msg.op==='warm'){try{await initSQLite()}catch{}return}
   if(msg.op==='count')return countTables(msg.items);

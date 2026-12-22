@@ -29,6 +29,8 @@ function indexBreakdown(live){
 function indexPickerDialog(){
   if(indexJob||demo)return;
   pop('האצת חיפוש');
+  showLocalStorage();
+  if(portableMode)body.append(updateFolderButton());
   const s=source,t=dbs[s];
   if(!t){
     body.append(el('p',null,'הכנת האינדקס לכל המאגרים נעשית אוטומטית ברקע. אפשר להמשיך לחפש בזמן ההכנה.'));
@@ -229,4 +231,48 @@ async function receiveIndex(d){
       j.built=true;post({op:'indexAttach',s:j.s,file});
     }catch{await indexFail(j,'לא ניתן להשלים את שמירת האינדקס. בדקו את המקום הפנוי ואת הרשאות התיקייה.')}
   }
+}
+
+// Legacy files remain untouched until the user explicitly chooses cleanup.
+let oldCompanions=[],packedSizes=new Map();
+function notePacked(item){
+  if(item.packed)packedSizes.set(item.slot,item.size+93);
+}
+function showLocalStorage(){
+  if(!portableMode||!dbs.some(t=>t.slot!=null))return;
+  if(packedSizes.size){
+    const bytes=Array.from(packedSizes.values()).reduce((a,b)=>a+b,8);
+    body.append(textLine('p','קובץ משותף · Indexes / Agron.agpack · '+inlineSize(bytes)));
+  }
+  if(!oldCompanions.length)return;
+  const size=oldCompanions.reduce((n,f)=>n+f.size,0);
+  const ready=dbs.every(t=>t.slot==null||t.accelerated?.packed&&t.accelerated.persistent)&&
+    (!peopleJob||peopleJob.persistent)&&!autoJob;
+  const cleanup=btn('פינוי אינדקסים ישנים · '+inlineSize(size),'outlined',()=>{
+    pop('פינוי אינדקסים ישנים');
+    body.append(el('p',null,'נמצאו '+num(oldCompanions.length)+' קובצי אינדקס אוטומטיים מהגרסה הקודמת בתיקיית התוכנה ובתיקיית Indexes. אפשר למחוק אותם לצמיתות. מיונים שטרם הומרו ייבנו לפי הצורך. המאגרים, הקובץ המשותף ואינדקסים שיוצאו ידנית יישארו במקומם.'));
+    const report=el('p');body.append(report);
+    const go=btn('מחיקת הקבצים הישנים','primary',async()=>{
+      go.disabled=true;
+      const candidates=oldCompanions.slice();
+      let reclaimed=0;
+      for(const [i,f] of candidates.entries()){
+        report.textContent='בודק קובץ '+num(i+1)+' מתוך '+num(candidates.length);
+        try{
+          const res=await fetch(localBase+'retire?i='+f.slot,{method:'POST',headers:{'X-Index':'agron-v10'}});
+          if(!res.ok)continue;
+          reclaimed+=f.size;
+          oldCompanions=oldCompanions.filter(x=>x!==f);
+          peopleFiles=peopleFiles.filter(x=>x!==f);
+          orderFiles=orderFiles.filter(x=>x!==f);
+        }catch{}
+      }
+      toast('התפנו '+inlineSize(reclaimed)+(oldCompanions.length?' · קבצים שלא אומתו נשמרו':''));
+      if(go.isConnected)indexPickerDialog();
+    });
+    foot.append(btn('ביטול','outlined',indexPickerDialog),go);
+  });
+  cleanup.disabled=!ready;
+  body.append(cleanup);
+  if(!ready)body.append(el('small',null,'הפינוי יהיה זמין אחרי שמירת האינדקס המשותף לכל המאגרים.'));
 }

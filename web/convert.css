@@ -1,0 +1,12 @@
+html[data-convert] body{overflow:auto;padding:24px 14px}
+html[data-convert] body>[hidden]{display:none!important}
+.converter{width:min(100%,580px);margin:auto;display:grid;gap:18px;padding:clamp(22px,5vw,38px);line-height:1.55}
+.converter .brand{color:var(--accent);font-size:1.12rem}
+.converter .brand svg{width:26px;height:26px}
+.converter p{color:var(--muted);overflow-wrap:anywhere}
+.converter .conversionInfo{padding:21px;background:var(--accentbg);border-radius:12px;display:grid;gap:8px}
+.converter[data-finished] .conversionInfo{background:var(--tealbg)}
+.converter progress{width:100%;height:10px;accent-color:var(--accent)}
+.converter .conversionReport:empty{display:none}
+.converter .conversionTarget bdi{font-weight:700;color:var(--ink)}
+.converter button{min-height:46px;font-size:1.1rem}

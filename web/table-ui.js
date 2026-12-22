@@ -11,7 +11,7 @@ function changeView(mode){
   cardView=mode==='grid';
   if(sheetMode===was){if(!sheetMode)render();else sheetFrame.focus({preventScroll:true});return}
   discardSheet();
-  $('run').lastChild.textContent=sheetMode?'סינון הטבלה':source<0?'חיפוש בכל המאגרים':'חיפוש עד 200 תוצאות';
+  $('run').lastChild.textContent=sheetMode?'סינון הטבלה':source===-2?'חיפוש במאגרים שנבחרו':source<0?'חיפוש בכל המאגרים':'חיפוש עד 200 תוצאות';
   $('deep').hidden=sheetMode||source<0;
   $('filters').classList.toggle('tableFilters',sheetMode);
   tabs();
@@ -59,38 +59,8 @@ function resumeTableCount(){
   if(counting&&prior!==counting)counting.autoTable=true;
   updateExtent();
 }
-function sheetSources(){return source<0?dbs.map((_,s)=>s):[source]}
-function getSheetColumns(){
-  const fields=[],names=new Map();
-  if(source<0)fields.push({key:'source',label:'מקור',raw:'מקור הנתונים',src:true});
-  for(const s of sheetSources()){
-    const seen=new Set();
-    // Older saved mappings predate the explicit gender field.
-    dbs[s].genderColumn=dbs[s].cols.findIndex(c=>['gender','sex','מין','מגדר'].includes(slug(c)));
-    dbs[s].cols.forEach((raw,i)=>{
-      const m=maps[s];
-      const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
-      const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
-      let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
-      while(seen.has(key))key+=' ';
-      seen.add(key);
-      let field=names.get(key);
-      if(!field){
-        field={key,internal,label:labelFor(raw,maps[s],i),mapped,raw,idx:new Map()};
-        fields.push(field);names.set(key,field);
-      }
-      field.idx.set(s,i);
-    });
-  }
-  if(!names.has('field:person')&&sheetSources().some(s=>maps[s].first!=null||maps[s].last!=null)){
-    fields.push({key:'field:person',mapped:'person',raw:'שם מלא',label:'שם מלא',idx:new Map()});
-  }
-  const labels=new Map();
-  for(const f of fields)labels.set(f.label,(labels.get(f.label)||0)+1);
-  for(const f of fields)if(labels.get(f.label)>1&&!f.src)f.label=f.raw;
-  const rank=f=>f.src?100:({'שם מלא':0,'שם פרטי':1,'שם משפחה':2,'תעודת זהות':3,'עיר':4,'רחוב':5,'מספר בית':6})[f.label]??10;
-  return fields.sort((a,b)=>rank(a)-rank(b));
-}
+function sheetSources(){return selectedSources()||(source<0?dbs.map((_,s)=>s):[source])}
+function getSheetColumns(){return sheetFields(dbs,maps,source,sheetSources())}
 function createSheet(direct){
   empty($('output'));$('pagination').hidden=true;$('sheet').hidden=false;
   $('sheet').classList.remove('emptySheet');
@@ -324,7 +294,7 @@ function paintSheet(v){
     v.busy=++requestSeq;v.expected=Math.min(windowSize,v.n-start);
     const skip=!start&& !v.direct?Math.min(v.expected,v.seed.length):0;
     v.skip=skip;
-    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,direct:v.direct,people:!!v.people,order:v.sorted?.request,desc:v.sorted?.desc});
+    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,sources:selectedSources(),direct:v.direct,people:!!v.people,order:v.sorted?.request,desc:v.sorted?.desc});
     break;
   }
 }
