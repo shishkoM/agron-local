@@ -77,12 +77,13 @@ function nextAutomatic(){
     const owner=executor;
     const warm=()=>{
       if(!owner||owner!==executor||demo||editing||autoJob)return;
-      if(waiting||pending){warmTimer=setTimeout(warm,350);return}
+      if(waiting||pending||peopleJob?.worker){warmTimer=setTimeout(warm,350);return}
       post({op:'warmWords'});
     };
-    // Start creating the numeric workers alongside the first viewport.
-    // The workers yield to foreground requests between columns.
-    warmTimer=setTimeout(warm,0);
+    // Create workers during startup, but leave the drive available for
+    // restoring the merged table and for the first keystrokes.
+    post({op:'preparePool'});
+    warmTimer=setTimeout(warm,500);
     return;
   }
   const t=dbs[s],j=autoJob={owner:executor,key:autoKey(t),profile:mapProfile(maps[s]),token:++autoToken,

@@ -17,12 +17,14 @@ class FolderFile{
     if(x.status!==200||x.response?.byteLength!==n)problem('הקובץ השתנה או שהכונן נותק. פתחו שוב את התוכנה.');
     return new Uint8Array(x.response);
   }
-  async arrayBuffer(){
-    if(!this.size)return new ArrayBuffer(0);
-    const res=await fetch(this.address([this]),{cache:'no-store'});
+  arrayBuffer(){return this.readRanges([this])}
+  async readRanges(list){
+    const size=list.reduce((n,f)=>n+f.size,0);
+    if(!size)return new ArrayBuffer(0);
+    const res=await fetch(this.address(list),{cache:'no-store'});
     if(!res.ok)problem('קובץ המקור אינו זמין.');
     const block=await res.arrayBuffer();
-    if(block.byteLength!==this.size)problem('קריאה חלקית מהכונן.');
+    if(block.byteLength!==size)problem('קריאה חלקית מהכונן.');
     return block;
   }
   stream(){

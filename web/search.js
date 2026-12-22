@@ -464,6 +464,7 @@ async function search(msg,token){
   send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
+  if(msg.op==='preparePool'){prepareNumberPool(true);return}
   if(msg.op==='warmWords')return warmWords();
   if(msg.op==='columnSeeds')return columnSeeds(msg);
   if(msg.op==='checkColumns')return checkColumns(msg);
@@ -560,7 +561,14 @@ let queue=Promise.resolve();
 onmessage=e=>{
   const msg=e.data;
   if(msg.op==='pauseWarm'){warmPaused=msg.paused;return}
-  if(msg.op==='digitInit'||msg.op==='digitSearch'||msg.op==='wordSearch'){numericMessage(msg);return}
+  if(msg.op==='cancelTickets'){cancelledThrough=msg.through;return}
+  if(msg.op==='digitInit'||msg.op==='digitSearch'||msg.op==='wordSearch'){
+    if(msg.op==='wordSearch')msg.ahead=readWordAhead(msg).catch(()=>undefined);
+    // A dictionary decoder can yield between chunks. Preserve per-lane
+    // ordering so another ticket cannot overwrite its prefetched pages.
+    queue=queue.then(()=>numericMessage(msg)).catch(()=>postMessage({ticket:msg.ticket}));
+    return;
+  }
   if(['cancelOrder','order','cancel','append','remove'].includes(msg.op)||msg.op==='search'&&!msg.link)orderGeneration++;
   if(msg.op==='cancelOrder'){if(!msg.keep)activeOrder=null;return}
   if(msg.op==='autoSeed'){provideIndexSource(msg);return}

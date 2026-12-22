@@ -72,22 +72,27 @@ function cachedNumber(idx,key){
 }
 // Use an optional WebAssembly SIMD loop for the large, frequently searched
 // ASCII columns. Keep one representation per column, including row remapping.
-let vectorModule;
+let vectorModule,numericKernel;
+function newVectorKernel(){
+  if(!vectorModule)vectorModule=new WebAssembly.Module(Uint8Array.from(atob(DIGITSB64),c=>c.charCodeAt(0)));
+  return new WebAssembly.Instance(vectorModule).exports;
+}
 function asciiColumn(buf,width,positions,planes=false){
   const extra=positions?.byteLength||0;
   if(buf.length>=262144&&typeof DIGITSB64==='string'&&vectorModule!==null){
     try{
-      if(!vectorModule){
-        const data=Uint8Array.from(atob(DIGITSB64),c=>c.charCodeAt(0));
-        vectorModule=new WebAssembly.Module(data);
-      }
-      const {memory,match,planes:scanPlanes}=new WebAssembly.Instance(vectorModule).exports;
+      // Retaining a WebAssembly.Memory per numeric column can exhaust
+      // the address space before the SQLite reader can open. Keep plain
+      // bytes in the column cache and share one workspace per worker.
+      const {memory,match,planes:scanPlanes}=numericKernel??=newVectorKernel();
       const size=buf.length,out=(size+287)&~3,n=Math.ceil(size/width/32);
-      memory.grow(Math.ceil((out+4*n)/65536)-1);
-      const pattern=new Uint8Array(memory.buffer,0,128),bits=new Uint32Array(memory.buffer,out,n);
-      new Uint8Array(memory.buffer,128,buf.length).set(buf);
-      return {weight:memory.buffer.byteLength+extra,scan(q,mask){
+      const pages=Math.ceil((out+4*n)/65536);
+      if(pages>memory.buffer.byteLength/65536)memory.grow(pages-memory.buffer.byteLength/65536);
+      return {weight:size+extra,scan(q,mask){
         if(!q.length||q.length>(planes?width:width-1))return;
+        const pattern=new Uint8Array(memory.buffer,0,128),bits=new Uint32Array(memory.buffer,out,n);
+        const data=new Uint8Array(memory.buffer,128,out-128);
+        data.set(buf);data.fill(0,size);
         for(let i=0;i<q.length;i++)pattern[i]=q.charCodeAt(i);
         if(planes){
           const rows=size/width;
@@ -396,6 +401,7 @@ function warmDigits(lanes=1){
 // searches. Keep the decoded page cache separate and charge each lexicon once.
 function warmWords(){
   if(!prepareNumberPool())warmDigits();
+  else pauseBackgroundReads(false);
   let budget=(navigator.deviceMemory>=8?24:8)*1048576;
   const jobs=[];
   for(const t of collections){

@@ -3,7 +3,9 @@
 // partial results never move around as workers finish at different times.
 let numberPool=null,parallelUnavailable=false,numberTicket=0;
 function cancelNumbers(){
-  if(!numberPool)return;
+  if(!numberPool?.pending.size)return;
+  // A later keystroke replaces every queued segment of the old search.
+  for(const lane of numberPool.lanes)lane.postMessage({op:'cancelTickets',through:numberTicket});
   for(const resolve of numberPool.pending.values())resolve(null);
   numberPool.pending.clear();
 }
@@ -14,10 +16,11 @@ function pauseBackgroundReads(paused){
 }
 function closeNumberPool(){
   if(!numberPool)return;
+  cancelNumbers();
   for(const lane of numberPool.lanes)lane.terminate();
-  cancelNumbers();numberPool=null;
+  numberPool=null;
 }
-function prepareNumberPool(){
+function prepareNumberPool(paused=false){
   if(numberPool||parallelUnavailable||typeof Worker==='undefined')return numberPool;
   const indexes=collections.map(t=>t.indexFile).filter(i=>i?.meta.compact&&i.file.localBase);
   const total=indexes.reduce((n,i)=>n+i.meta.total,0);
@@ -56,7 +59,7 @@ function prepareNumberPool(){
         pool.pending.delete(data.ticket);
         done(data);
       };
-      lane.postMessage({op:'digitInit',group,count,paused:!!streaming});
+      lane.postMessage({op:'digitInit',group,count,paused:paused||!!streaming});
     }
     return pool;
   }catch{fail();return null}
@@ -100,8 +103,9 @@ function parallelNumbers(idx,plan){
 }
 // Child workers never open a database or receive rows. They share the global
 // memory budget and receive only the metadata for their disjoint segments.
-let laneIndexes;
+let laneIndexes,cancelledThrough=0;
 function numericMessage(msg){
+  if(msg.ticket<=cancelledThrough)return;
   if(msg.op==='digitInit'){
     laneIndexes=new Map();
     collections=msg.group.map(({file,segments,total,text})=>{
@@ -114,10 +118,7 @@ function numericMessage(msg){
     warmDigits(msg.count);
     return;
   }
-  if(msg.op==='wordSearch'){
-    wordMessage(msg);
-    return;
-  }
+  if(msg.op==='wordSearch')return wordMessage(msg);
   const {ticket,slot,start}=msg;
   lastDigitRequest=performance.now();
   const before=requestedBytes;
@@ -173,7 +174,7 @@ function parallelWords(idx,plan){
   const pool=prepareNumberPool();
   if(!pool||!pool.owners.has(segs[0]))return;
   const term=plan.required[0],key=term&&wordMaskKey(term);
-  const future=new Map(),limit=pool.lanes.length+1;
+  const future=new Map(),limit=pool.lanes.length*2;
   // The foreground reader usually has the start of the table already.
   // Render it immediately while the workers fetch the next segments.
   let next=1;
@@ -205,21 +206,48 @@ function parallelWords(idx,plan){
     return {seg,mask,none:!anyWords(mask),verify:false};
   };
 }
-function wordMessage({slot,start,ticket,query}){
+function wordCondition(idx,{text,exact,groups}){
+  let cond=idx.wordCondition;
+  if(!cond||cond.chars!==text||cond.exact!==exact){
+    cond=idx.wordCondition={chars:text,exact,cache:new WeakMap(),match:exact?v=>v===text:v=>v.includes(text)};
+  }
+  return {...cond,scan:true,groups:groups||[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])]};
+}
+// Start just the dictionary read while the preceding ticket is decoding.
+// Each lane has at most two outstanding segments per search. The data
+// is private to the ticket until the ordered queue consumes it.
+async function readWordAhead({slot,start,query}){
+  const idx=laneIndexes?.get(slot);
+  if(!idx?.file.readRanges)return;
+  const seg=idx.byStart.get(start);
+  const batch=termRanges(idx,[seg],wordCondition(idx,query));
+  const {jobs}=batch;
+  if(!jobs.length||jobs.length>64)return;
+  const slices=jobs.sort((a,b)=>a.at-b.at).map(({at,n})=>{
+    checkIndex(at>=0&&n>0&&at+n<=idx.file.size);
+    return idx.file.slice(at,at+n);
+  });
+  const bytes=new Uint8Array(await idx.file.readRanges(slices));
+  let at=0;
+  for(const job of jobs){
+    job.apply(bytes.slice(at,at+job.n));at+=job.n;
+  }
+  batch.bytes=bytes.length;
+  return batch;
+}
+async function wordMessage({slot,start,ticket,query,ahead}){
   const before=requestedBytes;
   lastDigitRequest=performance.now();
   const idx=laneIndexes.get(slot);
   try{
     const seg=idx.byStart.get(start);
-    const {text,exact,skip}=query;
-    const groups=query.groups||[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])];
-    // The same lexicon may be referenced by many segments. Keep only the
-    // current predicate and let the WeakMap release evicted dictionaries.
-    let cond=idx.wordCondition;
-    if(!cond||cond.chars!==text||cond.exact!==exact){
-      cond=idx.wordCondition={chars:text,exact,cache:new WeakMap(),match:exact?v=>v===text:v=>v.includes(text)};
-    }
-    primeTerms(idx,[seg],{...cond,groups,scan:true});
+    const {skip}=query,cond=wordCondition(idx,query),{groups}=cond;
+    const stale=()=>ticket<=cancelledThrough;
+    const batch=ahead&&await ahead;
+    if(stale())return;
+    const pending=primeTerms(idx,[seg],{...cond,stale,batch});
+    if(pending)await pending;
+    if(stale())return;
     const mask=new Uint32Array(Math.ceil(seg.n/32));
     let home;
     for(const group of groups){

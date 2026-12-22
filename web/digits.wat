@@ -2,6 +2,56 @@
 ;; query, then the cells, zero padding for vector loads and a row bitmap.
 (module
   (memory (export "memory") 1)
+  ;; UTF-8 key lists written by sharedLexicon. Count unescaped quotes to
+  ;; map byte matches onto dictionary ordinals. The caller restricts the
+  ;; needle to letters/digits, reserves 128 bytes for it and pads the data.
+  ;; A backslash anywhere requires the regular JSON decoder instead.
+  (func (export "dictionary") (param $size i32) (param $len i32) (param $exact i32) (param $out i32) (result i32)
+    (local $p i32) (local $count i32) (local $quotes i32) (local $bits i32)
+    (local $bit i32) (local $id i32) (local $at i32) (local $i i32) (local $addr i32)
+    (local $chunk v128) (local $a v128) (local $b v128) (local $c v128)
+    (local $last i32)
+    (local.set $last (i32.sub (local.get $len) (i32.const 1)))
+    (local.set $a (v128.load8_splat (i32.const 0)))
+    (local.set $b (v128.load8_splat (i32.const 1)))
+    (local.set $c (v128.load8_splat (local.get $last)))
+    (loop $next
+      (local.set $chunk (v128.load offset=128 (local.get $p)))
+      (if (v128.any_true (i8x16.eq (local.get $chunk) (i8x16.splat (i32.const 92))))
+        (then (return (i32.const -1))))
+      (local.set $quotes (i8x16.bitmask (i8x16.eq (local.get $chunk) (i8x16.splat (i32.const 34)))))
+      (local.set $bits (i8x16.bitmask (v128.and
+        (i8x16.eq (local.get $chunk) (local.get $a))
+        (v128.and (i8x16.eq (v128.load offset=129 (local.get $p)) (local.get $b))
+          (i8x16.eq (v128.load offset=128 (i32.add (local.get $p) (local.get $last))) (local.get $c))))))
+      (block $done
+        (loop $candidate
+          (br_if $done (i32.eqz (local.get $bits)))
+          (local.set $bit (i32.ctz (local.get $bits)))
+          (local.set $bits (i32.and (local.get $bits) (i32.sub (local.get $bits) (i32.const 1))))
+          (local.set $at (i32.add (local.get $p) (local.get $bit)))
+          (if (local.get $exact) (then
+            (br_if $candidate (i32.ne (i32.load8_u offset=127 (local.get $at)) (i32.const 34)))
+            (br_if $candidate (i32.ne (i32.load8_u offset=128 (i32.add (local.get $at) (local.get $len))) (i32.const 34)))))
+          (local.set $i (i32.const 2))
+          (block $match
+            (loop $verify
+              (br_if $match (i32.ge_u (local.get $i) (local.get $last)))
+              (br_if $candidate (i32.ne (i32.load8_u (local.get $i))
+                (i32.load8_u offset=128 (i32.add (local.get $at) (local.get $i)))))
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (br $verify)))
+          (local.set $id (i32.shr_u (i32.add (local.get $count)
+            (i32.popcnt (i32.and (local.get $quotes)
+              (i32.sub (i32.shl (i32.const 1) (local.get $bit)) (i32.const 1))))) (i32.const 1)))
+          (local.set $addr (i32.add (local.get $out) (i32.shr_u (local.get $id) (i32.const 3))))
+          (i32.store8 (local.get $addr) (i32.or (i32.load8_u (local.get $addr))
+            (i32.shl (i32.const 1) (i32.and (local.get $id) (i32.const 7)))))
+          (br $candidate)))
+      (local.set $count (i32.add (local.get $count) (i32.popcnt (local.get $quotes))))
+      (local.set $p (i32.add (local.get $p) (i32.const 16)))
+      (br_if $next (i32.lt_u (local.get $p) (local.get $size))))
+    (local.get $count))
   ;; The disk format groups all first characters, all second characters, etc.
   ;; Compare 16 rows in the same plane at once. Stop at the first plane on
   ;; which none survive. Caller masks padding in the last partial group.

@@ -567,7 +567,8 @@ function readMatching(idx,seg,cond){
     if(!fast.selected.length)return null;
     const mask=new Uint32Array(Math.ceil(seg.n/32));
     if(cond.group>=0&&fast.selected.length===part.size){mask.fill(-1);return mask}
-    return readCompactTerms(idx,seg,part,fast.dir,fast.selected,mask);
+    const dir=fast.dir??readAddressVector(idx,part,null,idx.readAhead);
+    return readCompactTerms(idx,seg,part,dir,fast.selected,mask);
   }
   let dir;
   if(part.vector&&!idx.cache.has(part)){
@@ -829,51 +830,86 @@ function intersectBatch(idx,segments,plan){
   }
   return states;
 }
-// A portable range request can carry multiple disjoint blocks. Collect the
-// lead predicate first, and only fetch other predicates for surviving segments.
-// Small batches leave the worker available for cancellation and streaming rows.
-function primeTerms(idx,segments,cond){
-  idx.readAhead=null;
-  if(!idx.file.localBase||!cond||cond.verify||idx.meta.version<2)return;
-  const dirs=new Map(),jobs=[],parts=[],pages=new Map();
+function rangeCollector(jobs){
   let bytes=0;
-  function add(store,at,n){
+  return (store,at,n)=>{
     if(store.has(at)||bytes+n>2097152)return;
     store.set(at,null);bytes+=n;
     jobs.push({at,n,apply:data=>store.set(at,data)});
-  }
+  };
+}
+function termRanges(idx,segments,cond){
+  const dirs=new Map(),jobs=[],parts=[];
+  const add=rangeCollector(jobs);
   for(const seg of segments)for(const group of cond.groups||[cond.group]){
     const part=seg.parts[group];
     if(!part||part.lex==null||skipTerms(idx,part,cond))continue;
     parts.push([part,group]);
     if(idx.cache.has(part))continue;
     const lex=idx.meta.lex[part.lex];
-    if(!idx.lex?.has(lex)&&!(cond.scan&&!part.vector&&part.size>=4096&&cond.cache.has(lex)))add(dirs,lex.at,lex.len);
+    if(!idx.lex?.has(lex)&&!(directKeys(part,lex,cond)&&cond.cache.has(lex)))add(dirs,lex.at,lex.len);
     if(!part.vector)add(dirs,part.at,part.info);
   }
-  gatherRanges(idx.file,jobs);
-  jobs.length=bytes=0;
+  return {dirs,parts,jobs};
+}
+// A portable range request can carry multiple disjoint blocks. Collect the
+// lead predicate first, and only fetch other predicates for surviving segments.
+// Small batches leave the worker available for cancellation and streaming rows.
+function primeTerms(idx,segments,cond){
+  idx.readAhead=null;
+  if(!idx.file.localBase||!cond||cond.verify||idx.meta.version<2)return;
+  const {dirs,parts,jobs}=cond.batch||termRanges(idx,segments,cond);
+  if(cond.batch)requestedBytes+=cond.batch.bytes;
+  else gatherRanges(idx.file,jobs);
+  if(cond.scan&&typeof DecompressionStream==='function'){
+    return prepareKeys(idx,parts,cond,dirs).then(selected=>{
+      if(selected)primePages(idx,parts,cond,dirs,selected);
+    });
+  }
+  primePages(idx,parts,cond,dirs);
+}
+// Address labels retain the original spelling. Only a plain word in a
+// normalization-safe alphabet is equivalent to a literal byte search.
+function directKeys(part,lex,cond){
+  return cond.scan&&part.size>=4096&&(!part.vector||!cond.exact&&
+    /^[א-ת0-9a-z]+$/.test(cond.chars)&&lex.chars&&/^[א-ת0-9a-z ._:/@+-]+$/.test(lex.chars));
+}
+async function prepareKeys(idx,parts,cond,dirs){
+  const selected=new Map();
+  for(const [part] of parts){
+    const lex=idx.meta.lex[part.lex];
+    if(!directKeys(part,lex,cond)||idx.cache.has(part)||idx.lex?.has(lex)||selected.has(lex)||cond.cache.has(lex))continue;
+    const input=dirs.get(lex.at);
+    if(!input||!lex.raw||lex.raw>8*1048576)continue;
+    const bytes=await inflateKeys(input,lex.raw);
+    if(cond.stale?.())return null;
+    checkIndex(indexCheck(bytes)===lex.crc);
+    const ids=byteMatches(bytes,part.size,cond)??matchingKeys(idxDecoder.decode(bytes),part.size,cond);
+    selected.set(lex,ids);
+  }
+  return selected;
+}
+function primePages(idx,parts,cond,dirs,prepared){
+  const jobs=[],pages=new Map();
+  const add=rangeCollector(jobs);
   for(const [part,group] of parts){
     let dir=idx.cache.get(part);
-    if(part.vector){
+    const lex=idx.meta.lex[part.lex];
+    let selected;
+    if(!dir&&!idx.lex?.has(lex)&&directKeys(part,lex,cond)){
+      selected=cond.cache.get(lex)??prepared?.get(lex)??matchingKeys(lexiconText(idx,lex,dirs),part.size,cond);
+      if(selected.length<=256)cond.cache.set(lex,selected);
+      if(part.vector&&selected.length)add(pages,part.at,part.len);
+      dir=selected.length&&!part.vector?postingDirectory(idx,part,dirs):null;
+      pages.matches??=new Map();
+      pages.matches.set(part,{dir,selected});
+      if(!dir)continue;
+    }else if(part.vector){
       if(!dir){
         const labels=compactLexicon(idx,part,dirs);
         if(!cond.warm&&matchingTerms(cond,addressNames(idx,labels)).length)add(pages,part.at,part.len);
       }
       continue;
-    }
-    let selected;
-    if(cond.scan&&!dir&&part.size>=4096&&!idx.lex?.has(idx.meta.lex[part.lex])){
-      const lex=idx.meta.lex[part.lex];
-      selected=cond.cache.get(lex);
-      if(!selected){
-        selected=matchingKeys(lexiconText(idx,lex,dirs),part.size,cond);
-        if(selected.length<=256)cond.cache.set(lex,selected);
-      }
-      dir=selected.length?postingDirectory(idx,part,dirs):null;
-      pages.matches??=new Map();
-      pages.matches.set(part,{dir,selected});
-      if(!dir)continue;
     }else if(!dir){
       if(!dirs.has(part.at))continue;
       dir=keepDirectory(idx,part,loadCompactDirectory(idx,part,dirs));

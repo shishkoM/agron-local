@@ -1008,4 +1008,140 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
   const pending=schedule(plan({first:'ש'}))(1);
   db.cancelNumbers();
   assert.equal(await pending,undefined);
+  assert.equal(sent.at(-1).op,'cancelTickets');
+  assert.equal(sent.at(-1).through,sent.filter(x=>x.op==='wordSearch').at(-1).ticket);
+});
+
+test('changing the input skips pending segments without dropping the new search',async()=>{
+  const db=companionContext();
+  vm.runInContext(read('web/parallel.js'),db);
+  const handled=[];
+  db.wordMessage=async ({ticket})=>handled.push(ticket);
+  const send=(op,ticket,through)=>db.onmessage({data:{op,ticket,through}});
+  send('wordSearch',1);
+  send('wordSearch',2);
+  send('cancelTickets',null,2);
+  send('wordSearch',3);
+  await vm.runInContext('queue',db);
+  assert.deepEqual(handled,[3]);
+});
+
+test('prefetched dictionaries stay with their ticket when a later read finishes first',async()=>{
+  const db=companionContext();
+  vm.runInContext(read('web/local-worker.js')+'\n'+read('web/parallel.js'),db);
+  const FolderFile=vm.runInContext('FolderFile',db);
+  const file=new FolderFile({localBase:'local/',slot:7,offset:100,size:200});
+  const pending=new Map();
+  db.fetch=url=>new Promise(resolve=>pending.set(url,bytes=>resolve({
+    ok:true,arrayBuffer:async()=>Uint8Array.from(bytes).buffer
+  })));
+  const seg=(at,lex)=>({parts:{1:{at,info:2,lex,size:1}}});
+  const idx=db.idx={file,cache:new Map(),byStart:new Map([[0,seg(4,0)],[5,seg(45,1)]]),
+    meta:{lex:[{at:10,len:3},{at:40,len:3}]}};
+  vm.runInContext('laneIndexes=new Map([[7,idx]])',db);
+  const run=start=>db.readWordAhead({slot:7,start,query:{text:'x',groups:[1]}});
+  const first=run(0),second=run(5);
+  pending.get('local/read?i=7&r=140-3,145-2')([5,6,7,8,9]);
+  const b=await second;
+  pending.get('local/read?i=7&r=104-2,110-3')([0,1,2,3,4]);
+  const a=await first;
+  assert.equal(a.bytes,5);
+  assert.deepEqual([...a.dirs.get(10)],[2,3,4]);
+  assert.deepEqual([...b.dirs.get(40)],[5,6,7]);
+  assert.equal(idx.readAhead,undefined);
+  const short=run(0);
+  pending.get('local/read?i=7&r=104-2,110-3')([0,1,2,3]);
+  await assert.rejects(short);
+});
+
+test('UTF-8 dictionary masks match string search at every alignment and fall back on escaped text',()=>{
+  const db=companionContext();
+  db.DIGITSB64=fs.readFileSync(path.join(__dirname,'../dist/digits.wasm')).toString('base64');
+  db.atob=atob;
+  const bytes=keys=>new TextEncoder().encode(JSON.stringify(keys));
+  const words=['יעקב','יעקבי','בית יעקב','יעקב יעקב','יַעֲקֹב','','0123','ababab','אב','א','אבב','אבג', 'א'.repeat(64)];
+  for(const n of [0,13,17,33,65,5013]){
+    const keys=Array.from({length:n},(_,i)=>'a'.repeat(i%17)+words[i%words.length]).concat(words);
+    const data=bytes(keys);
+    for(const chars of ['יעקב','אב','קב','א','ab','0123','123','abab','יעק','א'.repeat(64),'חסר'])for(const exact of [false,true]){
+      const ids=db.byteMatches(data,keys.length,{chars,exact});
+      const expected=keys.flatMap((s,i)=>(exact?s===chars:s.includes(chars))?[i]:[]);
+      assert.deepEqual([...ids],expected,chars+' '+n);
+    }
+  }
+  for(const keys of [['א"יעקב','יעקב'],['יעקב','a\\b'],['a\nb','יעקב']]){
+    assert.equal(db.byteMatches(bytes(keys),keys.length,{chars:'יעקב'}),undefined);
+  }
+  assert.equal(db.byteMatches(bytes(words),words.length,{chars:'בית יעקב'}),undefined);
+  assert.equal(db.byteMatches(bytes(words),words.length,{chars:'א'.repeat(65)}),undefined);
+  assert.equal(db.byteMatches(bytes(words),words.length-1,{chars:'יעקב'}),undefined);
+});
+
+test('native dictionary decoding checks the length, checksum and fallback decoder',async()=>{
+  const db=companionContext();
+  db.DecompressionStream=DecompressionStream;
+  const keys=Array.from({length:55000},(_,j)=>j%4901?'שם'+(j*13331%915640):'יוסף יעקב');
+  const data=new TextEncoder().encode(JSON.stringify(keys)),packed=db.deflateSync(data);
+  assert.ok(packed.length>65536);
+  assert.equal(Buffer.compare(await db.inflateKeys(packed,data.length),data),0);
+  await assert.rejects(db.inflateKeys(packed,data.length-1));
+  await assert.rejects(db.inflateKeys(packed,data.length+1));
+  const lex={at:8,len:packed.length,raw:data.length,crc:db.indexCheck(data)};
+  const idx={meta:{lex:[lex]},cache:new Map()};
+  const parts=[[{size:keys.length,lex:0},1]],dirs=new Map([[8,packed]]);
+  const cond={scan:true,chars:'יעקב',match:s=>s.includes('יעקב'),cache:new WeakMap()};
+  const selected=await db.prepareKeys(idx,parts,cond,dirs);
+  assert.deepEqual([...selected.get(lex)],keys.flatMap((s,i)=>cond.match(s)?[i]:[]));
+  assert.equal(await db.prepareKeys(idx,parts,{...cond,stale:()=>true},dirs),null);
+  lex.crc^=1;
+  await assert.rejects(db.prepareKeys(idx,parts,cond,dirs));
+  db.DecompressionStream=class{constructor(){throw Error('unsupported')}};
+  assert.equal(Buffer.compare(await db.inflateKeys(packed,data.length),data),0);
+});
+
+test('raw address dictionaries use direct matching only when spelling is stable under normalization',async()=>{
+  const db=companionContext();
+  db.atob=atob;db.DecompressionStream=DecompressionStream;
+  db.DIGITSB64=fs.readFileSync(path.join(__dirname,'../dist/digits.wasm')).toString('base64');
+  const col=vm.runInContext('new AddressColumn()',db),raw=[];
+  for(let i=0;i<16009;i++){
+    const s=(i%43?'שדרה ':'שדרות יעקב ')+(i%5101);
+    col.add(s);raw.push(s);
+  }
+  const chunks=[],out={size:0,shared:new Map(),lex:[],write(b){chunks.push(b);this.size+=b.length}};
+  const part=await col.store(out),file=await companion(new Blob(chunks)),seg={n:raw.length,parts:{[-4]:part}};
+  file.localBase='local';
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const idx={file,cache:new Map(),used:0,meta:{version:4,lex:out.lex}};
+  const q={group:-4,chars:'יעקב',scan:true,cache:new WeakMap(),match:s=>s.includes('יעקב')};
+  assert.ok(db.directKeys(part,out.lex[0],q));
+  assert.ok(!db.directKeys(part,{chars:'א״ב'},q));
+  assert.ok(!db.directKeys(part,{chars:'אָב'},q));
+  assert.ok(!db.directKeys(part,out.lex[0],{...q,exact:true}));
+  await db.primeTerms(idx,[seg],q);
+  assert.ok(idx.readAhead.matches.has(part));
+  const mask=db.readMatching(idx,seg,q);
+  assert.deepEqual(raw.map((_,i)=>!!(mask[i>>>5]&(1<<(i&31)))),raw.map(q.match));
+});
+
+test('numeric workers reuse one SIMD memory across many columns and later growth',()=>{
+  const db=companionContext();
+  db.DIGITSB64=fs.readFileSync(path.join(__dirname,'../dist/digits.wasm')).toString('base64');
+  db.atob=atob;
+  const columns=[];
+  for(let j=0;j<24;j++){
+    const n=32769+4096*j,bytes=new Uint8Array(n*10).fill(48);
+    bytes[j]=49;bytes[n+j]=50;bytes[n-1]=49;bytes[2*n-1]=50;
+    const ref=db.asciiColumn(bytes,10,null,true);
+    const memory=vm.runInContext('numericKernel.memory',db);
+    if(j)assert.equal(memory,columns[0].memory);
+    columns.push({n,ref,memory});
+  }
+  for(let j=columns.length-1;j>=0;j--){
+    const {ref,n}=columns[j],mask=new Uint32Array(Math.ceil(n/32));
+    ref.scan('12',mask);
+    const expected=new Uint32Array(mask.length);
+    expected[0]|=1<<j;expected[(n-1)>>>5]|=1<<((n-1)&31);
+    assert.deepEqual(mask,expected);
+  }
 });

@@ -258,6 +258,71 @@ function packListPages(buf,p,lengths,at){
   return {buf,plain:p,used,bin,info,total:bin.length+used};
 
 }
+// A word worker reuses a single bounded scratch area, separate from the
+// persistent numeric columns. Only plain alphanumeric needles can be sought
+// literally inside a JSON array. Escapes fall back to matchingKeys.
+let dictionaryKernel;
+function byteMatches(bytes,count,cond){
+  if(typeof DIGITSB64!=='string'||dictionaryKernel===null||
+    bytes.length>8*1048576||bytes[0]!==91||bytes[1]!==34||
+    bytes.at(-2)!==34||bytes.at(-1)!==93||!/^[א-ת0-9a-z]+$/.test(cond.chars))return;
+  const needle=idxEncoder.encode(cond.chars);
+  if(needle.length<2||needle.length>128)return;
+  checkIndex(Number.isSafeInteger(count)&&count>0&&count<=bytes.length/2);
+  try{
+    dictionaryKernel??=newVectorKernel();
+    const {memory,dictionary}=dictionaryKernel;
+    const out=(bytes.length+275)&~3;
+    // Reserve enough space even for invalid input with more quotes than
+    // expected. Only consume the mask after validating the quote count.
+    const need=out+4*Math.ceil((bytes.length+1)/64);
+    if(need>memory.buffer.byteLength)memory.grow(Math.ceil((need-memory.buffer.byteLength)/65536));
+    const scratch=new Uint8Array(memory.buffer);
+    scratch.set(needle);scratch.set(bytes,128);
+    scratch.fill(0,128+bytes.length,need);
+    if(dictionary(bytes.length,needle.length,cond.exact?1:0,out)!==2*count)return;
+    const bits=new Uint32Array(memory.buffer,out,Math.ceil(count/32)),selected=[];
+    for(let j=0;j<bits.length;j++)for(let word=bits[j];word;word&=word-1)
+      selected.push(j*32+31-Math.clz32(word&-word));
+    return selected;
+  }catch{dictionaryKernel=null}
+}
+
+// Use the browser decoder for large, independent raw DEFLATE streams.
+// Bound both the output and the size of each compressed write. Older
+// WebView2 runtimes keep the existing synchronous decoder.
+let nativeInflate=true;
+async function inflateKeys(input,size){
+  checkIndex(size>0&&size<=8*1048576);
+  if(nativeInflate&&typeof DecompressionStream==='function'){
+    let stream;
+    try{stream=new DecompressionStream('deflate-raw')}catch{nativeInflate=false}
+    if(stream){
+      const dst=new Uint8Array(size),reader=stream.readable.getReader(),writer=stream.writable.getWriter();
+      let at=0;
+      const write=async()=>{
+        for(let i=0;i<input.length;i+=65536)await writer.write(input.subarray(i,i+65536));
+        await writer.close();
+      };
+      const read=async()=>{
+        for(;;){
+          const {value,done}=await reader.read();
+          if(done)break;
+          checkIndex(at+value.length<=size);dst.set(value,at);at+=value.length;
+        }
+        checkIndex(at===size);
+      };
+      try{
+        await Promise.all([write(),read()]);
+        return dst;
+      }catch(e){
+        await reader.cancel().catch(()=>{});
+        throw e;
+      }
+    }
+  }
+  return unpackBytes(input,size);
+}
 function lexiconText(idx,lex,prepared){
   let bytes=prepared?.get(lex.at)??indexSlice(idx.file,lex.at,lex.len);
   if(lex.raw)bytes=unpackBytes(bytes,lex.raw);
@@ -342,7 +407,7 @@ function postingDirectory(idx,part,prepared){
 function readCompactTerms(idx,seg,part,dir,selected,mask){
   const codes=dir.codes;
   if(codes){
-    const pick=new Uint8Array(dir.names.length);
+    const pick=new Uint8Array(part.size);
     for(const id of selected)pick[id]=1;
     for(let i=0;i<seg.n;i++)if(pick[codes[i]])mask[i>>>5]|=1<<(i&31);
     return mask;
@@ -460,7 +525,8 @@ class AddressColumn{
   }
 }
 function readAddressVector(idx,part,labels,prepared){
-  const n=part.rows;
+  // For a direct dictionary match only the integer codes are needed.
+  const n=part.rows,size=labels?labels.length:part.size;
   const data=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.len);
   checkIndex(indexCheck(data)===part.crc);
   const raw=part.plain===part.len?data:unpackBytes(data,part.plain);
@@ -497,26 +563,26 @@ function readAddressVector(idx,part,labels,prepared){
       if(flag&64)return materialize()[i];
       v=width?getPacked(raw,p+1,(i&255)*width,width):0;
     }
-    checkIndex(v<labels.length);
+    checkIndex(v<size);
     return v;
   }
   function materialize(){
     if(codes)return codes;
-    const Type=labels.length<=256?Uint8Array:labels.length<=65536?Uint16Array:Uint32Array;
+    const Type=size<=256?Uint8Array:size<=65536?Uint16Array:Uint32Array;
     if(stride){
       const values=new Type(n);
       for(let i=0;i<n;i++){
-        const v=direct(i);checkIndex(v<labels.length);values[i]=v;
+        const v=direct(i);checkIndex(v<size);values[i]=v;
       }
       codes=values;
     }else{
       const values=unpackVector(raw,n);
-      for(let i=0;i<n;i++)checkIndex(values[i]<labels.length);
+      for(let i=0;i<n;i++)checkIndex(values[i]<size);
       codes=Type===Uint32Array?values:Type.from(values);
     }
     return codes;
   }
-  const width=labels.length<=256?1:labels.length<=65536?2:4;
+  const width=size<=256?1:size<=65536?2:4;
   return {labels,codeAt,get names(){return addressNames(idx,labels)},get codes(){return materialize()},
-    weight:raw.byteLength+width*n+labels.length*64+Math.ceil(n/256)*4};
+    weight:raw.byteLength+width*n+size*64+Math.ceil(n/256)*4};
 }
