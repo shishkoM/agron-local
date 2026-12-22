@@ -296,6 +296,7 @@ function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]
     dbs[s].genderColumn=dbs[s].cols.findIndex(c=>['gender','sex','מין','מגדר'].includes(slug(c)));
     dbs[s].cols.forEach((raw,i)=>{
       const m=maps[s];
+      if(i===m.address)return; // The source text belongs in record details only.
       const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
       const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
       let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();

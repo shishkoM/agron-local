@@ -220,16 +220,23 @@ function gatherRanges(file,jobs){
   jobs.sort((a,b)=>a.at-b.at);
   for(let k=0;k<jobs.length;){
     let n=0,start=k;const slices=[];
-    while(k<jobs.length&&k-start<64&&n<2097152){
-      const job=jobs[k++];
-      checkIndex(job.at>=0&&job.n>0&&job.at+job.n<=file.size);
-      slices.push(file.slice(job.at,job.at+job.n));n+=job.n;
+    while(k<jobs.length&&slices.length<64&&n<2097152){
+      // Consecutive compressed pages share a physical read. Keep each CRC
+      // and decoder independent even when a column spans hundreds of pages.
+      const at=jobs[k].at;
+      let end=at;
+      do{
+        const job=jobs[k++];
+        checkIndex(job.at>=0&&job.n>0&&job.at+job.n<=file.size);
+        end+=job.n;n+=job.n;
+      }while(k<jobs.length&&jobs[k].at===end&&n<2097152);
+      slices.push(file.slice(at,end));
     }
     const data=file.localBase?file.bytes(slices):indexSlice(slices.length>1?new Blob(slices):slices[0],0,n);
     if(file.localBase)requestedBytes+=data.length;
     for(let j=start,offset=0;j<k;j++){
       const job=jobs[j];
-      job.apply(data.slice(offset,offset+job.n));offset+=job.n;
+      job.apply(job.view?data.subarray(offset,offset+job.n):data.slice(offset,offset+job.n));offset+=job.n;
     }
   }
 }

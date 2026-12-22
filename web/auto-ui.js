@@ -80,7 +80,9 @@ function nextAutomatic(){
       if(waiting||pending){warmTimer=setTimeout(warm,350);return}
       post({op:'warmWords'});
     };
-    warmTimer=setTimeout(warm,350);
+    // Start creating the numeric workers alongside the first viewport.
+    // The workers yield to foreground requests between columns.
+    warmTimer=setTimeout(warm,0);
     return;
   }
   const t=dbs[s],j=autoJob={owner:executor,key:autoKey(t),profile:mapProfile(maps[s]),token:++autoToken,

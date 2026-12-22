@@ -528,7 +528,8 @@ function includeList(bytes,mask,rows){
   }
 }
 function skipTerms(idx,part,cond){
-  if(!cond.chars||part.lex==null)return false;
+  // Address dictionaries retain original spelling rather than normalized keys.
+  if(!cond.chars||part.lex==null||part.vector)return false;
   const chars=idx.meta.lex[part.lex].chars;
   if(chars==null)return false;
   for(const c of cond.chars)if(!chars.includes(c))return true;
@@ -547,7 +548,13 @@ function matchingTerms(cond,names){
 function readMatching(idx,seg,cond){
   const part=seg.parts[cond.group];
   if(!part||skipTerms(idx,part,cond))return null;
-  const dir=indexDirectory(idx,part),{names,offsets,checks}=dir;
+  let dir;
+  if(part.vector&&!idx.cache.has(part)){
+    const labels=compactLexicon(idx,part);
+    if(!matchingTerms(cond,addressNames(idx,labels)).length)return null;
+    dir=keepDirectory(idx,part,readAddressVector(idx,part,labels,idx.readAhead));
+  }else dir=indexDirectory(idx,part);
+  const {names,offsets,checks}=dir;
   const selected=matchingTerms(cond,names);
   if(!selected.length)return null;
   const mask=new Uint32Array(Math.ceil(seg.n/32));
@@ -631,6 +638,17 @@ function persistentPlan(t,msg,m,hidden=null){
       if(msg.exact||terms.length>1)tests.push({verify:true});
       continue;
     }
+    // The compact index already contains normalized phone numbers. A "both"
+    // entry is one plain number, so a substring match is conclusive. Verify
+    // segments that may have multi-valued cells against their original rows.
+    if(k==='phone'&&id!=null&&meta.compact&&meta.phoneColumn===id&&phone(q)&&!msg.exact){
+      required.push({free:true,groups:[],raw:'',alias:phone(q),phoneOnly:true});
+      continue;
+    }
+    if(k==='apartment'&&!msg.exact&&/^\d+$/.test(q)&&plainDigitField(meta,id)){
+      required.push(digitField(id,q));
+      continue;
+    }
     const simple=!['age','phone','number','booth','house'].includes(k)&&!(k==='person'&&(m.first!=null||m.last!=null));
     const regularHouse=k==='house'&&m.parity==null&&m.min==null&&m.max==null;
     if(meta.ids.includes(id)&&(simple||regularHouse||k==='booth')&&!'null'.includes(q)){
@@ -654,7 +672,9 @@ function persistentPlan(t,msg,m,hidden=null){
   }
   for(const c of msg.custom){
     const q=norm(c.v);
-    if(meta.ids.includes(c.index)&&c.index!==m.address&&c.index!==meta.home?.[0]){
+    if(c.op==='contains'&&/^\d+$/.test(q)&&plainDigitField(meta,c.index)){
+      required.push(digitField(c.index,q));
+    }else if(meta.ids.includes(c.index)&&c.index!==m.address&&c.index!==meta.home?.[0]){
       tests.push({group:c.index,match:x=>c.op==='blank'?!x:c.op==='exclude'?!x.includes(q):c.op==='equal'?x===q:c.op==='prefix'?x.startsWith(q):x.includes(q)});
     }else{
       tests.push({verify:true});if(c.op!=='blank'&&c.op!=='exclude')fragments(q);
@@ -665,7 +685,28 @@ function persistentPlan(t,msg,m,hidden=null){
   // needs any decoding. Bounded batches also let a new keystroke cancel it.
   const numeric=q=>!!(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw));
   required.sort((a,b)=>Number(numeric(a))-Number(numeric(b)));
-  return {required,tests,ranges,number,numeric:required.some(numeric)};
+  const digitTerms=required.filter(numeric);
+  return {required,tests,ranges,number,numeric:!!digitTerms.length,digitTerms};
+}
+// Other unmapped numeric cells are stored by column, but words from mixed
+// cells share group -1. Keep those candidates and check them at the source.
+function plainDigitField(meta,id){
+  return id!=null&&meta.compact>=2&&!meta.ids.includes(id)&&id!==meta.numberColumn&&
+    id!==meta.phoneColumn&&id!==meta.nameColumns?.[0]&&!Object.values(meta.relations||{}).includes(id);
+}
+function digitField(field,raw){
+  return {free:true,field,raw,groups:[-1],chars:raw,match:text=>text.includes(raw)};
+}
+function verifyPhone(meta,seg){
+  if(!seg.digits.some(p=>p.column==='phone'))return false;
+  const id=meta.phoneColumn;
+  if(meta.compact<2||id===meta.numberColumn||id===meta.nameColumns?.[0]||meta.ids.includes(id))return true;
+  // Formatted numbers have one normalized copy plus their original spelling
+  // in either the column or the word dictionary. A separator in either can
+  // mean multiple numbers. In that case verify against the original cell.
+  const raw=seg.digits.find(p=>p.column===id),words=seg.parts[-1];
+  const uncertain=chars=>chars==null||/[·;|,]/.test(chars);
+  return !!(raw&&uncertain(raw.chars)||words&&uncertain(meta.lex[words.lex].chars));
 }
 // Mixed ID columns must not force the entire table through SQLite. Older
 // compact indexes have no exception directory. Recover the unindexed positions
@@ -718,6 +759,9 @@ function intersectBatch(idx,segments,plan){
   const states=segments.map(seg=>({seg,verify:false,mask:null,none:false}));
   function filter(items,q){
     if(!items.length)return;
+    if(q.phoneOnly)for(const s of items){
+      if(verifyPhone(idx.meta,s.seg))s.verify=true;
+    }
     const masks=q.free?freeMatches(idx,items,q):null;
     if(!masks)primeTerms(idx,items.map(state=>state.seg),q);
     for(const state of items){
@@ -784,17 +828,23 @@ function primeTerms(idx,segments,cond){
     if(idx.cache.has(part))continue;
     const lex=idx.meta.lex[part.lex];
     if(!idx.lex?.has(lex))add(dirs,lex.at,lex.len);
-    add(dirs,part.at,part.vector?part.len:part.info);
+    if(!part.vector)add(dirs,part.at,part.info);
   }
   gatherRanges(idx.file,jobs);
   jobs.length=0;
   for(const [part,group] of parts){
     let dir=idx.cache.get(part);
+    if(part.vector){
+      if(!dir){
+        const labels=compactLexicon(idx,part,dirs);
+        if(!cond.warm&&matchingTerms(cond,addressNames(idx,labels)).length)add(pages,part.at,part.len);
+      }
+      continue;
+    }
     if(!dir){
       if(!dirs.has(part.at))continue;
       dir=keepDirectory(idx,part,loadCompactDirectory(idx,part,dirs));
     }
-    if(part.vector)continue;
     const {names,offsets,physical}=dir;
     if(cond.warm){
       // Keep only small postings in the initial read budget.
@@ -859,7 +909,19 @@ async function* indexedBlocks(t,plan){
       }
       // Offsets in a hit block are unsigned 16-bit values. Group exact
       // matches in larger blocks, keeping verification reads at SQLite page scale.
-      const stride=verify?batchSize:8192;
+      let stride=verify?batchSize:8192;
+      if(verify&&mask&&t.tree&&t.dbFile?.localBase){
+        // Batch scattered candidates across SQLite row checkpoints. A query
+        // with one candidate per 1,024 rows otherwise makes thousands of
+        // single-row reads instead of using the batched leaf reader.
+        let hits=0;
+        const limit=Math.ceil(seg.n/64);
+        for(const word of mask){
+          for(let b=word;b;b&=b-1)hits++;
+          if(hits>limit)break;
+        }
+        if(hits<=limit)stride=32768;
+      }
       for(let from=0;from<seg.n;from+=stride){
         let pos=seg.start+from,length=Math.min(stride,seg.n-from);
         const shift=omit.length?omittedBefore(omit,pos):0;
@@ -897,10 +959,13 @@ async function* indexedBlocks(t,plan){
         const start=chosen[0],n=chosen[chosen.length-1]-start+1;
         const data=[];
         if(n>32*chosen.length){
-          const batch=t.tree&&await sparseRows(t,chosen.map(i=>pos+i));
-          for(let j=0;j<chosen.length;j++){
-            const i=chosen[j];
-            data[i]=batch?batch[j]:(await portion(t,pos+i,1))[0];
+          for(let start=0;start<chosen.length;start+=128){
+            const group=chosen.slice(start,start+128);
+            const batch=t.tree&&await sparseRows(t,group.map(i=>pos+i));
+            for(let j=0;j<group.length;j++){
+              const i=group[j];
+              data[i]=batch?batch[j]:(await portion(t,pos+i,1))[0];
+            }
           }
         }else{
           const all=await portion(t,pos+start,n);

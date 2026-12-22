@@ -132,10 +132,12 @@ function rememberBox(){
 }
 function anotherSource(item){
   const m=maps[item.s],available=[];
-  for(const k of ['number','person','email','phone','booth','city','street','address']){
-    const v=value(item.row,m,k);
+  const canSearch=(map,k)=>map[k]!=null||map.address!=null&&homeFields.includes(k);
+  const fieldValue=k=>homeFields.includes(k)?itemHome(item,m)[k]:value(item.row,m,k);
+  for(const k of ['number','person','email','phone','booth',...homeFields]){
+    const v=fieldValue(k);
     if(!v)continue;
-    if(maps.some((a,s)=>s!==item.s&&a[k]!=null))available.push([k,fields[k][0]+' · '+v]);
+    if(maps.some((a,s)=>s!==item.s&&canSearch(a,k)))available.push([k,fields[k][0]+' · '+v]);
   }
   if(!available.length)return;
   const wrap=el('details','otherTable'),summary=el('summary',null,'חיפוש ערך בטבלה אחרת');
@@ -143,12 +145,12 @@ function anotherSource(item){
   const tables=el('select');tables.setAttribute('aria-label','טבלת יעד');
   col.onchange=()=>{
     empty(tables);
-    maps.forEach((map,s)=>{if(s!==item.s&&map[col.value]!=null)tables.add(new Option(dbs[s].label,s))});
+    maps.forEach((map,s)=>{if(s!==item.s&&canSearch(map,col.value))tables.add(new Option(dbs[s].label,s))});
   };
   col.onchange();
   const go=btn('חיפוש מדויק','outlined',()=>{
-    const key=col.value,q=value(item.row,m,key),target=Number(tables.value);
-    if(!q||!dbs[target]||maps[target][key]==null)return;
+    const key=col.value,q=fieldValue(key),target=Number(tables.value);
+    if(!q||!dbs[target]||!canSearch(maps[target],key))return;
     closePop();source=target;$('source').value=String(source);onlyFav=false;
     setup();
     const inp=$('dynamic').querySelector('[name="'+key+'"]');
@@ -428,20 +430,20 @@ function setup(){
   $('deep').hidden=sheetMode||source<0;
   $('diskNote').hidden=demo||!dbs.some(t=>!t.saved&&t.mode==='SQLite');
   $('mapping').disabled=source<0;$('mapping').title=source<0?'לשיוך עמודות יש לבחור טבלה בודדת':'';
-  $('add').hidden=source<0;
+  $('add').hidden=source<0||!customFields().length;
   $('filters').classList.remove('show');$('mobileFilters').setAttribute('aria-expanded','false');
   const root=$('dynamic');empty(root);empty($('custom'));
   const m=choices(),fieldsToShow=[];
   $('compatRow').hidden=m.number==null;
   const has=k=>m[k]!=null;
-  for(const k of ['number','person','first','last','city','street','house','apartment','booth','place','address','age','phone','email']){
+  for(const k of ['number','person','first','last','city','street','house','apartment','booth','place','age','phone','email']){
     if(k==='age'&&!has('born'))continue;
     if(!has(k)&&!(has('address')&&homeFields.includes(k))&&!(k==='age'&&has('born'))&&!(k==='house'&&(has('min')||has('max'))))continue;
     if(k==='person'&&has('first')&&has('last')&&source>=0)continue;
     fieldsToShow.push(k);
   }
   if(!fieldsToShow.length&&source>=0){
-    for(const c of dbs[source].cols.slice(0,4))addCustom(dbs[source].cols.indexOf(c));
+    for(const [i] of customFields().slice(0,4))addCustom(i);
   }
   for(const k of fieldsToShow){
     const line=el('label'),input=el('input');
@@ -454,8 +456,14 @@ function setup(){
   }
   reset();
 }
-function addCustom(id=0){
-  const w=el('div','more'),sel=select(dbs[source].cols.map((c,i)=>[i,labelFor(c,maps[source],i)]),id,'עמודה לסינון'),op=select([['contains','מכיל'],['equal','שווה'],['prefix','מתחיל ב־'],['exclude','לא מכיל'],['blank','ריק']],'contains','אופן ההתאמה');
+function customFields(){
+  const m=maps[source];
+  return dbs[source].cols.flatMap((c,i)=>i===m.address?[]:[[i,labelFor(c,m,i)]]);
+}
+function addCustom(id){
+  const options=customFields();
+  if(!options.length)return;
+  const w=el('div','more'),sel=select(options,id??options[0][0],'עמודה לסינון'),op=select([['contains','מכיל'],['equal','שווה'],['prefix','מתחיל ב־'],['exclude','לא מכיל'],['blank','ריק']],'contains','אופן ההתאמה');
   const inp=el('input');inp.placeholder='ערך לחיפוש';inp.setAttribute('aria-label','ערך לסינון');
   op.onchange=()=>{inp.hidden=op.value==='blank'};
   w.append(sel,op,btn('','square',()=>{w.remove();queue()},'close','הסרת תנאי'),inp);$('custom').append(w);
@@ -691,7 +699,7 @@ function layout(){
   if(place&&!cols.includes('place'))cols.push('place');
   if(contact&&!cols.includes('contact'))cols.push('contact');
   if(m.born!=null)cols.push('born');
-  const names={person:'שם מלא',place:'מקום הצבעה',address:place&&!person?'כתובת':'כתובת מגורים',contact:'פרטי קשר',born:'גיל ותאריך לידה',src:'מקור'};
+  const names={person:'שם מלא',place:'מקום הצבעה',address:'עיר ורחוב',contact:'פרטי קשר',born:'גיל ותאריך לידה',src:'מקור'};
   if(source<0){if(!cols.length){cols.push('person');names.person='רשומה'}cols.splice(2);cols.push('src')}
   else{
     const assigned=new Set(Object.values(m));
@@ -711,7 +719,8 @@ function display(item,k){
    case 'place':return [[booth,place].filter(Boolean).join(' · '),get('dest')];
    case 'address':{
      const a=itemHome(item,m);
-     return [a.city||home(r,m,a),a.city?(a.address&&!a.street?a.address:home(r,m,{...a,address:'',city:''})):''];
+     const street=home(r,m,{...a,address:'',city:''});
+     return [a.city||street,a.city?street:''];
    }
    case 'contact':return [get('phone')||get('email'),get('phone')?get('email'):''];
    case 'born':{const years=calculatedAge(r,m);return [years?'גיל '+years:get('born'),years?get('born'):'']}

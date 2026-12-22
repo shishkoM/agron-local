@@ -55,29 +55,40 @@ function prepareNumberPool(){
   }catch{fail();return null}
 }
 function parallelNumbers(idx,plan){
-  if(!plan.numeric||!idx.file.localBase||plan.ranges||plan.required.length!==1||
-    plan.tests.some(q=>!q.verify))return;
-  const pool=prepareNumberPool(),q=plan.required[0],segments=idx.meta.segments;
+  if(!plan.numeric||!idx.file.localBase||plan.ranges)return;
+  // Reuse the resident columns for multiple numeric terms. Limit queued
+  // masks even for unusually long queries. Extra terms use the main reader.
+  const pool=prepareNumberPool(),segments=idx.meta.segments;
   if(!pool||!pool.owners.has(segments[0]))return;
-  if(q.hidden&&segments.some(s=>s.digits?.some(p=>q.hidden.skip.has(p.column)&&p.width>=q.raw.length)))return;
   const future=new Map();
-  const key=q.raw?'word:'+JSON.stringify([q.raw,q.alias])+':':null;
+  const terms=plan.digitTerms.slice(0,4),keys=terms.map(wordMaskKey);
   let next=0;
   return async k=>{
-    while(next<segments.length&&next<k+pool.lanes.length&&pool===numberPool){
+    while(next<segments.length&&next<k+2*pool.lanes.length&&pool===numberPool){
       const seg=segments[next++],{owner,slot}=pool.owners.get(seg);
-      if(key&&idx.cache.has(key+seg.start))continue;
+      const requests=[];
+      terms.forEach((q,i)=>{
+        const entry=keys[i]&&idx.cache.get(keys[i]+seg.start);
+        if(entry&&entry.scope===q.hidden?.blocked)return;
+        requests.push({i,raw:q.raw,alias:q.alias,field:q.field,phoneOnly:q.phoneOnly,
+          checkPhone:q.phoneOnly&&verifyPhone(idx.meta,seg),skip:q.hidden?.skip});
+      });
+      if(!requests.length)continue;
       const ticket=++numberTicket;
       const result=new Promise(resolve=>pool.pending.set(ticket,resolve));
       future.set(seg,result);
-      pool.lanes[owner].postMessage({op:'digitSearch',ticket,slot,start:seg.start,raw:q.raw,alias:q.alias});
+      pool.lanes[owner].postMessage({op:'digitSearch',ticket,slot,start:seg.start,requests});
     }
     const seg=segments[k],result=await future.get(seg);
     future.delete(seg);
-    q.parallel=null;
+    for(const q of terms)q.parallel=null;
     if(!result)return;
     requestedBytes+=result.bytes;
-    if(result.mask)q.parallel=new Map([[seg,result.mask]]);
+    for(const {i,mask,address} of result.matches||[]){
+      const q=terms[i];
+      if(address)mergeVisible(mask,address,seg,q.hidden.blocked);
+      q.parallel=new Map([[seg,mask]]);
+    }
   };
 }
 // Child workers never open a database or receive rows. They share the global
@@ -95,15 +106,24 @@ function numericMessage(msg){
     warmDigits(msg.count);
     return;
   }
-  const {ticket,slot,start,raw,alias}=msg;
+  const {ticket,slot,start}=msg;
+  lastDigitRequest=performance.now();
   const before=requestedBytes;
   try{
     const idx=laneIndexes.get(slot),seg=idx.byStart.get(start);
-    const state={seg},mask=new Uint32Array(Math.ceil(seg.n/32));
-    freeNumbers(idx,[state],{raw,alias},new Map([[state,mask]]));
-    postMessage({ticket,bytes:requestedBytes-before,mask},[mask.buffer]);
+    const state={seg},buffers=[];
+    // Send only the address hits separately. The parent owns the current
+    // source selection and applies its conflict mask before unioning hits.
+    const matches=msg.requests.map(q=>{
+      const hidden=q.skip?{skip:q.skip}:null,mask=new Uint32Array(Math.ceil(seg.n/32));
+      freeNumbers(idx,[state],{...q,hidden},new Map([[state,mask]]));
+      buffers.push(mask.buffer);
+      if(hidden?.address)buffers.push(hidden.address.buffer);
+      return {i:q.i,mask,address:hidden?.address};
+    });
+    postMessage({ticket,bytes:requestedBytes-before,matches},buffers);
   }catch{
     // Retry in the main reader so errors use its normal reporting path.
     postMessage({ticket,bytes:requestedBytes-before});
-  }
+  }finally{lastDigitRequest=performance.now()}
 }

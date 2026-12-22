@@ -73,7 +73,7 @@ function cachedNumber(idx,key){
 // Use an optional WebAssembly SIMD loop for the large, frequently searched
 // ASCII columns. Keep one representation per column, including row remapping.
 let vectorModule;
-function asciiColumn(buf,width,positions){
+function asciiColumn(buf,width,positions,planes=false){
   const extra=positions?.byteLength||0;
   if(buf.length>=262144&&typeof DIGITSB64==='string'&&vectorModule!==null){
     try{
@@ -81,16 +81,22 @@ function asciiColumn(buf,width,positions){
         const data=Uint8Array.from(atob(DIGITSB64),c=>c.charCodeAt(0));
         vectorModule=new WebAssembly.Module(data);
       }
-      const {memory,match}=new WebAssembly.Instance(vectorModule).exports;
+      const {memory,match,planes:scanPlanes}=new WebAssembly.Instance(vectorModule).exports;
       const size=buf.length,out=(size+287)&~3,n=Math.ceil(size/width/32);
       memory.grow(Math.ceil((out+4*n)/65536)-1);
       const pattern=new Uint8Array(memory.buffer,0,128),bits=new Uint32Array(memory.buffer,out,n);
       new Uint8Array(memory.buffer,128,buf.length).set(buf);
       return {weight:memory.buffer.byteLength+extra,scan(q,mask){
-        if(!q.length||q.length>=width)return;
+        if(!q.length||q.length>(planes?width:width-1))return;
         for(let i=0;i<q.length;i++)pattern[i]=q.charCodeAt(i);
-        bits.fill(0);
-        match(size,width,q.length,out);
+        if(planes){
+          const rows=size/width;
+          scanPlanes(rows,width,q.length,out);
+          if(rows&31)bits[n-1]&=0xffffffff>>>(32-(rows&31));
+        }else{
+          bits.fill(0);
+          match(size,width,q.length,out);
+        }
         if(!positions){
           for(let w=0;w<n;w++)mask[w]|=bits[w];
         }else{
@@ -102,7 +108,7 @@ function asciiColumn(buf,width,positions){
       }};
     }catch{vectorModule=null}
   }
-  return {text:idxDecoder.decode(buf),width,positions,weight:buf.length+extra};
+  if(!planes)return {text:idxDecoder.decode(buf),width,positions,weight:buf.length+extra};
 }
 function digitColumn(idx,seg,part,bytes){
   checkIndex(indexCheck(bytes)===part.crc);
@@ -114,6 +120,10 @@ function digitColumn(idx,seg,part,bytes){
     let count=0;
     for(let i=0;i<seg.n;i++)if(raw[i])count++;
     const rows=count*(width+4)<seg.n*width?new Uint32Array(count):null;
+    if(!rows){
+      ref=asciiColumn(raw,part.width,null,true);
+      if(ref)return numericCache(idx,part,ref);
+    }
     const buf=new Uint8Array((rows?count:seg.n)*width);
     for(let i=0,k=0;i<seg.n;i++){
       if(!raw[i])continue;
@@ -142,11 +152,11 @@ function addColumnMatches(ref,q,mask){
     p=text.indexOf(q,(k+1)*width);
   }
 }
-function decodeNumbers(part,bytes){
+function decodeNumbers(part,bytes,emit){
   checkIndex(indexCheck(bytes)===part.crc);
   if(!part.count)return new Float64Array(bytes.buffer);
   const raw=part.plain===part.len?bytes:unpackBytes(bytes,part.plain);
-  const values=new Float64Array(part.count);
+  const values=emit?null:new Float64Array(part.count);
   if(part.delta){
     const r={p:0};
     let key=0,row=0;
@@ -155,7 +165,8 @@ function decodeNumbers(part,bytes){
       const d=getV(raw,r);
       row+=(d>>>1)^-(d&1);
       checkIndex(key>=10&&key<2000000000&&row>=0&&row<idStride);
-      values[i]=key*idStride+row;
+      if(emit)emit(key,row);
+      else values[i]=key*idStride+row;
     }
     checkIndex(r.p===raw.length);
     return values;
@@ -164,13 +175,15 @@ function decodeNumbers(part,bytes){
   for(let j=0;j<part.count;j++){
     const row=codes[part.count+j],key=codes[j];
     checkIndex(key>=10&&key<2000000000&&row<idStride);
-    values[j]=key*idStride+row;
+    if(emit)emit(key,row);
+    else values[j]=key*idStride+row;
   }
   return values;
 }
 // Sorted pages also support substring search. Decode frequently searched
 // columns to fixed-pitch ASCII once and use SIMD or String.indexOf.
 // The NUL separator prevents hits spanning two different records.
+let decimalPairs;
 function numericText(idx,seg,group,jobs,add){
   const parts=group.numbers;
   const cached=cachedNumber(idx,parts);
@@ -180,23 +193,33 @@ function numericText(idx,seg,group,jobs,add){
   checkIndex(width>=2&&width<=18&&count<=seg.n);
   const positions=count*(width+4)<seg.n*width?new Uint32Array(count):null;
   const buf=new Uint8Array((positions?count:seg.n)*width);
+  decimalPairs??=Uint16Array.from({length:100},(_,i)=>((48+Math.floor(i/10))<<8)|(48+i%10));
   let remaining=parts.length,k=0;
+  function write(code,row){
+    checkIndex(row<seg.n);
+    const dest=positions?k:row;
+    if(positions)positions[k++]=row;
+    let at=(dest+1)*width-1;
+    while(code>=100){
+      const pair=decimalPairs[code%100];
+      buf[--at]=pair&255;buf[--at]=pair>>>8;code=(code/100)|0;
+    }
+    if(code>1)buf[--at]=48+code%10;
+    checkIndex(at>=dest*width+prefix.length);
+    for(let j=prefix.length-1;j>=0;j--)buf[--at]=prefix.charCodeAt(j);
+  }
+  function accept(values){
+    // A cold substring scan streams pairs into the final buffer. Only
+    // cached pages and legacy indexes already have packed Float64 values.
+    if(values)for(let i=0;i<values.length;i++){
+      const v=values[i],key=Math.floor(v/idStride);
+      write(key,v-key*idStride);
+    }
+    if(!--remaining)add(numericCache(idx,parts,asciiColumn(buf,width,positions)));
+  }
   for(const part of parts){
-    const accept=values=>{
-      for(let i=0;i<values.length;i++){
-        const v=values[i],row=v%idStride;
-        checkIndex(row<seg.n);
-        const dest=positions?k:row;
-        if(positions)positions[k++]=row;
-        let code=Math.floor(v/idStride),at=(dest+1)*width-1;
-        while(code>1){buf[--at]=48+code%10;code=(code/10)|0}
-        checkIndex(at>=dest*width+prefix.length);
-        for(let j=prefix.length-1;j>=0;j--)buf[--at]=prefix.charCodeAt(j);
-      }
-      if(!--remaining)add(numericCache(idx,parts,asciiColumn(buf,width,positions)));
-    };
     if(idx.cache.has(part))accept(idx.cache.get(part).values);
-    else jobs.push({at:part.at,n:part.len,apply:b=>accept(decodeNumbers(part,b))});
+    else jobs.push({at:part.at,n:part.len,view:!!part.count,apply:b=>accept(decodeNumbers(part,b,write))});
   }
 }
 // A long numeric substring corresponds to a small union of intervals in
@@ -220,20 +243,28 @@ function freeNumbers(idx,states,q,masks){
   for(const state of states){
     const {seg}=state,mask=masks.get(state);
     for(const part of seg.digits){
-      const terms=part.column==='both'&&q.alias!==q.raw?[q.raw,q.alias]:[part.column==='phone'?q.alias:q.raw];
+      if(q.field!=null&&part.column!==q.field)continue;
+      let terms;
+      if(q.phoneOnly){
+        if(part.column!=='both'&&part.column!=='phone')continue;
+        const verify=part.column==='phone'&&(q.checkPhone??verifyPhone(idx.meta,seg));
+        terms=[verify?q.alias.replace(/^0+(?=\d)/,''):q.alias];
+      }else terms=part.column==='both'&&q.alias!==q.raw?[q.raw,q.alias]:[part.column==='phone'?q.alias:q.raw];
       const valid=terms.filter(term=>term&&term.length<=part.width&&
         (!part.chars||[...term].every(c=>part.chars.includes(c))));
       if(!valid.length)continue;
       const add=ref=>{
-        const hide=q.hidden?.skip.has(part.column),dest=hide?new Uint32Array(mask.length):mask;
+        const hide=q.hidden?.skip.has(part.column);
+        const dest=!hide?mask:q.hidden.blocked?new Uint32Array(mask.length):
+          (q.hidden.address??=new Uint32Array(mask.length));
         for(const term of valid)addColumnMatches(ref,term,dest);
-        if(hide)mergeVisible(mask,dest,state.seg,q.hidden.blocked);
+        if(hide&&q.hidden.blocked)mergeVisible(mask,dest,state.seg,q.hidden.blocked);
       };
       const cached=cachedNumber(idx,part);
       if(cached)add(cached);
       else jobs.push({at:part.at,n:part.len,apply:b=>add(digitColumn(idx,seg,part,b))});
     }
-    if(!q.raw)continue;
+    if(!q.raw||q.field!=null)continue;
     for(const group of [seg,...seg.routes||[]]){
       const prefix=group.prefix||'';
       if(!group.numbers?.length||q.raw.length>9+prefix.length||
@@ -241,7 +272,10 @@ function freeNumbers(idx,states,q,masks){
       const digitsOnly=/^\d+$/.test(q.raw),maxWidth=String(group.numbers.at(-1).max).length-1;
       if(digitsOnly&&q.raw.length>maxWidth)continue;
       const cached=cachedNumber(idx,group.numbers);
-      if(!cached&&digitsOnly&&maxWidth-q.raw.length<=3){
+      // If the possible prefixes cover most of the sorted pages, decode
+      // once into the worker cache instead of doing the same work twice.
+      if(!cached&&digitsOnly&&maxWidth-q.raw.length<=3&&
+         (maxWidth===q.raw.length||10**(maxWidth-q.raw.length)<group.numbers.length)){
         q.ranges??=new Map();
         if(!q.ranges.has(maxWidth))q.ranges.set(maxWidth,substringRanges(q.raw,maxWidth));
         lookupNumbers(idx,[{seg,pages:group.numbers,mask}],q.ranges.get(maxWidth));
@@ -262,14 +296,17 @@ function mergeVisible(mask,found,seg,blocked){
     mask[i]|=found[i]&~hidden;
   }
 }
+function wordMaskKey(q){
+  return q.raw&&q.field==null?(q.hidden?'home:':'word:')+JSON.stringify([q.raw,q.alias])+':':null;
+}
 function freeMatches(idx,states,q){
   const masks=new Map(states.map(s=>[s,new Uint32Array(Math.ceil(s.seg.n/32))]));
   // A search such as "first last" can reuse the complete mask for "first".
   // The intersection mutates its inputs, so return copies on cache hits.
-  const key=q.raw?(q.hidden?'home:':'word:')+JSON.stringify([q.raw,q.alias]):null;
+  const key=wordMaskKey(q);
   if(key){
     states=states.filter(state=>{
-      const entry=idx.cache.get(key+':'+state.seg.start);
+      const entry=idx.cache.get(key+state.seg.start);
       if(!entry||entry.scope!==q.hidden?.blocked)return true;
       masks.set(state,entry.mask.slice());
       return false;
@@ -285,6 +322,7 @@ function freeMatches(idx,states,q){
     for(const state of states){
       const found=readMatching(idx,state.seg,{group,match:q.match,cache:q.cache,chars:q.chars});
       if(!found)continue;
+      if(q.field!=null)state.verify=true;
       const mask=masks.get(state);
       if(q.hidden?.skip.has(group))mergeVisible(mask,found,state.seg,q.hidden.blocked);
       else for(let i=0;i<mask.length;i++)mask[i]|=found[i];
@@ -300,7 +338,7 @@ function freeMatches(idx,states,q){
   if(key)for(const state of states){
     const {seg}=state;
     const mask=masks.get(state).slice();
-    keepDirectory(idx,key+':'+seg.start,{weight:mask.byteLength+96,mask,scope:q.hidden?.blocked});
+    keepDirectory(idx,key+seg.start,{weight:mask.byteLength+96,mask,scope:q.hidden?.blocked});
   }
   return masks;
 }
@@ -308,7 +346,7 @@ function freeMatches(idx,states,q){
 // Prepare frequently used index columns one at a time during idle periods.
 // Keep a global budget across databases, and leave room in each LRU for
 // word dictionaries. No records or extra index files are written to disk.
-let warmCycle=0;
+let warmCycle=0,lastDigitRequest=-Infinity;
 function warmDigits(lanes=1){
   const cycle=++warmCycle,steps=[];
   const budget=(navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576/lanes;
@@ -346,6 +384,7 @@ function warmDigits(lanes=1){
   let at=0;
   const next=()=>{
     if(cycle!==warmCycle||at===steps.length)return;
+    if(performance.now()-lastDigitRequest<100){setTimeout(next,100);return}
     if(!streaming&&!readingLinks&&!writingIndex){
       try{steps[at++]()}catch{} // A foreground read will report corrupt pages.
     }

@@ -658,6 +658,7 @@ test('a complete address suppresses conflicts, allows verified supplements and f
   assert.equal(c.restorePeople(packed,'stale',db.collections,pairs),undefined);
   const fields=db.sheetFields(tables,db.maps,-1);
   const only=db.sheetFields(tables,db.maps,1);
+  for(const view of [fields,only])assert.equal(view.some(f=>f.mapped==='address'),false);
   for(const k of ['city','street','house','apartment']){
     for(const view of [fields,only])assert.equal(view.filter(f=>f.mapped===k).length,1);
   }
@@ -761,4 +762,146 @@ test('an older address can complete the same residence only, including entrance 
   assert.deepEqual(cell('apartment',3),[]);
   assert.equal((await search({apartment:'5'})).total,1);
   assert.equal((await search({apartment:'8'})).total,0);
+});
+
+test('dense transposed SIMD matches scalar substring search through the last partial lane',()=>{
+  const db=companionContext();
+  db.DIGITSB64=fs.readFileSync(path.join(__dirname,'../dist/digits.wasm')).toString('base64');
+  db.atob=atob;
+  for(const n of [32768,32769,32786,32799]){
+    const width=10,raw=new Uint8Array(width*n),values=[];
+    for(let i=0;i<n;i++){
+      const s=i===n-1?'0987654321':i%17?'0'+String(i*983%1000000):'';
+      values.push(s);
+      for(let j=0;j<s.length;j++)raw[j*n+i]=s.charCodeAt(j);
+    }
+    const ref=db.asciiColumn(raw,width,null,true);
+    assert.ok(ref.scan);
+    for(const q of ['0','0987654321','4321','12345678901','09','765','11','0000']){
+      const found=new Uint32Array(Math.ceil(n/32)),expected=found.slice();
+      ref.scan(q,found);
+      for(let i=0;i<n;i++)if(values[i].includes(q))expected[i>>>5]|=1<<(i&31);
+      assert.deepEqual(found,expected);
+    }
+  }
+});
+
+async function fieldFixture(rows,cols){
+  const db=companionContext(),m=db.infer(cols),parts=[];
+  const out={size:0,lex:[],shared:new Map(),write(b){parts.push(b);this.size+=b.length}};
+  const Segment=vm.runInContext('IndexSegment',db);
+  const b=new Segment(0,[],true,null,false,m.phone,m);
+  b.append(rows,cols.length);
+  const seg=await b.store(out),file=await companion(new Blob(parts));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const meta={version:3,numeric:true,compact:2,ids:[],lex:out.lex,segments:[seg],phoneColumn:m.phone};
+  const idx={meta,file,used:0,cache:new Map()};
+  return {db,idx,seg,m,compare(qs,custom=[]){
+    const msg={qs,custom},test=db.makeTest(msg,m),plan=db.persistentPlan({indexFile:idx},msg,m);
+    const [state]=db.intersectBatch(idx,[seg],plan);
+    assert.deepEqual(rows.map((r,i)=>!state.none&&!!(state.mask[i>>>5]&(1<<(i&31)))&&(!state.verify||test(r))),rows.map(test));
+    return state.verify;
+  }};
+}
+
+test('direct phone and flat number queries preserve leading zeros, column scope and mixed cells',async()=>{
+  const cols=['phone','apartment','note'];
+  const {compare}=await fieldFixture([['0501234567','12',''],['0520123456','55',''],
+    ['+972-50-123-4567','7','ordinary'],['03 5551234','120',''],['','0','0501234567']],cols);
+  for(const phone of ['0','050','501','+972501234567','0555','1234'])assert.equal(compare({phone}),false);
+  assert.equal(compare({apartment:'12'}),false);
+  assert.equal(compare({all:'12'}),false);
+  assert.equal(compare({},[{index:1,op:'contains',v:'12'}]),false);
+  const mixed=await fieldFixture([['05012;34567','A12',''],['0501234567','7','12A'],['','12','']],cols);
+  assert.equal(mixed.compare({phone:'1234'}),true);
+  assert.equal(mixed.compare({apartment:'12'}),true);
+});
+
+test('a worker separates address hits before the parent applies the selected sources conflict mask',async()=>{
+  const {db,idx,seg}=await fieldFixture([['555','17'],['017','17'],['0','17'],['817','3']],['phone','apartment']);
+  const skip=new Set([1]),state={seg},mask=new Uint32Array(1),hidden={skip};
+  db.freeNumbers(idx,[state],{raw:'17',alias:'',hidden},new Map([[state,mask]]));
+  assert.equal(mask[0],10);
+  assert.equal(hidden.address[0],7);
+  db.mergeVisible(mask,hidden.address,seg,Uint32Array.of(3));
+  assert.equal(mask[0],14);
+  const hiddenQuery={raw:'17',alias:'',hidden:{skip,blocked:Uint32Array.of(3)},match:v=>v.includes('17')};
+  const run=q=>db.freeMatches(idx,[state],q).get(state)[0];
+  assert.equal(run(hiddenQuery),14);
+  assert.equal(run({...hiddenQuery,hidden:null}),15);
+  assert.equal(run({...hiddenQuery,hidden:{skip,blocked:Uint32Array.of(7)}}),10);
+});
+
+test('a missing address term reads labels but no row codes, and the original address stays out of table columns',async()=>{
+  const db=companionContext(),Column=vm.runInContext('AddressColumn',db),column=new Column();
+  column.add('ירושלים');column.add('שדרות');
+  const parts=[],out={size:0,lex:[],shared:new Map(),write(b){parts.push(b);this.size+=b.length}};
+  const part=await column.store(out),file=await companion(new Blob(parts)),seg={n:2,parts:{'-7':part}};
+  const idx={meta:{lex:out.lex},file,cache:new Map(),used:0};
+  const reads=[];
+  db.readBytes=(f,a,b)=>{reads.push(a);return f.bytes.slice(a,b)};
+  assert.equal(db.readMatching(idx,seg,{group:-7,match:x=>x.includes('דש')}),null);
+  assert.deepEqual(reads,[0]);
+  assert.equal(db.readMatching(idx,seg,{group:-7,match:x=>x.includes('שד')})[0],2);
+  const t={cols:['כתובת','כתובת הקלפי']},m=db.infer(t.cols);
+  const fields=db.sheetFields([t],[m],0);
+  assert.deepEqual(Array.from(fields,f=>f.mapped),['city','street','house','apartment','dest']);
+});
+
+test('variable integers reject truncation and overflow and preserve all unsigned widths',()=>{
+  const db=companionContext();
+  for(const x of [0,127,128,16383,16384,2097151,2097152,268435455,268435456,4294967295]){
+    const b=new Uint8Array(5),n=db.putV(b,0,x),r={p:0};
+    assert.equal(db.getV(b,r),x);assert.equal(r.p,n);
+    assert.throws(()=>db.getV(b.subarray(0,n-1),{p:0}));
+  }
+  assert.throws(()=>db.getV(Uint8Array.of(128,128,128,128,16),{p:0}));
+});
+
+test('adjacent index pages coalesce while retaining offsets and independent slices',()=>{
+  const db=companionContext(),reads=[];
+  db.requestedBytes=0;
+  const file={size:900,localBase:'local',slice:(a,b)=>({a,b}),bytes(parts){
+    reads.push(parts.map(x=>[x.a,x.b]));
+    return Uint8Array.from(parts.flatMap(x=>Array.from({length:x.b-x.a},(_,i)=>i+x.a)));
+  }};
+  const jobs=Array.from({length:201},(_,i)=>{
+    const at=i*3+(i>=150?7:0),view=i%2!==0;
+    return {at,n:3,view,apply(b){
+      if(!view)assert.equal(b.buffer.byteLength,3);
+      assert.deepEqual([...b],[at&255,(at+1)&255,(at+2)&255]);
+    }};
+  });
+  db.gatherRanges(file,jobs.reverse());
+  assert.equal(db.requestedBytes,603);
+  assert.equal(JSON.stringify(reads),'[[[0,450],[457,610]]]');
+});
+
+test('parallel digit terms keep column and conflict masks separate and reuse scoped answers',async()=>{
+  const {db,idx,seg}=await fieldFixture([['1234','567'],['1234567','12'],['1234','567'],
+    ['456','567'],['123','0'],['123','1']],['phone','apartment']);
+  vm.runInContext(read('web/parallel.js'),db);
+  idx.file.localBase='local';idx.byStart=new Map([[0,seg]]);
+  db.performance=performance;db.requestedBytes=0;db.idx=idx;db.seg=seg;
+  const sent=[];
+  db.lane={postMessage(request){sent.push(request);db.numericMessage(request)}};
+  db.postMessage=answer=>db.complete(answer);
+  vm.runInContext(`
+    laneIndexes=new Map([[5,idx]]);
+    numberPool={lanes:[lane],pending:new Map(),owners:new Map([[seg,{slot:5,owner:0}]])};
+    globalThis.complete=d=>{numberPool.pending.get(d.ticket)(d);numberPool.pending.delete(d.ticket)}
+  `,db);
+  const verify=async blocked=>{
+    const plan=db.persistentPlan({indexFile:idx},{qs:{all:'123 567'},custom:[]},{},{skip:new Set([1]),blocked});
+    await db.parallelNumbers(idx,plan)(0);
+    const [s]=db.intersectBatch(idx,[seg],plan);
+    return s.mask[0];
+  };
+  const scope=Uint32Array.of(1);
+  assert.equal(await verify(scope),6);
+  assert.equal(sent[0].requests.length,2);
+  assert.equal(await verify(scope),6);
+  assert.equal(sent.length,1);
+  assert.equal(await verify(Uint32Array.of(4)),3);
+  assert.equal(sent.length,2);
 });

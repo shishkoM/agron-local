@@ -4,11 +4,18 @@ function putV(dst,p,v){
   dst[p++]=v;return p;
 }
 function getV(b,r){
-  let x=0;
-  for(let j=0;j<5&&r.p<b.length;j++){
-    const v=b[r.p++];x|=(v&127)<<(j*7);
-    if(v<128)return x>>>0;
-  }
+  // Most row and key gaps need one to three bytes. An out-of-range
+  // typed-array read yields undefined, which cannot pass the stop test.
+  const p=r.p,a=b[p];
+  if(a<128){r.p=p+1;return a}
+  const c=b[p+1],lo=a&127;
+  if(c<128){r.p=p+2;return lo|(c<<7)}
+  const d=b[p+2],mid=lo|((c&127)<<7);
+  if(d<128){r.p=p+3;return mid|(d<<14)}
+  const e=b[p+3],high=mid|((d&127)<<14);
+  if(e<128){r.p=p+4;return high|(e<<21)}
+  const f=b[p+4];
+  if(f<16){r.p=p+5;return (high|((e&127)<<21)|(f<<28))>>>0}
   indexError();
 }
 function vcost(x){return x<128?1:x<16384?2:x<2097152?3:x<268435456?4:5}
@@ -251,7 +258,7 @@ function packListPages(buf,p,lengths,at){
   return {buf,plain:p,used,bin,info,total:bin.length+used};
 
 }
-function loadCompactDirectory(idx,part,prepared){
+function compactLexicon(idx,part,prepared){
   const lex=idx.meta.lex[part.lex];checkIndex(!!lex);
   idx.lex??=new Map();
   let names=idx.lex.get(lex);
@@ -264,6 +271,19 @@ function loadCompactDirectory(idx,part,prepared){
     if(idx.lex.size>=48)idx.lex.clear();
     if(bytes.length<=2000000)idx.lex.set(lex,names);
   }
+  checkIndex(names.length===part.size);
+  return names;
+}
+// A query can miss every label in a city/street dictionary. Defer reading
+// and unpacking hundreds of thousands of row codes until a label matches.
+function addressNames(idx,labels){
+  idx.normalized??=new WeakMap();
+  let names=idx.normalized.get(labels);
+  if(!names)idx.normalized.set(labels,names=labels.map(norm));
+  return names;
+}
+function loadCompactDirectory(idx,part,prepared){
+  const names=compactLexicon(idx,part,prepared);
   if(part.vector)return readAddressVector(idx,part,names,prepared);
   let b=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.info);
   if(part.raw)b=unpackBytes(b,part.raw);
@@ -413,5 +433,5 @@ function readAddressVector(idx,part,labels,prepared){
   for(const code of codes)checkIndex(code<labels.length);
   if(labels.length<=256)codes=Uint8Array.from(codes);
   else if(labels.length<=65536)codes=Uint16Array.from(codes);
-  return {labels,names:labels.map(norm),codes,weight:codes.byteLength+labels.length*64};
+  return {labels,names:addressNames(idx,labels),codes,weight:codes.byteLength+labels.length*64};
 }
