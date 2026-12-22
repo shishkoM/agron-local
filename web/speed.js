@@ -8,7 +8,7 @@ function forgetSearch(){
 }
 function queryKey(msg){
   if(msg.onlyFav)return null;
-  return JSON.stringify([msg.sources||msg.src,msg.qs,msg.custom,msg.exact,msg.compat,msg.maps,msg.link,msg.item?.i,new Date().toDateString()]);
+  return JSON.stringify([msg.sources||msg.src,msg.qs,msg.custom,msg.exact,msg.compat,msg.maps,msg.link,msg.item?.i,new Date().toDateString(),!!(msg.people&&msg.sheet)]);
 }
 function keepResult(key,hits,total,capped,first,group=null){
   if(!key)return;
@@ -90,7 +90,7 @@ function prefilter(msg,m){
         const d=m.phone!=null&&/^\+?[0-9-]{5,}$/.test(w)?phone(w).replace(/^0/,''):null;
         conditions.push(cols=>cols.some(c=>c&&mightMatch(c,w))||d!=null&&(!d||blockText(cols[m.phone]).replace(/[^0-9\x1f]/g,'').includes(d)));
       }
-    }else if(k==='age'||k==='house')continue;
+    }else if(k==='age'||k==='house'||m.address!=null&&homeFields.includes(k))continue;
     else if(k==='person'&&(m.first!=null||m.last!=null))continue;
     else if(k==='phone'||k==='number'||k==='booth'){
       const d=k==='phone'?phone(q).replace(/^0/,''):digits(q).replace(/^0+/,'');
@@ -201,8 +201,8 @@ function subsetSource(msg){
   const scope=JSON.stringify([msg.sources||msg.src,msg.custom,msg.exact,msg.compat,msg.maps]);
   for(const [key,cached] of resultCache){
     if(cached.capped||cached.total>3000||cached.hits.length>120||best&&best.total<=cached.total)continue;
-    const [src,qs,custom,exact,compat,maps,link,,day]=JSON.parse(key);
-    if(link||day!==new Date().toDateString()||JSON.stringify([src,custom,exact,compat,maps])!==scope)continue;
+    const [src,qs,custom,exact,compat,maps,link,,day,merged]=JSON.parse(key);
+    if(merged!==!!(msg.people&&msg.sheet)||link||day!==new Date().toDateString()||JSON.stringify([src,custom,exact,compat,maps])!==scope)continue;
     if(Object.entries(qs).every(([field,raw])=>{
       const q=norm(raw);
       if(!q)return true;

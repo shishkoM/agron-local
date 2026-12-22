@@ -261,7 +261,7 @@ async function importFiles(files){
     }
   }
   const identities=new Map();
-  for(const file of side.sort((a,b)=>Number(!!a.managed)-Number(!!b.managed)||b.lastModified-a.lastModified)){
+  for(const file of side.sort((a,b)=>Number(!!a.managed)-Number(!!b.managed)||Number(!!b.packed)-Number(!!a.packed)||b.lastModified-a.lastModified)){
     try{await attachIndex(file,-1,file.managed?{automatic:true,persistent:true}:{},identities)}
     catch(e){if(!file.managed)warnings.push(file.name+' — '+reason(e))}
   }

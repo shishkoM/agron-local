@@ -83,7 +83,13 @@ function restorePrefs(s){
     for(const [field,i] of Object.entries(saved.map||{})){
       if(Object.hasOwn(fields,field)&&Number.isInteger(i)&&i>=0&&i<dbs[s].cols.length)m[field]=i;
     }
-    if(saved.map)maps[s]=m;
+    if(saved.map){
+      for(const k of ['apartment','postalCode','entrance']){
+        const col=maps[s][k];
+        if(m[k]==null&&col!=null&&!Object.values(m).includes(col))m[k]=col;
+      }
+      maps[s]=m;
+    }
     for(const i of saved.stars)if(Number.isSafeInteger(i)&&i>=0&&(dbs[s].count==null||i<dbs[s].count))favorites.add(s+':'+i);
   }catch{}
 }
@@ -428,9 +434,9 @@ function setup(){
   const m=choices(),fieldsToShow=[];
   $('compatRow').hidden=m.number==null;
   const has=k=>m[k]!=null;
-  for(const k of ['number','person','first','last','city','street','house','booth','place','address','age','phone','email']){
+  for(const k of ['number','person','first','last','city','street','house','apartment','booth','place','address','age','phone','email']){
     if(k==='age'&&!has('born'))continue;
-    if(!has(k)&&!(k==='age'&&has('born'))&&!(k==='house'&&(has('min')||has('max'))))continue;
+    if(!has(k)&&!(has('address')&&homeFields.includes(k))&&!(k==='age'&&has('born'))&&!(k==='house'&&(has('min')||has('max'))))continue;
     if(k==='person'&&has('first')&&has('last')&&source>=0)continue;
     fieldsToShow.push(k);
   }
@@ -703,7 +709,10 @@ function display(item,k){
   switch(k){
    case 'person':return [displayName(r,m),get('phone')||get('email')||(source<0?dbs[item.s].label:'')];
    case 'place':return [[booth,place].filter(Boolean).join(' · '),get('dest')];
-   case 'address':return [get('city')||home(r,m),get('city')?home(r,{...m,city:-1}):''];
+   case 'address':{
+     const a=itemHome(item,m);
+     return [a.city||home(r,m,a),a.city?(a.address&&!a.street?a.address:home(r,m,{...a,address:'',city:''})):''];
+   }
    case 'contact':return [get('phone')||get('email'),get('phone')?get('email'):''];
    case 'born':{const years=calculatedAge(r,m);return [years?'גיל '+years:get('born'),years?get('born'):'']}
    case 'src':return [dbs[item.s].label,''];
@@ -815,8 +824,20 @@ async function copyText(t){
     if(document.execCommand('copy')){a.remove();toast('הועתק ללוח')}else toast('אפשר להעתיק את הטקסט המסומן');
   }
 }
-function details(pos,selected=null,goBack=null,view=null,member=0){
+function details(pos,selected=null,goBack=null,view=null,member=null){
   const group=selected||rows[pos];if(!group)return;
+  if(group.members){
+    prioritizeHome(group);
+    if(member==null){
+      member=group.members.findIndex(entry=>itemHome(entry,maps[entry.s]).address);
+      if(member<0&&group.members.some(entry=>maps[entry.s].address!=null))
+        member=group.members.findIndex(entry=>{
+          const a=itemHome(entry,maps[entry.s]);
+          return a.street||a.city;
+        });
+      if(member<0)member=0;
+    }
+  }
   const item=group.members?.[member]||group;
   stopLinks();
   const reopen=()=>details(pos,group,goBack,view,member);
@@ -828,7 +849,7 @@ function details(pos,selected=null,goBack=null,view=null,member=0){
     picker.onchange=()=>details(pos,group,goBack,view,Number(picker.value));
     label.append(picker);body.append(label);
   }
-  const title=displayName(r,m)||v('place')||home(r,m)||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
+  const title=displayName(r,m)||v('place')||home(r,m,itemHome(item,m))||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
   const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
   addLinks(item,reopen);
   if(v('booth')||v('place')||v('dest')){
@@ -846,8 +867,25 @@ function details(pos,selected=null,goBack=null,view=null,member=0){
     parts.push(key+' — '+val);
     const a=el('div','cardline');a.append(el('span',null,key),textLine('b',val),btn('','square',()=>copyText(val),'copy','העתקת '+key));body.append(a);
   };
+  const complete=group.homeMembers&&group.homeMembers!==group.members;
+  if(complete){
+    // Use the same address for the card, its copy button and the table.
+    for(const mapped of ['address',...homeFields,'entrance','postalCode']){
+      const idx=new Map(group.homeMembers.map(({s})=>[s,maps[s][mapped]]));
+      const [line]=sheetValues({mapped,idx},group);
+      if(line)add(fields[mapped][0],line.text);
+    }
+  }
   meta.cols.forEach((c,i)=>{
     if(i===m.age)return;
+    if(complete&&residenceFields.some(k=>m[k]===i))return;
+    if(i===m.address){
+      const location=itemHome(item,m);
+      add(fields.address[0],location.address);
+      for(const key of homeFields)add(fields[key][0],location[key]);
+      return;
+    }
+    if(m.address!=null&&homeFields.some(k=>m[k]===i))return;
     const k=m.number===i?'number':Object.keys(m).find(k=>m[k]===i)||c.toLowerCase(),shown=displayField(k,r[i]);
     add(labelFor(c,m,i),shown);
     if(shown&&shown!==r[i]&&k!=='gender'&&k!=='number')add('כפי שנשמר בקובץ',r[i]);
@@ -984,7 +1022,7 @@ function addLinks(item,back){
 }
 function recordTitle(item){
   const m=maps[item.s];
-  return displayName(item.row,m)||value(item.row,m,'place')||home(item.row,m)||'רשומה '+num(item.i+1);
+  return displayName(item.row,m)||value(item.row,m,'place')||home(item.row,m,itemHome(item,m))||'רשומה '+num(item.i+1);
 }
 // Backwards compatible access to copies made in older releases.
 let shelfDB,libraryToken=0;

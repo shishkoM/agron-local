@@ -9,7 +9,7 @@ call npm test || goto :fail
 pushd desktop
 go test ./... || (popd & goto :fail)
 popd
-echo Built successfully - dist\Agron-Portable.exe and dist\Agron-Index-Converter.exe
+echo Built successfully - dist\Agron-Portable.exe
 if not defined CI pause
 exit /b 0
 :missing

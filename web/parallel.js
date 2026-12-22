@@ -59,6 +59,7 @@ function parallelNumbers(idx,plan){
     plan.tests.some(q=>!q.verify))return;
   const pool=prepareNumberPool(),q=plan.required[0],segments=idx.meta.segments;
   if(!pool||!pool.owners.has(segments[0]))return;
+  if(q.hidden&&segments.some(s=>s.digits?.some(p=>q.hidden.skip.has(p.column)&&p.width>=q.raw.length)))return;
   const future=new Map();
   const key=q.raw?'word:'+JSON.stringify([q.raw,q.alias])+':':null;
   let next=0;

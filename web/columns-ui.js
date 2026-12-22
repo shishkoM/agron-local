@@ -11,10 +11,14 @@ function hideEmptyFilters(){
     if(!input)continue;
     const k=input.name;
     const ids=k==='age'?['born']:k==='person'?['person','first','last']:k==='house'?['house','min','max']:[k];
-    label.hidden=!input.value&&!sources.some(s=>ids.some(id=>{
-      const col=maps[s][id];
-      return col!=null&&dbs[s].accelerated?.populated?.[col]!==false;
-    }));
+    label.hidden=!input.value&&!sources.some(s=>{
+      const m=maps[s],a=dbs[s].accelerated;
+      if(homeFields.includes(k)&&m.address!=null){
+        if(sameHome(a?.home,m)&&a.homeFilled)return a.homeFilled[k]||k==='house'&&(m.min!=null||m.max!=null);
+        if(a?.populated?.[m.address]!==false)return true;
+      }
+      return ids.some(id=>m[id]!=null&&a?.populated?.[m[id]]!==false);
+    });
   }
   sizeSearchFields();
 }
@@ -30,7 +34,7 @@ function noteColumns(v,items){
   const before=v.present.size;
   for(const field of v.allColumns){
     if(v.present.has(field.key))continue;
-    if(items.some(item=>(item.members||[item]).some(m=>hasCellValue(sheetText(field,m)))))
+    if(items.some(item=>sheetValues(field,item).length))
       v.present.add(field.key);
   }
   if(before!==v.present.size)refreshColumns(v);
@@ -50,11 +54,24 @@ function checkColumns(v){
   const missing=v.allColumns.filter(f=>!v.present.has(f.key)&&!f.src);
   const sources=[];
   for(const s of sheetSources()){
-    const t=dbs[s],fields=[];
+    const t=dbs[s],fields=[],guarded=[];
     let age;
+    const derived=[];
     for(const f of missing){
+      if(homeFields.includes(f.mapped)&&maps[s].address!=null){
+        const a=t.accelerated;
+        if(sameHome(a?.home,maps[s])&&a.homeFilled){
+          if(!a.homeFilled[f.mapped])continue;
+          if(v.direct){v.present.add(f.key);continue}
+        }
+        derived.push(f.mapped);
+        continue;
+      }
       if(f.mapped==='age'){
         const {born,death}=maps[s];
+        if(v.direct&&t.accelerated?.ageSource&&ageColumns(maps[s]).every((v,j)=>v===t.accelerated.ageSource[j])){
+          v.present.add(f.key);continue;
+        }
         if(born!=null&&t.accelerated?.populated?.[born]!==false)age={born,death};
         continue;
       }
@@ -64,31 +81,38 @@ function checkColumns(v){
         if(id==null||t.emptyColumns?.has(id))continue;
         const populated=t.accelerated?.populated?.[id];
         if(populated===false)continue;
-        if(v.direct&&populated&&t.accelerated.compact>=2)v.present.add(f.key);
+        const restricted=v.people&&residenceFields.includes(f.mapped)&&maps[s].address==null&&
+          sheetSources().some(j=>maps[j].address!=null);
+        if(restricted)guarded.push(id);
+        if(!restricted&&v.direct&&populated&&t.accelerated.compact>=2)v.present.add(f.key);
         else fields.push([id,f.key]);
       }
     }
-    if(fields.length||age)sources.push({s,fields,age,id:t.fileId,label:t.label});
+    if(fields.length||age||derived.length)sources.push({s,fields,guarded,age,derived,home:derived.length?maps[s]:null,id:t.fileId,label:t.label});
   }
   refreshColumns(v);
   if(!sources.length)return;
+  let worker;
   const fail=()=>{
+    if(v!==sheet||v.serial!==serial||worker&&worker!==v.columnWorker)return;
     stopColumnCheck(v);
-    // Loaded windows still reveal their populated columns as the user scrolls.
-    if(v===sheet)toast('בדיקת העמודות ברקע הופסקה. העמודות יתעדכנו בגלילה.');
+    if(!v.columnRetry){
+      v.columnRetry=true;
+      v.checkTimer=setTimeout(()=>checkColumns(v),1100);
+    }else v.columnFallback=true;
   };
   try{
-    const worker=v.columnWorker=makeWorker();
+    worker=v.columnWorker=makeWorker();
     worker.onerror=fail;
     worker.onmessage=({data:d})=>{
-      if(sheet!==v||v.serial!==serial)return;
+      if(sheet!==v||v.serial!==serial||worker!==v.columnWorker)return;
       if(d.tag==='error')return fail();
       if(d.tag==='filled'){
         for(const key of d.keys)v.present.add(key);
         if(v.direct&&d.empty)dbs[d.s].emptyColumns=new Set([...(dbs[d.s].emptyColumns||[]),...d.empty]);
         refreshColumns(v);
       }
-      if(d.tag==='columnsDone')stopColumnCheck(v);
+      if(d.tag==='columnsDone')d.failed?fail():stopColumnCheck(v);
     };
     const channels=sources.map(()=>new MessageChannel());
     const ports=channels.map(c=>c.port1),seeds=channels.map(c=>c.port2);
@@ -101,6 +125,7 @@ $('sheetColumns').onclick=()=>{
   pop('עמודות בטבלה');
   const grid=el('div','columnChoices'),checks=[];
   body.append(el('p',null,'סמנו את העמודות שיוצגו. עמודות ריקות מוסתרות אוטומטית. הבחירה נשמרת גם להפעלה הבאה.'),grid);
+  if(v.columnFallback)body.append(el('p','zipHint','בדיקת הרקע לא הושלמה. עמודות עם נתונים נוספים יופיעו בגלילה.'));
   for(const f of v.allColumns){
     if(!v.present.has(f.key))continue;
     const label=el('label'),check=el('input');check.type='checkbox';check.checked=chosenColumn(f);

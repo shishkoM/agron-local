@@ -30,7 +30,7 @@ function stopPeople(){
   peopleJob=null;
 }
 function preparePeople(){
-  const columns=maps.map(m=>m.number??null),key=JSON.stringify(columns);
+  const columns=maps.map(m=>m.number??null),key=JSON.stringify([columns,maps.map(homeMapping)]);
   if(peopleJob?.tables===dbs&&peopleJob.key===key)return;
   if(peopleJob?.summary)post({op:'installPeople',index:null});
   stopPeople();
@@ -69,7 +69,7 @@ function preparePeople(){
       return port1;
     });
     const start=files=>{
-      if(job===peopleJob)worker.postMessage({op:'buildPeople',ports,columns,files},ports.filter(Boolean));
+      if(job===peopleJob)worker.postMessage({op:'buildPeople',ports,columns,maps,files},ports.filter(Boolean));
     };
     if(slot!=null)start(peopleFiles);
     else indexStorage(storage).then(f=>start(f?[f]:[]),()=>start([]));
@@ -98,7 +98,20 @@ function mergeShortSearch(d){
   sheet.cache.clear();sheet.busy=0;sheet.people={lines};
   measureSheet(sheet);
 }
-function sheetText(field,{s,row}){
+function prioritizeHome(item){
+  if(!item.members||item.homeMembers)return;
+  const full=item.members.filter(entry=>maps[entry.s].address!=null&&itemHome(entry,maps[entry.s]).address);
+  if(!full.length){item.homeMembers=item.members;return}
+  const primary=full[0],home=itemHome(primary,maps[primary.s]);
+  item.members.sort((a,b)=>Number(full.includes(b))-Number(full.includes(a)));
+  item.homeMembers=[primary,...item.members.filter(entry=>entry!==primary&&
+    !full.includes(entry)&&(entry.addressConflict==null||maps[entry.s].address!=null?
+      sameResidence(home,itemHome(entry,maps[entry.s])):!entry.addressConflict))];
+}
+function sheetText(field,item){
+  const {s,row}=item;
+  if(maps[s].address!=null&&(field.mapped==='address'||homeFields.includes(field.mapped)))
+    return itemHome(item,maps[s])[field.mapped];
   if(field.src)return dbs[s].label;
   const idx=field.idx.get(s);
   if(field.mapped==='age')return calculatedAge(row,maps[s]);
@@ -111,10 +124,13 @@ function sheetValues(field,item){
     const text=sheetText(field,item);
     return hasCellValue(text)?[{text,title:text}]:[];
   }
-  const values=new Map();
-  for(const member of item.members){
-    let text=sheetText(field,member);
+  prioritizeHome(item);
+  const values=new Map(),address=residenceFields.includes(field.mapped);
+  const members=address?item.homeMembers:item.members;
+  for(const member of members){
+    const text=sheetText(field,member);
     if(!hasCellValue(text))continue;
+    if(address&&members!==item.members&&values.size&&!values.has(text))continue;
     if(!values.has(text))values.set(text,[]);
     values.get(text).push(dbs[member.s].label);
   }

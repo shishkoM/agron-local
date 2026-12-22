@@ -1,6 +1,6 @@
 const phone=v=>digits(v).replace(/^(?:00972|972)0?(?=\d{8,9}$)/,'0');
-function matchHouse(row,m,typed){
-  const v=k=>norm(value(row,m,k)),p=v('parity'),q=norm(typed).replace(/\s/g,''),n=parseInt(q,10);
+function matchHouse(row,m,typed,house){
+  const v=k=>norm(k==='house'&&house!=null?house:value(row,m,k)),p=v('parity'),q=norm(typed).replace(/\s/g,''),n=parseInt(q,10);
   if(!Number.isFinite(n))return v('house')===q;
   const odd=/אי\s*-?\s*זוג|לא\s*זוג|odd/.test(p);
   if(odd&&n%2!==1||!odd&&/^(?:זוגי|זוגיים|even)$/.test(p)&&n%2!==0)return false;
@@ -19,18 +19,25 @@ function matchIdentifier(v,q,prefix){
   if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(v))return digits(v).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
   return v===q;
 }
-function makeTest({qs,custom,exact,compat},m){
+function makeTest({qs,custom,exact,compat},m,skip=null){
   const tests=[];
+  let last,location;
+  const at=row=>{
+    if(last!==row){last=row;location=readHome(row,m)}
+    return location;
+  };
   const like=(v,q)=>exact?norm(v)===q:norm(v).includes(q);
   for(const [k,raw] of Object.entries(qs)){
     const q=norm(raw);
     if(!q)continue;
     if(k==='all'){
-      for(const term of splitWords(raw))tests.push(row=>row.some(v=>norm(v).includes(term))||(/^\+?[0-9-]{5,}$/.test(term)&&phone(value(row,m,'phone')).includes(phone(term))));
+      for(const term of splitWords(raw))tests.push(row=>row.some((v,i)=>!skip?.has(i)&&norm(m.address===i?cleanAddress(v):v).includes(term))||(/^\+?[0-9-]{5,}$/.test(term)&&phone(value(row,m,'phone')).includes(phone(term))));
     }else if(k==='phone'){
       const pq=phone(q);
       tests.push(row=>value(row,m,k).split(/[·;|,]/).some(s=>pq?(exact?phone(s)===pq:phone(s).includes(pq)):like(s,q)));
-    }else if(k==='house')tests.push(row=>matchHouse(row,m,q));
+    }else if(k==='house')tests.push(row=>matchHouse(row,m,q,m.address!=null?at(row).house:null));
+    else if(k==='address')tests.push(row=>like(cleanAddress(value(row,m,k)),q));
+    else if(m.address!=null&&homeFields.includes(k))tests.push(row=>like(at(row)[k],q));
     else if(k==='age'){
       const now=new Date();
       tests.push(row=>calculatedAge(row,m,now)===q);
@@ -45,7 +52,7 @@ function makeTest({qs,custom,exact,compat},m){
   for(const c of custom){
     const q=norm(c.v);
     tests.push(row=>{
-      const s=norm(row[c.index]);
+      const s=norm(c.index===m.address?cleanAddress(row[c.index]):row[c.index]);
       switch(c.op){case 'equal':return s===q;case 'prefix':return s.startsWith(q);case 'blank':return !s;case 'exclude':return !s.includes(q);default:return s.includes(q)}
     });
   }
@@ -72,6 +79,7 @@ function lacksField(qs,m){
     if(!norm(qs[k])||k==='all')return false;
     if(k==='person')return nameMapping(m).every(i=>i==null);
     if(k==='age')return m.born==null;
+    if(homeFields.includes(k)&&m.address!=null)return false;
     if(k==='house')return m.house==null&&m.min==null&&m.max==null;
     return m[k]==null;
   });
@@ -80,13 +88,14 @@ function projection(msg,m){
   const indices=new Set();
   const add=(...keys)=>{for(const k of keys)if(m[k]!=null)indices.add(m[k])};
   if(msg.link){
-    if(msg.link==='building')add('key','city','street','house');
+    if(msg.link==='building')add('key','city','street','house','address');
     else if(msg.link==='kids'||msg.link==='siblings')add('key','parent1','parent2');
     else if(msg.link==='parents')add('key','kids');
     else add('key','spouse');
   }else{
     if(msg.qs.all)return null;
     for(const k in msg.qs){
+      if(homeFields.includes(k))add('address');
       if(k==='person')add('person','first','last');
       else if(k==='house')add('house','min','max','parity');
       else if(k==='age')add('born','death');
@@ -152,6 +161,30 @@ async function learnCount(s,count){
 // Service viewport and page requests between scan batches, on the same SQLite
 // connection. Never read past the stable prefix already announced to the UI.
 let streaming=null,readingLinks=false;
+function indexedHomes(data){
+  if(!data?.length)return data;
+  for(const item of data)for(const member of item.members||[item]){
+    if(item.members&&people?.rules?.length)member.addressConflict=isBlocked(people.blocked[member.s],member.i);
+    const idx=collections[member.s]?.indexFile;
+    if(!idx?.meta.home||member.homeMap===idx.meta.home)continue;
+    const {segments,home,omit}=idx.meta;
+    let pos=member.i;
+    for(const skip of omit||[]){if(skip>pos)break;pos++}
+    let lo=0,hi=segments.length;
+    while(lo+1<hi){
+      const j=(lo+hi)>>>1;
+      if(segments[j].start<=pos)lo=j;else hi=j;
+    }
+    const seg=segments[lo];
+    const location={address:cleanAddress(member.row[home[0]])};
+    for(const k of homeFields){
+      const {codes,labels}=indexDirectory(idx,seg.parts[homeGroups[k]]);
+      location[k]=labels[codes[pos-seg.start]];
+    }
+    member.homeMap=home;member.home=location;
+  }
+  return data;
+}
 async function serviceViews(stream){
   if(!stream||stream!==streaming)return;
   for(const request of stream.pending.splice(0)){
@@ -164,7 +197,7 @@ async function serviceViews(stream){
     }
     const data=await page(stream.hits,request.start,request.limit);
     if(stream===streaming&&stream.token===generation)postMessage({tag:request.op,serial:request.serial,
-      start:request.start,request:request.request,data});
+      start:request.start,request:request.request,data:indexedHomes(data)});
   }
 }
 async function search(msg,token){
@@ -172,7 +205,7 @@ async function search(msg,token){
   const active=()=>link?token===relatedGeneration:token===generation;
   const startBytes=requestedBytes;
   let path='scan',inspected=0;
-  const send=d=>{if(active())postMessage({...d,serial:msg.serial,link,uid:msg.uid,stats:{path,inspected,bytes:requestedBytes-startBytes}})};
+  const send=d=>{if(active())postMessage({...d,data:indexedHomes(d.data),serial:msg.serial,link,uid:msg.uid,stats:{path,inspected,bytes:requestedBytes-startBytes}})};
   if(!active())return;
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
@@ -181,8 +214,10 @@ async function search(msg,token){
   const max=msg.deep||link?Infinity:200;
   let visited=0,capped=false,t=performance.now(),total=0;
   const free=!link&&!msg.custom.length&&!msg.onlyFav&&!Object.values(msg.qs).some(q=>q.trim());
-  const key=free?null:queryKey(msg);
   const usePeople=msg.people&&people&&msg.sheet&&msg.src<0&&!link;
+  const homeQuery=!link&&Object.keys(msg.qs).some(k=>residenceFields.includes(k)&&msg.qs[k]);
+  const suppress=usePeople&&(homeQuery||msg.qs.all)&&people.blocked?.some(Boolean);
+  const key=free?null:queryKey(msg);
   const cached=key&&resultCache.get(key);
   if(usePeople&&cached?.group?.list.people===people&&!cached.capped){
     const {list,total,first}=cached.group;
@@ -274,7 +309,7 @@ async function search(msg,token){
       send({tag:'preview',total,data:await firstRows(first,previewed)});lastPreview=performance.now();
     }
   }
-  const prior=key&&subsetSource(msg);
+  const prior=key&&!suppress&&subsetSource(msg);
   if(prior){
     path='narrow';
     const narrowed=await refine(prior,msg,max,active,hits,async n=>{
@@ -305,7 +340,11 @@ async function search(msg,token){
     if(!link&&lacksField(msg.qs,m)){
       visited+=table.count||0;continue;
     }
-    const test=link?relationTest(link,msg.item,m):makeTest(msg,m);
+    const blocked=suppress?people.blocked[s]:null;
+    const skip=blocked&&msg.qs.all?new Set(residenceFields.map(k=>m[k]).filter(i=>i!=null)):null;
+    const check=link?relationTest(link,msg.item,m):makeTest(msg,m);
+    const rest=skip&&!homeQuery?makeTest(msg,m,skip):null;
+    const test=blocked?(row,i)=>isBlocked(blocked,i)?!!rest&&rest(row):check(row):check;
     if(msg.onlyFav){
       const keys=[...fav].filter(v=>v.startsWith(s+':')).map(v=>+v.split(':')[1]).sort((a,b)=>a-b);
       for(const i of keys){
@@ -324,21 +363,27 @@ async function search(msg,token){
       continue;
     }
     const projected=projection(msg,m),before=visited;
-    const plan=persistentPlan(table,msg,m);
+    const plan=persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
     const sourceBlocks=plan?indexedBlocks(table,plan):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole} of sourceBlocks){
       if(!inspected)path=via||'scan';
       else if(path!==via&&via)path='mixed';
       inspected+=length??data.length;
       if(!active())return;
-      if(whole){
+      const ignore=blocked&&homeQuery;
+      if(whole&&!ignore){
         const n=Math.min(max-total,length);
         if(n)hits.push({s,begin:total,pos,n});
         total+=n;
         if(n<length){capped=true;break outer}
       }
-      const offset=chosen||[];
-      if(chosen&&total+offset.length>max){offset.length=max-total;capped=true}
+      let offset=chosen||[];
+      if(ignore&&(whole||chosen)){
+        if(whole){
+          for(let j=0;j<length;j++)if(!isBlocked(blocked,pos+j))offset.push(j);
+        }else offset=chosen.filter(j=>!isBlocked(blocked,pos+j));
+      }
+      if(total+offset.length>max){offset.length=max-total;capped=true}
       for(let j=0;data&&j<data.length;j++){
         if(data[j]&&test(data[j],pos+j)){
           if(total+offset.length>=max){capped=true;break}
@@ -386,7 +431,7 @@ async function process(msg,token){
     return;
   }
   if(msg.op==='installPeople'){
-    if(people)resultCache.clear();
+    resultCache.clear();
     installPeople(msg.index);
     if(people)for(const [s,n] of people.counts.entries()){
       if(n==null)continue;
@@ -416,7 +461,6 @@ async function process(msg,token){
     collections[msg.s].indexFile=null;resultCache.clear();
     postMessage({tag:'indexActive',s:msg.s,accelerated:null});return;
   }
-  if(msg.op==='convert')return convertIndexes(msg.files);
   if(msg.op==='buildIndex')return buildPersistent(msg);
   if(msg.op==='warm'){try{await initSQLite()}catch{}return}
   if(msg.op==='count')return countTables(msg.items);
@@ -429,7 +473,7 @@ async function process(msg,token){
   if(msg.op==='window'){
     if(!msg.direct&&msg.serial!==serial)return;
     const data=msg.order?await sortedWindow(msg):msg.direct?await browseWindow(msg):await page(results,msg.start,msg.limit);
-    postMessage({tag:'window',serial:msg.serial,start:msg.start,request:msg.request,data});
+    postMessage({tag:'window',serial:msg.serial,start:msg.start,request:msg.request,data:indexedHomes(data)});
     return;
   }
   if(msg.op==='learn')return learnCount(msg.s,msg.count);
@@ -462,7 +506,7 @@ async function process(msg,token){
   }
   if(msg.op==='page'&&(msg.link||serial===msg.serial)){
     const data=await page(msg.link?linkedResults:results,msg.start,msg.limit);
-    postMessage({tag:'page',serial:msg.serial,data,start:msg.start,uid:msg.uid,link:msg.link});
+    postMessage({tag:'page',serial:msg.serial,data:indexedHomes(data),start:msg.start,uid:msg.uid,link:msg.link});
   }
 }
 let queue=Promise.resolve();

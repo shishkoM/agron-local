@@ -47,17 +47,107 @@ function sourceAt(starts,row){
 }
 // Include source order, selected columns and file fingerprints in the key.
 // Standalone rows need no payload when there are no cross-source matches.
-async function peopleIdentity(tables,columns){
+async function peopleIdentity(tables,columns,profile=null){
   const keys=[];
   for(const [s,t] of tables.entries())
     keys.push(t?[columns[s],t.identity||await indexIdentity(t)]:null);
-  const hash=await crypto.subtle.digest('SHA-256',idxEncoder.encode(JSON.stringify(['people-1',keys])));
+  const hash=await crypto.subtle.digest('SHA-256',idxEncoder.encode(JSON.stringify(profile?['people-home-1',keys,profile]:['people-1',keys])));
   return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('');
 }
+// A bit marks an older row whose address must be ignored when a particular
+// complete-address source is also selected. Reuse the same masks for all
+// selections and keep the original rows available in single-source views.
+function homePairs(columns,maps){
+  const pairs=[];
+  for(const [full,m] of maps.entries()){
+    if(columns[full]==null||m.address==null)continue;
+    for(const [split,other] of maps.entries()){
+      if(columns[split]!=null&&other.address==null&&residenceFields.some(k=>other[k]!=null))
+        pairs.push([full,split]);
+    }
+  }
+  return pairs;
+}
+async function fillHomeRules(index,counts,tables,maps,pairs){
+  index.rules=[];
+  if(index.lines<2||!pairs.length)return;
+  async function visit(s,accept){
+    const t=await openSeed({...tables[s]}),m=maps[s];
+    const ids=[...new Set(homeMapping(m).filter(i=>i!=null))];
+    const raw={qs:{},custom:[],building:true};
+    let count=0;
+    try{
+      for await(const {pos,data} of searchBlocks(t,ids,raw,{},true)){
+        if(pos!==count||!data)throw Error();
+        for(const row of data){
+          if(index.next[index.starts[s]+count])accept(count,row);
+          count++;
+        }
+      }
+      checkIndex(count===counts[s]);
+    }finally{if(t.db)await engine.close(t.db)}
+  }
+  for(const full of new Set(pairs.map(p=>p[0]))){
+    // Per-column IDs compare normalized strings exactly, without retaining
+    // source rows or relying on hash equality for addresses.
+    const dict=homeFields.map(()=>new Map());
+    const codes=homeFields.map(()=>new Uint32Array(counts[full]));
+    await visit(full,(i,row)=>{
+      const a=readHome(row,maps[full]);
+      if(!a.address)return;
+      for(let j=0;j<homeFields.length;j++){
+        const k=homeFields[j],key=homeKey(k,a[k]);
+        if(!key){codes[j][i]=1;continue}
+        const d=dict[j];
+        if(!d.has(key))d.set(key,d.size+2);
+        codes[j][i]=d.get(key);
+      }
+    });
+    for(const [from,split] of pairs){
+      if(from!==full)continue;
+      const bits=new Uint32Array(Math.ceil(counts[split]/32));
+      await visit(split,(i,row)=>{
+        const start=index.starts[split]+i;
+        for(let id=index.next[start]-1;id!==start;id=index.next[id]-1){
+          const at=id-index.starts[full];
+          if(at<0||at>=counts[full])continue;
+          if(!codes[0][at])return;
+          const other=readHome(row,maps[split]);
+          for(let j=0;j<homeFields.length;j++){
+            const k=homeFields[j],code=codes[j][at],key=homeKey(k,other[k]);
+            if(k==='apartment'&&(code===1||!key))continue;
+            if(code!==dict[j].get(key)){bits[i>>>5]|=1<<(i&31);break}
+          }
+          return;
+        }
+      });
+      index.rules.push({full,split,bits});
+    }
+  }
+}
+function blockedHomes(index){
+  const blocked=[];
+  for(const {full,split,bits} of index.rules||[]){
+    if(index.columns[full]==null||index.columns[split]==null)continue;
+    if(!bits.some(Boolean))continue;
+    if(!blocked[split])blocked[split]=bits.slice();
+    else for(let i=0;i<bits.length;i++)blocked[split][i]|=bits[i];
+  }
+  return blocked;
+}
+function isBlocked(bits,i){return !!(bits&&(bits[i>>>5]&(1<<(i&31))))}
+
 function packPeople(identity,index,counts){
   // A forward edge is redundant: every later member already points back.
-  const next=index.lines===1?new Uint32Array():index.next.map((v,i)=>v>i+1?0:v);
-  return packPositions({kind:'people',identity,counts,total:index.next.length,backward:true},new Uint8Array(next.buffer));
+  const rules=index.rules||[],total=index.next.length;
+  const next=new Uint32Array(index.lines===1?0:total+rules.reduce((n,r)=>n+r.bits.length,0));
+  if(index.lines>1)for(let i=0;i<total;i++)if(index.next[i]<=i+1)next[i]=index.next[i];
+  let start=total;
+  const pairs=rules.map(({full,split,bits})=>{
+    next.set(bits,start);start+=bits.length;
+    return [full,split];
+  });
+  return packPositions({kind:'people',identity,counts,total,backward:true,pairs},new Uint8Array(next.buffer));
 }
 function packPositions(fields,bytes){
   let payload=bytes,plain=0;
@@ -85,7 +175,7 @@ function readPositions(file,meta,end){
 }
 // Each ring starts with its only forward edge. Every other edge must
 // descend to an earlier source and terminate at that same head.
-function restorePeople(file,identity,tables){
+function restorePeople(file,identity,tables,pairs=[]){
   const {meta,end}=indexHeader(file);
   if(meta.kind!=='people'||meta.version!==2||meta.identity!==identity)return;
   const {counts,total}=meta,starts=[],removed=tables.map(()=>0);
@@ -98,7 +188,17 @@ function restorePeople(file,identity,tables){
     pos+=counts[s];
   }
   checkIndex(pos===total&&pos<=0xffffffff);
-  const next=readPositions(file,meta,end);
+  const saved=meta.pairs||[];
+  checkIndex(Array.isArray(saved)&&(!saved.length||JSON.stringify(saved)===JSON.stringify(pairs)));
+  const size=total+saved.reduce((n,[,s])=>n+Math.ceil(counts[s]/32),0);
+  const payload=readPositions(file,{...meta,total:size},end);
+  checkIndex(!payload.length&&!saved.length||payload.length===size&&saved.length===pairs.length);
+  const next=payload.subarray(0,total),rules=[];
+  let at=total;
+  for(const [full,split] of saved){
+    const end=at+Math.ceil(counts[split]/32);
+    rules.push({full,split,bits:payload.subarray(at,end)});at=end;
+  }
   if(meta.backward)for(let i=0;i<next.length;i++){
     if(!next[i])continue;
     const previous=next[i]-1;
@@ -123,7 +223,7 @@ function restorePeople(file,identity,tables){
     lines=Math.max(lines,n);
   }
   checkIndex(links===0);
-  return {index:{starts,next,removed,lines},counts};
+  return {index:{starts,next,removed,lines,rules},counts};
 }
 // When a new source is added, decode just the ID pages of unchanged tables.
 // Formatted identities need the original spelling, so fall back to a single
@@ -148,17 +248,30 @@ function indexedIdentities(t,column){
   }
   return ids;
 }
-async function buildPeople({ports,columns,files=[]}){
+async function buildPeople({ports,columns,maps=[],files=[]}){
   const tables=await Promise.all(ports.map(p=>p?readSeed(p,false):null));
-  let identity;
-  try{identity=await peopleIdentity(tables,columns)}catch{}
-  if(identity)for(const file of files){
-    try{
-      const restored=restorePeople(asFile(file),identity,tables);
+  const pairs=homePairs(columns,maps),profile=pairs.length?maps.map(homeMapping):null;
+  let identity,previous;
+  try{
+    identity=await peopleIdentity(tables,columns,profile);
+    if(profile)previous=await peopleIdentity(tables,columns);
+  }catch{}
+  if(identity)for(const key of [identity,previous]){
+    if(!key)continue;
+    for(const file of files){
+      let restored;
+      try{restored=restorePeople(asFile(file),key,tables,key===identity?pairs:[])}catch{continue}
       if(!restored)continue;
-      postMessage({tag:'peopleReady',...restored,fromSaved:true},[restored.index.next.buffer]);
+      const {index,counts}=restored;
+      if(key===identity){
+        postMessage({tag:'peopleReady',...restored,fromSaved:true},[index.next.buffer]);
+      }else{
+        await fillHomeRules(index,counts,tables,maps,pairs);
+        const packed=packPeople(identity,index,counts);
+        postMessage({tag:'peopleReady',...restored,file:packed,reused:columns.filter(c=>c!=null).length},[index.next.buffer]);
+      }
       return;
-    }catch{} // An incomplete or damaged file is never used for browsing.
+    }
   }
   const starts=[],chunks=[],counts=columns.map(()=>null),anchors=[];
   let total=0,reused=0;
@@ -189,6 +302,7 @@ async function buildPeople({ports,columns,files=[]}){
   for(const ids of chunks){numbers.set(ids,at);at+=ids.length}
   chunks.length=0;
   const index=linkPeople(numbers,starts);
+  await fillHomeRules(index,counts,tables,maps,pairs);
   let file;
   if(identity)try{file=packPeople(identity,index,counts)}catch{}
   postMessage({tag:'peopleReady',index,counts,anchors,file,reused},[index.next.buffer]);
@@ -239,6 +353,7 @@ function installPeople(index,projected=false){
   if(!projected)allPeople=index;
   people=index;
   if(!index||index.direct)return;
+  index.blocked=blockedHomes(index);
   index.direct=index.columns.map((column,s)=>{
     if(column==null||!index.removed[s])return null;
     const view=personHits(index,true);
@@ -335,5 +450,5 @@ function projectPeople(index,sources){
     }
     if(count>1){next[prev]=first+1;lines=Math.max(lines,count)}
   }
-  return lines>1?{columns,counts:index.counts,starts,next,removed,lines}:null;
+  return lines>1?{columns,counts:index.counts,starts,next,removed,lines,rules:index.rules}:null;
 }

@@ -172,7 +172,7 @@ test('column detection includes late linked values, excludes non-matches, and tr
   await search({city:'North'});
   const selection=vm.runInContext('columnSelection(results,[{s:1}]).get(1)',db);
   const values=[];
-  for await(const {data} of db.selectedBlocks({...b,selection},[1]))values.push(...data.map(row=>row[1]));
+  for await(const {data} of db.selectedBlocks({...b,selection:db.packedSelection(selection)},[1]))values.push(...data.map(row=>row[1]));
   assert.deepEqual(values,['only at the end']);
 });
 test('name markers use explicit gender values and omit unknown data',()=>{
@@ -369,16 +369,17 @@ test('age uses birthdays and death dates, ignoring outdated stored values',()=>{
   assert.equal(test(['','', '19']),false);
 });
 
-test('conversion translates orders and links past banner positions and keeps a normal ID 2',()=>{
+test('existing indexes skip banner positions across segments and keep a normal ID 2',async()=>{
   const db=companionContext();
-  vm.runInContext(read('web/convert.js'),db);
   assert.equal(db.creditRow(['2','000000002'],1),false);
   assert.equal(db.creditRow(['10','---- Created By @theisraelisbot @the_israelis ----'],1),true);
-  const result=db.translateOrder({order:[4,1,2,0,3],filled:3},[1,3]);
-  assert.equal(result.filled,2);assert.deepEqual([...result.order],[2,1,0]);
-  const index={next:new Uint32Array([4,0,5,1,3]),lines:2};
-  assert.deepEqual([...db.translatePeople(index,[1]).next],[3,4,1,2]);
-  assert.throws(()=>db.translatePeople(index,[0]));
+  const omit=[1,3],segments=[{start:0,n:3},{start:3,n:2}];
+  assert.deepEqual([0,1,2,3,4].map(i=>db.logicalRow(omit,i)),[0,-1,1,-1,2]);
+  const matches=[];
+  db.intersectBatch=(_,batch)=>batch.map(seg=>({seg,mask:[0b110]}));
+  for await(const b of db.indexedBlocks({indexFile:{meta:{omit,segments}}},{}))
+    for(const j of b.chosen)matches.push(b.pos+j);
+  assert.deepEqual(matches,[1,2]);
 });
 
 test('identity formatting is confined to display, placeholders do not reveal empty columns',()=>{
@@ -615,4 +616,149 @@ test('release number matches Windows metadata, application, package and lockfile
   assert.equal(manifest.RT_MANIFEST['#1']['0409'].identity.version,version+'.0');
   assert.ok(read('web/app.js').includes('גרסה '+version));
   assert.ok(read('web/style.css').split('\n').find(l=>l.startsWith(':root{')).includes('font-size:14px'));
+});
+
+test('combined addresses keep RTL house/apartment order and keep significant zeroes',()=>{
+  const m=ctx.infer(['כתובת']);
+  for(const [input,street,house,apartment,city] of [
+    ['רחוב לדוגמה 2/7 עיר בדיקה 0','רחוב לדוגמה','2','7','עיר בדיקה'],
+    ['רחוב 9 11 / 2 תל בדיקה 0','רחוב 9','11','2','תל בדיקה'],
+    ['סתיו 10 גבעה 20 0','סתיו','10','','גבעה 20'],
+    ['כיכר הגן 7 עיר נחל 0','כיכר הגן','7','','עיר נחל'],
+    ['בדיקה 10א/20 עיר-עם-מקף','בדיקה','10א','20','עיר-עם-מקף']
+  ]){
+    const a=ctx.readHome([input],m);
+    assert.deepEqual([a.street,a.house,a.apartment,a.city],[street,house,apartment,city]);
+    assert.ok(!a.address.endsWith(' 0'));
+  }
+  for(const v of ['','0','NULL',' 0  '])assert.equal(ctx.cleanAddress(v),'');
+  const raw='מקום ללא מספר 0';
+  assert.equal(ctx.readHome([raw],m).address,'מקום ללא מספר');
+  assert.equal(ctx.readHome([raw],m).street,'');
+  assert.equal(ctx.infer(['כתובת הקלפי','מספר דירה']).address,undefined);
+  assert.equal(ctx.infer(['כתובת הקלפי','מספר דירה']).apartment,1);
+});
+
+test('a complete address suppresses conflicts, allows verified supplements and falls back on empty rows',async()=>{
+  const tables=[
+    {label:'split',cols:['tz','city','street','house_number','apartment'],rows:[
+      ['111','ישן','שקד','5','8'],['222','צפון','נחל','9','4'],['333','ישן','שקד','10','6']]},
+    {label:'full',cols:['tz','כתובת'],rows:[
+      ['111','דוגמה 2/7 עיר חדשה 0'],['222','0'],['333','דוגמה 7 עיר חדשה 0']]}
+  ];
+  const {db,index,search}=peopleFixture(tables);
+  db.openSeed=t=>t;
+  const pairs=db.homePairs(index.columns,db.maps);
+  await db.fillHomeRules(index,index.counts,db.collections,db.maps,pairs);
+  index.blocked=db.blockedHomes(index);
+  const c=companionContext(),packed=await companion(c.packPeople('test',index,index.counts));
+  const restored=c.restorePeople(packed,'test',db.collections,pairs);
+  assert.deepEqual([...restored.index.rules[0].bits],[5]);
+  assert.deepEqual([...restored.index.next],[...index.next]);
+  assert.equal(c.restorePeople(packed,'stale',db.collections,pairs),undefined);
+  const fields=db.sheetFields(tables,db.maps,-1);
+  const only=db.sheetFields(tables,db.maps,1);
+  for(const k of ['city','street','house','apartment']){
+    for(const view of [fields,only])assert.equal(view.filter(f=>f.mapped===k).length,1);
+  }
+  const {data}=await search({});
+  const cell=(k,i)=>Array.from(db.sheetValues(fields.find(f=>f.mapped===k),data[i]),v=>v.text);
+  assert.deepEqual(cell('city',0),['עיר חדשה']);
+  assert.deepEqual(cell('house',0),['2']);
+  assert.deepEqual(cell('apartment',0),['7']);
+  assert.deepEqual(cell('apartment',1),['4']);
+  assert.deepEqual(cell('apartment',2),[]);
+  assert.deepEqual(cell('street',1),['נחל']);
+  assert.equal((await search({city:'ישן'})).total,0);
+  assert.equal((await search({all:'שקד'})).total,0);
+  assert.equal((await search({city:'ישן'},{src:0})).total,2);
+  assert.equal((await search({city:'חדשה',house:'2',apartment:'7'})).total,1);
+  assert.equal((await search({street:'דוגמה',house:'7',apartment:'2'})).total,0);
+  assert.equal((await search({city:'צפון',house:'9'})).total,1);
+  const msg={src:-1,people:true,kind:'house',ids:[[3],[1,null]],maps:db.maps,direct:true,request:1,n:3};
+  await db.sortSheet(msg,0);
+  const items=await db.sortedWindow({order:1,start:0,limit:3,desc:false});
+  assert.deepEqual(Array.from(items,r=>r.row[0]),['111','333','222']);
+  assert.equal(tables[1].rows[0][1],'דוגמה 2/7 עיר חדשה 0');
+});
+
+test('packed address codes drive display, block selection, field searches, neighbors and numeric sorting without re-parsing',async()=>{
+  const db=companionContext();
+  const cols=['tz','address'],m=db.infer(cols),ids=[1],relations=db.linkMapping(m);
+  const rows=Array.from({length:4200},(_,i)=>[String(i+900000),
+    i===0?'רחוב לדוגמה 2/7 עיר בדיקה 0':i===1?'רחוב לדוגמה 2 עיר בדיקה 0':
+    i===2?'מקום לא מזוהה 0':i===3?'0':'שדרה'+i%850+' '+i%20+'/8 עיר'+i%60+' 0']);
+  const parts=[],out={size:0,lex:[],shared:new Map(),linkDirs:[],write(b){parts.push(b);this.size+=b.length}};
+  const Segment=vm.runInContext('IndexSegment',db);
+  const builder=new Segment(0,ids,true,relations,false,null,m);
+  builder.append(rows,cols.length);
+  const seg=await builder.store(out),file=await companion(new Blob(parts));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const meta={version:4,numeric:true,compact:3,total:rows.length,home:db.homeMapping(m),relations,ids,lex:out.lex,segments:[seg],numberColumn:m.number};
+  const idx={file,meta,cache:new Map(),used:0},table={indexFile:idx};
+  db.collections=[table];
+  const cases=[{street:'לדוגמה',city:'עיר בדיקה',house:'2',apartment:'7'},{city:'עיר1'},{house:'11'},
+    {apartment:'8'},{all:'שדרה3'},{all:'מזוהה'},{all:'בדיקה'},{all:'0'}];
+  for(const qs of cases){
+    const msg={qs,custom:[]},plan=db.persistentPlan(table,msg,m);
+    const [state]=db.intersectBatch(idx,[seg],plan);
+    assert.equal(state.verify,false);
+    const match=db.makeTest(msg,m);
+    assert.deepEqual(rows.map((_,i)=>!state.none&&!!(state.mask[i>>>5]&(1<<(i&31)))),rows.map(row=>match(row)),JSON.stringify(qs));
+  }
+  const wanted=db.relevantLinks({item:{row:rows[0]},link:'building'},m);
+  db.sharedLinks(idx,wanted,[seg]);
+  assert.deepEqual([...wanted.shared.get(seg)],[0,1]);
+  db.splitAddress=()=>{throw Error('unexpected parse')};
+  const [item]=db.indexedHomes([{s:0,i:0,row:rows[0]}]);
+  assert.equal(db.itemHome(item,m).apartment,'7');
+  const values=[];
+  assert.ok(db.orderFromIndex(table,1,'house',(i,text)=>values.push(text),m));
+  assert.deepEqual(values.slice(0,4),['2','2','','']);
+  const part=seg.parts[-4];
+  file.bytes[part.at]^=1;
+  assert.throws(()=>db.indexDirectory({...idx,cache:new Map()},part));
+});
+
+test('column probes distinguish cancelled requests, retryable errors and selected rows across block boundaries',async()=>{
+  const messages=[];
+  const c=vm.createContext({batchSize:1024,serial:2,readSeed:async p=>{if(!p)throw Error();return p},postMessage:m=>messages.push(m)});
+  vm.runInContext(read('web/columns.js'),c);
+  const selection=c.packedSelection(new Map([[1024,Uint32Array.of(2)],[0,Uint32Array.of(1)]]));
+  assert.equal(c.hasSelectedCode(selection,{start:1024,n:2},[1,0]),false);
+  assert.equal(c.hasSelectedCode(selection,{start:1000,n:26},[...new Array(25).fill(0),1]),true);
+  assert.equal(c.hasSelectedCode(selection,{start:0,n:1},[1]),true);
+  const sources=[{s:0},{s:1}],port={postMessage:m=>port.m=m,close(){}};
+  c.columnSeeds({sources,ports:[port],direct:false,serial:1});
+  await c.checkColumns({sources,ports:[port.m]});
+  assert.equal(messages.at(-1).failed,false);
+  await c.checkColumns({sources,ports:[null,{filled:['field:city']}]});
+  assert.equal(messages.at(-2).keys[0],'field:city');
+  assert.equal(messages.at(-1).failed,true);
+});
+
+test('an older address can complete the same residence only, including entrance and postal code',async()=>{
+  const full={label:'A',cols:['tz','address'],rows:[
+    ['100','גנים 2 עיר בדיקה 0'],['101','גנים 2/7 עיר בדיקה 0'],['102','ללא מספר 0'],['103','גנים 2 עיר בדיקה 0']]};
+  const split={label:'B',cols:['tz','street','house','city','apartment','entrance','postal_code'],rows:[
+    ['100','גנים','02','עיר בדיקה','5','ב','777'],['101','גנים','2','עיר בדיקה','8','ג','888'],
+    ['102','גנים','2','עיר בדיקה','8','ג','888'],['103','גנים','2','','7','א','555']]};
+  const {db,index,search}=peopleFixture([split,full]);
+  db.openSeed=t=>t;
+  await db.fillHomeRules(index,index.counts,db.collections,db.maps,db.homePairs(index.columns,db.maps));
+  index.blocked=db.blockedHomes(index);
+  assert.deepEqual([...index.blocked[0]],[14]);
+  const fields=db.sheetFields([split,full],db.maps,-1);
+  const {data}=await search({});
+  const cell=(key,i)=>Array.from(db.sheetValues(fields.find(f=>f.mapped===key),data[i]),v=>v.text);
+  assert.deepEqual(cell('apartment',0),['5']);
+  assert.deepEqual(cell('house',0),['2']);
+  assert.deepEqual(cell('postalCode',0),['777']);
+  assert.deepEqual(cell('entrance',0),['ב']);
+  assert.deepEqual(cell('apartment',1),['7']);
+  assert.deepEqual(cell('entrance',1),[]);
+  assert.deepEqual(cell('city',2),[]);
+  assert.deepEqual(cell('apartment',3),[]);
+  assert.equal((await search({apartment:'5'})).total,1);
+  assert.equal((await search({apartment:'8'})).total,0);
 });

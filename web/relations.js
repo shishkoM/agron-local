@@ -243,7 +243,7 @@ function sharedLinks(idx,wanted,segments){
   if(address){
     const parts=JSON.parse(address[1]);
     const tests=addressColumns.map((key,i)=>({
-      group:idx.meta.relations[key],match:x=>x===parts[i]||ref(x)===parts[i]
+      group:idx.meta.home?homeGroups[key]:idx.meta.relations[key],match:x=>x===parts[i]||ref(x)===parts[i]
     }));
     states.push(...intersectBatch(idx,segments.filter(s=>s.addressFields),{tests,required:[]}));
   }else{

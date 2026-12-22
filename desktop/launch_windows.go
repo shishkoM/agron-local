@@ -12,7 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-var title = "אגרון מקומי"
+const title = "אגרון מקומי"
 
 var (
 	kernel     = windows.NewLazySystemDLL("kernel32.dll")
@@ -94,9 +94,6 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 }
 
 func launch(address string) error {
-	if mode == "convert" {
-		title = "אגרון • המרת אינדקסים"
-	}
 	v, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
 	if err != nil || v == "" {
 		return errors.New("להצגת החלון יש להתקין או לתקן את Microsoft Edge WebView2 Runtime של Microsoft ולהפעיל שוב את אגרון מקומי.")

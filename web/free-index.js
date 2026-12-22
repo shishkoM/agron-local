@@ -224,7 +224,11 @@ function freeNumbers(idx,states,q,masks){
       const valid=terms.filter(term=>term&&term.length<=part.width&&
         (!part.chars||[...term].every(c=>part.chars.includes(c))));
       if(!valid.length)continue;
-      const add=ref=>{for(const term of valid)addColumnMatches(ref,term,mask)};
+      const add=ref=>{
+        const hide=q.hidden?.skip.has(part.column),dest=hide?new Uint32Array(mask.length):mask;
+        for(const term of valid)addColumnMatches(ref,term,dest);
+        if(hide)mergeVisible(mask,dest,state.seg,q.hidden.blocked);
+      };
       const cached=cachedNumber(idx,part);
       if(cached)add(cached);
       else jobs.push({at:part.at,n:part.len,apply:b=>add(digitColumn(idx,seg,part,b))});
@@ -249,20 +253,30 @@ function freeNumbers(idx,states,q,masks){
   }
   gatherRanges(idx.file,jobs);
 }
+function mergeVisible(mask,found,seg,blocked){
+  // Segment boundaries normally align to full words. Manual imports may
+  // have a shorter final block, so also handle non-aligned starts.
+  const first=seg.start>>>5,shift=seg.start&31;
+  for(let i=0;i<mask.length;i++){
+    const hidden=shift?(blocked[first+i]>>>shift)|(blocked[first+i+1]<<(32-shift)):blocked[first+i];
+    mask[i]|=found[i]&~hidden;
+  }
+}
 function freeMatches(idx,states,q){
   const masks=new Map(states.map(s=>[s,new Uint32Array(Math.ceil(s.seg.n/32))]));
   // A search such as "first last" can reuse the complete mask for "first".
   // The intersection mutates its inputs, so return copies on cache hits.
-  const key=q.raw?'word:'+JSON.stringify([q.raw,q.alias]):null;
+  const key=q.raw?(q.hidden?'home:':'word:')+JSON.stringify([q.raw,q.alias]):null;
   if(key){
     states=states.filter(state=>{
       const entry=idx.cache.get(key+':'+state.seg.start);
-      if(entry)masks.set(state,entry.mask.slice());
-      return !entry;
+      if(!entry||entry.scope!==q.hidden?.blocked)return true;
+      masks.set(state,entry.mask.slice());
+      return false;
     });
     if(!states.length)return masks;
   }
-  const groups=q.groups||[-1,-3,...idx.meta.ids];
+  const groups=q.groups||[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])];
   const segments=states.map(s=>s.seg);
   q.groups=groups;
   q.cache??=new WeakMap();
@@ -272,7 +286,8 @@ function freeMatches(idx,states,q){
       const found=readMatching(idx,state.seg,{group,match:q.match,cache:q.cache,chars:q.chars});
       if(!found)continue;
       const mask=masks.get(state);
-      for(let i=0;i<mask.length;i++)mask[i]|=found[i];
+      if(q.hidden?.skip.has(group))mergeVisible(mask,found,state.seg,q.hidden.blocked);
+      else for(let i=0;i<mask.length;i++)mask[i]|=found[i];
     }
   }
   if(q.parallel){
@@ -285,7 +300,7 @@ function freeMatches(idx,states,q){
   if(key)for(const state of states){
     const {seg}=state;
     const mask=masks.get(state).slice();
-    keepDirectory(idx,key+':'+seg.start,{weight:mask.byteLength+96,mask});
+    keepDirectory(idx,key+':'+seg.start,{weight:mask.byteLength+96,mask,scope:q.hidden?.blocked});
   }
   return masks;
 }
@@ -373,7 +388,7 @@ function warmWords(){
     const [t,idx,seg]=jobs[next++];
     if(t.indexFile===idx&&collections.includes(t)){
       try{
-        primeTerms(idx,[seg],{groups:[-1,-3,...idx.meta.ids],warm:true});
+        primeTerms(idx,[seg],{groups:[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])],warm:true});
         idx.warmPages??=new Map();
         for(const [at,page] of idx.readAhead||[])idx.warmPages.set(at,page);
       }catch{}finally{idx.readAhead=null}

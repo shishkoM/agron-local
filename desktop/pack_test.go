@@ -15,7 +15,10 @@ import (
 )
 
 func testCompanion(id string) []byte {
-	doc := []byte(`{"version":2,"identity":"` + strings.Repeat(id, 64) + `","total":1}`)
+	return companionVersion(id, "2")
+}
+func companionVersion(id, version string) []byte {
+	doc := []byte(`{"version":` + version + `,"identity":"` + strings.Repeat(id, 64) + `","total":1}`)
 	b := append([]byte("AGLOCAL8"), doc...)
 	b = binary.LittleEndian.AppendUint32(b, uint32(len(doc)))
 	b = binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(doc))
@@ -101,6 +104,18 @@ func TestRetireOnlyVerifiedLegacy(t *testing.T) {
 		}
 		if _, err = os.Stat(path); os.IsNotExist(err) != tc.ok {
 			t.Errorf("wrong file state for %s", tc.name)
+		}
+	}
+}
+
+func TestAddressPackVersion(t *testing.T) {
+	l := example(t)
+	for _, version := range []string{"3", "4", "5"} {
+		r := httptest.NewRequest("POST", "http://"+l.host+l.base+"save?i=0", bytes.NewReader(companionVersion("1", version)))
+		r.Header.Set("X-Index", "agron-v10")
+		_, err := l.save(r)
+		if (err == nil) != (version != "5") {
+			t.Fatalf("version %s: %v", version, err)
 		}
 	}
 }

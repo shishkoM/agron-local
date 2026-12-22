@@ -6,6 +6,9 @@ const fields={
   city:['עיר','city','יישוב','ישוב','שם ישוב','שם יישוב','עיר מגורים','שם עיר','יישוב מגורים','ישוב מגורים','town','locality_name','locality','יישוב/עיר','שם מקום ישוב'],
   street:['רחוב','street','street name','שם רחוב','רחוב מגורים','שם הרחוב'],
   house:['מספר בית','house_number','house no','מס בית','בית','מספר הבית','מספרי בתים','בתים','house','מספר בית מגורים'],
+  entrance:['כניסה','מספר כניסה','כניסה לבית','entrance'],
+  postalCode:['מיקוד','מיקוד דואר','postal_code','postcode','zip_code'],
+  apartment:['דירה','מספר דירה','מס דירה','מספר הדירה','מס הדירה','apartment','apartment_number','apt','apt_no','flat','flat_number'],
   address:['כתובת','address','כתובת מגורים','כתובת מלאה','כתובת הבוחר','full address'],
   phone:['מספר טלפון','phone','phone_number','mobile','mobile_phone','tel','טלפון','נייד','פלאפון','טלפון נייד','טלפון 1','phone 1 value','טלפון 1 ערך'],
   email:['אימייל','email','דואל','דואר אלקטרוני','כתובת אימייל','כתובת דואל','מייל','mail','e-mail address','email 1 value'],
@@ -122,11 +125,67 @@ function genderLetter(raw){
   if(['נ','נקבה','f','female'].includes(v))return 'נ';
   return '';
 }
-function home(row,m){
+const homeFields=['street','house','apartment','city'];
+const residenceFields=[...homeFields,'address','entrance','postalCode'];
+const homeGroups={street:-4,house:-5,apartment:-6,city:-7};
+const homeKeys=Object.values(homeGroups);
+function homeMapping(m){return [m.address,...homeFields.map(k=>m[k]??null)]}
+function sameHome(index,m){
+  return !!index&&m.address!=null&&homeMapping(m).every((id,i)=>index[i]===id);
+}
+function cleanAddress(raw){
+  if(!hasCellValue(raw))return '';
+  const text=String(raw).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim()
+    .replace(/(?:^|[\s-])0$/,'').trim().replace(/\s+/g,' ');
+  return hasCellValue(text)?text:'';
+}
+// Work in stored character order, regardless of the RTL display of a slash.
+// Require both street and city. A street name can itself contain a number.
+function splitAddress(text){
+  if(!text)return null;
+  const line=text.replace(/(\d)\s*\/\s*(?=\d)/g,'$1/');
+  const match=/^(.+) (\d+[א-תa-z]?)(?:\/(\d+[א-תa-z]?))? ([^\s/].*)$/i.exec(line);
+  if(!match)return null;
+  const [,street,house,apartment='',city]=match;
+  if(!/\p{L}/u.test(city)||!/\p{L}/u.test(street)||/\/$/.test(street)||/^0+$/.test(house))return null;
+  return {street,house,apartment,city};
+}
+function readHome(row,m){
+  const address=cleanAddress(value(row,m,'address'));
+  const parsed=splitAddress(address);
+  if(parsed)return {...parsed,address};
+  const out={address};
+  if(address)return {address,street:'',city:'',house:'',apartment:''};
+  for(const key of homeFields)out[key]=displayField(key,value(row,m,key));
+  return out;
+}
+function homeKey(key,text){
+  if(!hasCellValue(text))return '';
+  const x=norm(text);
+  return key==='house'||key==='apartment'?x.replace(/^0+(?=\d)/,''):x;
+}
+function sameResidence(full,split){
+  if(!full.address)return true;
+  for(const k of addressColumns){
+    const a=homeKey(k,full[k]);
+    if(!a||a!==homeKey(k,split[k]))return false;
+  }
+  const apt=homeKey('apartment',full.apartment),other=homeKey('apartment',split.apartment);
+  return !apt||!other||apt===other;
+}
+function itemHome(item,m){
+  if(item.home&&sameHome(item.homeMap,m))return item.home;
+  const home=readHome(item.row,m);
+  if(m.address!=null){item.home=home;item.homeMap=homeMapping(m)}
+  return home;
+}
+function home(row,m,location){
+  const a=location||readHome(row,m);
+  if(a.address)return a.address;
   const v=k=>displayField(k,value(row,m,k));
-  const num=v('house')||[v('min'),v('max')].filter(Boolean).join('–');
-  const street=[v('street'),num,v('parity')?'('+v('parity')+')':''].filter(Boolean).join(' ');
-  return [v('address')||street,v('city')].filter(Boolean).join(', ');
+  const num=[a.house,a.apartment].filter(Boolean).join('/')||[v('min'),v('max')].filter(Boolean).join('–');
+  const street=[a.street,num,v('parity')?'('+v('parity')+')':''].filter(Boolean).join(' ');
+  return [street,a.city].filter(Boolean).join(', ');
 }
 const relNames={parents:'הורים',siblings:'אחים',spouses:'בני זוג',kids:'ילדים',building:'שכנים בבניין'};
 const relNotes={
@@ -150,8 +209,9 @@ function getLinks(r,m){
   }
   return {id:ref(v('key')),parents,partner:ref(v('spouse')),kids:kids.split(/[\s,;|·]+/).map(ref).filter(Boolean)};
 }
-function building(r,m){
-  const [city,street,no]=['city','street','house'].map(k=>norm(ref(value(r,m,k))));
+function building(r,m,location){
+  const a=location||(m.address!=null?readHome(r,m):null);
+  const [city,street,no]=['city','street','house'].map(k=>norm(ref(a?a[k]:value(r,m,k))));
   if(!city||!street||!no||!/^\d+[א-תa-z]?$/.test(no)||/^0+$/.test(no))return '';
   return JSON.stringify([city,street,no]);
 }
@@ -175,7 +235,8 @@ function phoneLocal(raw){
 function displayField(k,raw){
   if(!hasCellValue(raw))return '';
   if(k==='number')return displayIdentity(raw);
-  if(['city','street','address'].includes(k))return raw.replace(/(?: |-)0$/,'').trim()||raw;
+  if(k==='address')return cleanAddress(raw);
+  if(['city','street'].includes(k))return raw.replace(/(?: |-)0$/,'').trim()||raw;
   if(k==='phone')return phoneLocal(raw);
   if(k==='gender')return /^(?:m|male)$/i.test(raw)?'זכר':/^(?:f|female)$/i.test(raw)?'נקבה':raw;
   return raw;
@@ -201,14 +262,14 @@ function duration(raw,until){
 
 const familyColumns=['key','parent1','parent2','spouse','kids'],addressColumns=['city','street','house'];
 function hasFamily(m){return m.key!=null&&(m.parent1!=null||m.parent2!=null||m.spouse!=null||m.kids!=null)}
-function hasAddress(m){return m.city!=null&&m.street!=null&&m.house!=null}
+function hasAddress(m){return m.address!=null||m.city!=null&&m.street!=null&&m.house!=null}
 function linkMapping(m){
   if(!hasFamily(m)&&!hasAddress(m))return null;
-  return Object.fromEntries([...familyColumns,...addressColumns].filter(k=>m[k]!=null).map(k=>[k,m[k]]));
+  return Object.fromEntries([...familyColumns,...addressColumns,'address'].filter(k=>m[k]!=null).map(k=>[k,m[k]]));
 }
 function sameLinkMap(saved,m,isAddress){
   return !!saved&&(isAddress?hasAddress(saved):hasFamily(saved))&&
-    (isAddress?addressColumns:familyColumns).every(k=>saved[k]===m[k]);
+    (isAddress?[...addressColumns,'address']:familyColumns).every(k=>saved[k]===m[k]);
 }
 
 async function indexHeaders(scope){
@@ -227,8 +288,8 @@ function inSourceScope(msg,s){
   return msg.sources?msg.sources.includes(s):msg.src<0||msg.src===s;
 }
 function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]){
-  const fields=[],names=new Map();
-  if(source<0)fields.push({key:'source',label:'מקור',raw:'מקור הנתונים',src:true});
+  const columns=[],names=new Map();
+  if(source<0)columns.push({key:'source',label:'מקור',raw:'מקור הנתונים',src:true});
   for(const s of sources){
     const seen=new Set();
     // Older saved mappings predate the explicit gender field.
@@ -243,20 +304,26 @@ function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]
       let field=names.get(key);
       if(!field){
         field={key,internal,label:labelFor(raw,maps[s],i),mapped,raw,idx:new Map()};
-        fields.push(field);names.set(key,field);
+        columns.push(field);names.set(key,field);
       }
       field.idx.set(s,i);
     });
   }
   if(!names.has('field:person')&&sources.some(s=>maps[s].first!=null||maps[s].last!=null)){
-    fields.push({key:'field:person',mapped:'person',raw:'שם מלא',label:'שם מלא',idx:new Map()});
+    columns.push({key:'field:person',mapped:'person',raw:'שם מלא',label:'שם מלא',idx:new Map()});
   }
   if(!names.has('field:age')&&sources.some(s=>maps[s].born!=null)){
-    fields.push({key:'field:age',mapped:'age',label:'גיל',raw:'גיל',idx:new Map()});
+    columns.push({key:'field:age',mapped:'age',label:'גיל',raw:'גיל',idx:new Map()});
+  }
+  if(sources.some(s=>maps[s].address!=null)){
+    for(const mapped of homeFields){
+      const key='field:'+mapped,label=fields[mapped][0];
+      if(!names.has(key))columns.push({key,mapped,label,raw:label,idx:new Map()});
+    }
   }
   const labels=new Map();
-  for(const f of fields)labels.set(f.label,(labels.get(f.label)||0)+1);
-  for(const f of fields)if(labels.get(f.label)>1&&!f.src)f.label=f.raw;
-  const rank=f=>f.src?100:({'שם מלא':0,'שם פרטי':1,'שם משפחה':2,'תעודת זהות':3,'עיר':4,'רחוב':5,'מספר בית':6})[f.label]??10;
-  return fields.sort((a,b)=>rank(a)-rank(b));
+  for(const f of columns)labels.set(f.label,(labels.get(f.label)||0)+1);
+  for(const f of columns)if(labels.get(f.label)>1&&!f.src)f.label=f.raw;
+  const rank=f=>f.src?100:({'שם מלא':0,'שם פרטי':1,'שם משפחה':2,'תעודת זהות':3,'עיר':4,'רחוב':5,'מספר בית':6,'דירה':7})[f.label]??10;
+  return columns.sort((a,b)=>rank(a)-rank(b));
 }

@@ -60,29 +60,45 @@ function hitProbe(hits){
 }
 function columnSeeds({sources,ports,direct,serial:request}){
   if(!direct&&request!==serial){
-    for(const port of ports){port.postMessage(null);port.close()}
+    for(const port of ports){port.postMessage({cancelled:true});port.close()}
     return;
   }
   let probe;
   const scan=[];
-  sources.forEach(({s,id,label,fields,age},i)=>{
+  sources.forEach(({s,id,label,fields,guarded=[],age,home},i)=>{
     const sparse=collections[s]?.indexFile?.meta.sparse;
-    if(!direct&&!age&&sparse&&fields.every(([col])=>Array.isArray(sparse[col]))){
+    const blocked=guarded.length?people?.blocked?.[s]:null;
+    if(!direct&&!age&&!home&&sparse&&fields.every(([col])=>Array.isArray(sparse[col]))){
       probe??=hitProbe(results);
-      const keys=fields.filter(([col])=>sparse[col].some(pos=>probe(s,pos))).map(([,key])=>key);
+      const keys=fields.filter(([col])=>sparse[col].some(pos=>probe(s,pos)&&(!guarded.includes(col)||!isBlocked(blocked,pos)))).map(([,key])=>key);
       ports[i].postMessage({filled:keys});ports[i].close();
-    }else scan.push({s,id,label,port:ports[i]});
+    }else scan.push({s,id,label,home,blocked,port:ports[i]});
   });
   const masks=direct||!scan.length?null:columnSelection(results,scan);
-  for(const source of scan)provideIndexSource({...source,probe:true,selection:masks?.get(source.s)});
+  for(const source of scan){
+    // Transfer one buffer instead of cloning thousands of small masks.
+    const selection=packedSelection(masks?.get(source.s));
+    provideIndexSource({...source,probe:true,selection});
+  }
+}
+function packedSelection(pages){
+  if(!pages)return;
+  const words=batchSize/32;
+  const selection=new Uint32Array(pages.size*(words+1));
+  let offset=0;
+  for(const pos of [...pages.keys()].sort((a,b)=>a-b)){
+    selection[offset++]=pos;
+    selection.set(pages.get(pos),offset);offset+=words;
+  }
+  return selection;
 }
 async function* selectedBlocks(table,ids){
   if(!table.selection){
     yield* searchBlocks(table,ids,{qs:{},custom:[],building:true},{},true);
     return;
   }
-  for(const pos of [...table.selection.keys()].sort((a,b)=>a-b)){
-    const mask=table.selection.get(pos),selected=[];
+  for(let offset=0;offset<table.selection.length;offset+=1+batchSize/32){
+    const pos=table.selection[offset],mask=table.selection.subarray(offset+1,offset+1+batchSize/32),selected=[];
     for(let i=0;i<batchSize;i++)if(mask[i>>>5]&(1<<(i&31)))selected.push(i);
     for(let i=0;i<selected.length;){
       const start=selected[i],data=[];
@@ -90,36 +106,92 @@ async function* selectedBlocks(table,ids){
       while(end<selected.length&&selected[end]-selected[end-1]<=36)end++;
       const rows=await portion(table,pos+start,selected[end-1]-start+1);
       for(;i<end;i++)data.push(rows[selected[i]-start]);
-      yield {data};
+      yield {data,positions:selected.slice(end-data.length,end)};
     }
   }
 }
 async function checkColumns({sources,ports}){
-  for(const [i,{s,fields,age}] of sources.entries()){
-    const t=await readSeed(ports[i]);
-    if(t.filled){postMessage({tag:'filled',s,keys:t.filled});continue}
-    const pending=new Map();
-    for(const [column,key] of fields){
-      if(!pending.has(column))pending.set(column,[]);
-      pending.get(column).push(key);
-    }
+  let failed=false;
+  for(const [i,{s,fields,guarded=[],age,derived=[],home}] of sources.entries()){
     try{
-      let checkAge=!!age;
-      const ids=new Set(pending.keys());
-      if(age)for(const c of ageColumns(age))if(c!=null)ids.add(c);
-      for await(const {data} of selectedBlocks(t,[...ids])){
-        const keys=[];
-        if(checkAge&&data.some(row=>calculatedAge(row,age))){
-          checkAge=false;keys.push('field:age');
+      const t=await readSeed(ports[i],false);
+      if(t.cancelled)break;
+      if(t.filled){postMessage({tag:'filled',s,keys:t.filled});continue}
+      await checkSourceColumns(t,s,fields,age,derived,home,guarded);
+    }catch{failed=true}
+  }
+  postMessage({tag:'columnsDone',failed});
+}
+async function checkSourceColumns(t,s,fields,age,derived,home,guarded){
+  // Use the same stored codes as filtering and sorting. A newly imported
+  // table without an index can still be probed during the first build.
+  const wanted=new Set(derived);
+  if(wanted.size&&t.companion){
+    const file=asFile(t.companion),meta=readIndex(file);
+    if(sameHome(meta.home,home)&&meta.identity===t.identity&&!meta.omit?.length){
+      const idx={meta,file,cache:new Map(),used:0},keys=[];
+      for(const seg of meta.segments){
+        if(!wanted.size)break;
+        for(const k of wanted){
+          const {codes}=indexDirectory(idx,seg.parts[homeGroups[k]]);
+          if(hasSelectedCode(t.selection,seg,codes)){keys.push('field:'+k);wanted.delete(k)}
         }
-        for(const [col,names] of pending)if(data.some(row=>hasCellValue(row[col]))){
+      }
+      if(keys.length)postMessage({tag:'filled',s,keys});
+      wanted.clear();
+    }
+  }
+  if(!fields.length&&!age&&!wanted.size)return;
+  await openSeed(t);
+  const pending=new Map();
+  for(const [column,key] of fields){
+    if(!pending.has(column))pending.set(column,[]);
+    pending.get(column).push(key);
+  }
+  try{
+    let checkAge=!!age;
+    const ids=new Set(pending.keys());
+    if(wanted.size)for(const c of homeMapping(home))if(c!=null)ids.add(c);
+    if(age)for(const c of ageColumns(age))if(c!=null)ids.add(c);
+    for await(const {data,pos,positions} of selectedBlocks(t,[...ids])){
+      const keys=[];
+      if(wanted.size)for(const row of data){
+        const values=readHome(row,home);
+        for(const k of wanted)if(hasCellValue(values[k])){
+          keys.push('field:'+k);wanted.delete(k);
+        }
+        if(!wanted.size)break;
+      }
+      if(checkAge&&data.some(row=>calculatedAge(row,age))){
+        checkAge=false;keys.push('field:age');
+      }
+      for(const [col,names] of pending){
+        const blocked=guarded.includes(col)?t.blocked:null;
+        if(data.some((row,i)=>hasCellValue(row[col])&&!isBlocked(blocked,positions?positions[i]:pos+i))){
           keys.push(...names);pending.delete(col);
         }
-        if(keys.length)postMessage({tag:'filled',keys,s});
-        if(!pending.size&&!checkAge)break;
       }
-      postMessage({tag:'filled',s,keys:[],empty:[...pending.keys()]});
-    }finally{if(t.db)await engine.close(t.db)}
+      if(keys.length)postMessage({tag:'filled',keys,s});
+      if(!pending.size&&!checkAge&&!wanted.size)break;
+    }
+    postMessage({tag:'filled',s,keys:[],empty:[...pending.keys()].filter(col=>!guarded.includes(col))});
+  }finally{if(t.db)await engine.close(t.db)}
+}
+function hasSelectedCode(selection,seg,codes){
+  if(!selection)return codes.some(Boolean);
+  const stride=1+batchSize/32;
+  let lo=0,hi=selection.length/stride;
+  while(lo<hi){
+    const j=(lo+hi)>>>1;
+    if(selection[j*stride]+batchSize<=seg.start)lo=j+1;else hi=j;
   }
-  postMessage({tag:'columnsDone'});
+  for(let p=lo*stride;p<selection.length&&selection[p]<seg.start+seg.n;p+=stride){
+    for(let w=1;w<stride;w++){
+      for(let bits=selection[p+w];bits;bits&=bits-1){
+        const i=selection[p]+(w-1)*32+31-Math.clz32(bits&-bits);
+        if(codes[i-seg.start])return true;
+      }
+    }
+  }
+  return false;
 }

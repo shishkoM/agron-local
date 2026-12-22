@@ -7,7 +7,7 @@ const digits=path.join(root,'dist/digits.wasm');
 fs.mkdirSync(path.dirname(digits),{recursive:true});
 require('node:child_process').execFileSync(process.execPath,
   [path.join(root,'node_modules/wabt/bin/wat2wasm'),'web/digits.wat','-o',digits],{cwd:root});
-const modules='loader local-worker disk archive file-stream common speed hebrew-scan codec relations free-index parallel fast-index people columns order convert search'.split(' ');
+const modules='loader local-worker disk archive file-stream common speed hebrew-scan codec relations free-index parallel fast-index people columns order search'.split(' ');
 const work=require('esbuild').buildSync({
   stdin:{contents:web(modules.map(x=>x+'.js').join(' ')),sourcefile:'worker.js',resolveDir:root},
   bundle:true,platform:'browser',format:'iife',target:'es2021',minify:true,write:false,
@@ -17,8 +17,8 @@ const licenses=['@fontsource-variable/assistant','wa-sqlite','@e965/xlsx','fflat
   .map(name=>name+'\n'+read('node_modules/'+name+'/LICENSE'))
   .concat(fs.readdirSync(path.join(root,'licenses')).sort().map(name=>name+'\n'+read('licenses/'+name)));
 const replacements={
-  style:web('style.css table.css desktop.css convert.css'),
-  app:web('app.js sources-ui.js transfer-ui.js filter-ui.js people-ui.js table-ui.js order-ui.js columns-ui.js links-ui.js fast-ui.js convert-ui.js settings-ui.js auto-ui.js'),
+  style:web('style.css table.css desktop.css'),
+  app:web('app.js sources-ui.js transfer-ui.js filter-ui.js people-ui.js table-ui.js order-ui.js columns-ui.js links-ui.js fast-ui.js settings-ui.js auto-ui.js'),
   common:web('common.js'),art:web('art.svg'),work,licenses:licenses.join('\n').replaceAll('--','- -')
 };
 for(const lang of ['latin','hebrew'])replacements[lang]=data('@fontsource-variable/assistant/files/assistant-'+lang+'-wght-normal.woff2');

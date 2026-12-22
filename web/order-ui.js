@@ -49,7 +49,8 @@ function resumeOrder(v){
   const start=files=>{
     if(sheet!==v||v.sortJob!==job)return;
     const kind=f.src?'source':f.mapped;
-    const ids=dbs.map((t,s)=>kind==='age'?ageColumns(maps[s]):kind==='person'?nameMapping(maps[s]):[f.idx?.get(s)]);
+    const ids=dbs.map((t,s)=>homeFields.includes(kind)&&maps[s].address!=null?[maps[s].address,maps[s][kind]??null]:
+      kind==='age'?ageColumns(maps[s]):kind==='person'?nameMapping(maps[s]):[f.idx?.get(s)]);
     post({op:'order',request:job.request,src:v.src,sources:selectedSources(),direct:v.direct,n:v.n,people:!!v.people,
       field:f.key,kind,ids,maps,files});
   };

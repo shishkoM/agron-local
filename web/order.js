@@ -1,10 +1,10 @@
 // A column order stores source positions, never display strings. One order is
 // shared by both directions, all result subsets and subsequent launches.
 let orderGeneration=0,fullOrder=null,activeOrder=null;
-function orderLayout(msg,tables=collections,links=people){
+function orderLayout(msg){
   let size=0,total=0;
-  const group=msg.people&&msg.src<0?links:null;
-  const starts=tables.map((t,s)=>{
+  const group=msg.people&&msg.src<0?people:null;
+  const starts=collections.map((t,s)=>{
     const base=size;
     if(inSourceScope(msg,s)){
       if(t.count==null)throw Error();
@@ -22,14 +22,23 @@ function orderLayout(msg,tables=collections,links=people){
   }
   return {starts,size,total,group,head};
 }
-async function orderIdentity(msg,layout,tables=collections){
+function orderSources(msg){
+  const sources=collections.map((_,s)=>s).filter(s=>inSourceScope(msg,s));
+  if(msg.people&&msg.src<0&&msg.maps)sources.sort((a,b)=>Number(msg.maps[b].address!=null)-Number(msg.maps[a].address!=null));
+  return sources;
+}
+async function orderIdentity(msg,layout){
   const parts=[];
-  for(const [s,t] of tables.entries()){
+  for(const [s,t] of collections.entries()){
     if(!inSourceScope(msg,s))continue;
     if(!t.file)return null;
     const fingerprint=t.indexFile?.meta.identity||await indexIdentity(t);
     parts.push([fingerprint,t.count,layout.group?.columns[s],msg.ids[s]]);
   }
+  const sources=orderSources(msg);
+  if(sources.some((s,i)=>i&&s<sources[i-1])||msg.kind==='address')parts.push(['home-1',sources]);
+  if(layout.group?.rules?.length&&residenceFields.includes(msg.kind))
+    parts.push(['residence-1',sources.map(s=>homeMapping(msg.maps[s]))]);
   const data=idxEncoder.encode(JSON.stringify(['order-1',parts,msg.field,msg.kind,!!layout.group,...(msg.kind==='age'?[new Date().toDateString()]:[])]));
   const digest=await crypto.subtle.digest('SHA-256',data);
   return Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('');
@@ -61,13 +70,21 @@ function orderValue(text,kind){
 }
 // Reuse the existing row lists for common columns. Sorting a low-cardinality
 // field or a numeric identity does not require retrieving the source records.
-function orderFromIndex(table,column,kind,add){
+function orderFromIndex(table,column,kind,add,m){
   const idx=table.indexFile;
-  if(!idx||idx.meta.version<2||kind==='person'||kind==='age')return false;
+  if(!idx||idx.meta.version<2||kind==='person'||kind==='age'||kind==='address')return false;
   const {segments,omit}=idx.meta;
   if(omit?.length){
     const emit=add;
     add=(pos,v)=>{const row=logicalRow(omit,pos);if(row>=0)emit(row,v)};
+  }
+  if(m?.address!=null&&homeFields.includes(kind)){
+    if(!sameHome(idx.meta.home,m))return false;
+    for(const seg of segments){
+      const {codes,labels}=indexDirectory(idx,seg.parts[homeGroups[kind]]);
+      for(let i=0;i<seg.n;i++)add(seg.start+i,labels[codes[i]]);
+    }
+    return true;
   }
   if(idx.meta.populated?.[column]===false&&!omit?.length){
     for(let i=0;i<table.count;i++)add(i,'');
@@ -107,14 +124,15 @@ async function buildOrder(msg,layout,valid){
   const keys=new Array(size),order=new Uint32Array(total),now=new Date();
   let dictionary=new Map();
   let n=0,last=performance.now();
-  for(const [s,table] of collections.entries()){
-    if(!inSourceScope(msg,s))continue;
+  for(const s of orderSources(msg)){
+    const table=collections[s],m=msg.maps?.[s];
     const ids=msg.ids[s].filter(i=>i!=null);
+    const blocked=residenceFields.includes(msg.kind)&&layout.group?.blocked?.[s];
     const add=(i,text)=>{
       const row=head(s,i);
       if(row===starts[s]+i)order[n++]=row;
       // Source order is also the order of stacked values in the table.
-      if(!keys[row]&&text){
+      if(!keys[row]&&text&&!isBlocked(blocked,i)){
         const key=keys[row]=orderValue(text,msg.kind);
         if(dictionary&&key){
           dictionary.set(key,0);
@@ -127,13 +145,15 @@ async function buildOrder(msg,layout,valid){
       for(let i=0;i<table.count;i++)add(i,text);
       continue;
     }
-    if(orderFromIndex(table,ids[0],msg.kind,add))continue;
+    if(orderFromIndex(table,ids[0],msg.kind,add,m))continue;
     const raw={qs:{},custom:[],building:true};
     for await(const {data,pos} of searchBlocks(table,ids,raw,{},true)){
       if(!valid())return;
       for(let j=0;j<data.length;j++){
         const row=data[j];
-        add(pos+j,msg.kind==='age'?calculatedAge(row,msg.maps[s],now):msg.kind==='person'?displayName(row,msg.maps[s]):row[ids[0]]);
+        add(pos+j,msg.kind==='address'?cleanAddress(row[ids[0]]):
+          m?.address!=null&&homeFields.includes(msg.kind)?readHome(row,m)[msg.kind]:
+          msg.kind==='age'?calculatedAge(row,msg.maps[s],now):msg.kind==='person'?displayName(row,msg.maps[s]):row[ids[0]]);
       }
       if(performance.now()-last>80){
         postMessage({tag:'orderProgress',request:msg.request,n:starts[s]+pos+data.length,size});

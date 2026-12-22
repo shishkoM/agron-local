@@ -41,12 +41,13 @@ function provideIndexSource(msg){
     if(!t||msg.id!==t.fileId||msg.label!==t.label)throw Error();
     const seed={identity:t.indexFile?.meta.identity,beforeHeader:t.beforeHeader};
     for(const key of ['file','dbFile','label','cols','count','tableName','leadingHeader','from','expr','indices','quoted','keySQL','parts','rows'])seed[key]=t[key];
-    if(msg.identities&&t.indexFile?.meta.compact)seed.companion=t.indexFile.file;
+    if((msg.identities||msg.home&&t.indexFile?.meta.home)&&t.indexFile?.meta.compact)seed.companion=t.indexFile.file;
     if(msg.probe){
       seed.selection=msg.selection;
+      seed.blocked=msg.blocked;
       if(msg.selection)seed.anchors=t.keys;
     }
-    msg.port.postMessage(seed);
+    msg.port.postMessage(seed,seed.selection?[seed.selection.buffer]:[]);
   }catch{msg.port.postMessage(null)}
   finally{msg.port.close()}
 }

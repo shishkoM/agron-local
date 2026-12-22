@@ -27,8 +27,6 @@ import (
 //go:embed agron-local.html
 var page []byte
 
-var mode string
-
 type entry struct {
 	Name     string   `json:"name"`
 	Size     int64    `json:"size"`
@@ -268,7 +266,10 @@ func (l *local) save(r *http.Request) (entry, error) {
 		Identity string
 		Total    int64
 	}
-	if json.Unmarshal(doc, &m) != nil || (m.Version != 2 && (m.Version != 3 || m.Kind != "")) || len(m.Identity) != 64 || m.Total < 0 {
+	if json.Unmarshal(doc, &m) != nil || len(m.Identity) != 64 || m.Total < 0 {
+		return entry{}, bad
+	}
+	if m.Version != 2 && (m.Kind != "" || m.Version < 3 || m.Version > 4) {
 		return entry{}, bad
 	}
 	return l.appendIndex(dir, tmp, m.Kind, m.Identity, r.Header.Get("X-Index-Scope"), h.Sum(nil), size)
@@ -357,9 +358,6 @@ func run() error {
 	l.base = "/" + hex.EncodeToString(key) + "/"
 	page = bytes.Replace(page, []byte("connect-src 'none'"), []byte("connect-src 'self'"), 1)
 	page = bytes.Replace(page, []byte("<html lang="), []byte("<html data-portable=\"1\" lang="), 1)
-	if mode == "convert" {
-		page = bytes.Replace(page, []byte("<html "), []byte(`<html data-convert="1" `), 1)
-	}
 	address := "http://" + l.host + l.base
 	server := &http.Server{Handler: l, ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 100 * time.Second}
 	go func() { _ = server.Serve(ln) }()

@@ -264,6 +264,7 @@ function loadCompactDirectory(idx,part,prepared){
     if(idx.lex.size>=48)idx.lex.clear();
     if(bytes.length<=2000000)idx.lex.set(lex,names);
   }
+  if(part.vector)return readAddressVector(idx,part,names,prepared);
   let b=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.info);
   if(part.raw)b=unpackBytes(b,part.raw);
   const pages=Math.ceil(part.plain/listPageSize);
@@ -280,6 +281,12 @@ function loadCompactDirectory(idx,part,prepared){
   return {names,offsets,checks,physical,weight:offsets.byteLength+b.length+part.size*18+physical.byteLength};
 }
 function readCompactTerms(idx,seg,part,dir,selected,mask){
+  if(dir.codes){
+    const pick=new Uint8Array(dir.names.length);
+    for(const id of selected)pick[id]=1;
+    for(let i=0;i<seg.n;i++)if(pick[dir.codes[i]])mask[i>>>5]|=1<<(i&31);
+    return mask;
+  }
   const {offsets,checks,physical}=dir;
   idx.pages??=new Map();
   const base=part.at+part.info;
@@ -358,4 +365,53 @@ function unpackVector(bytes,count){
   }
   checkIndex(at===bytes.length);
   return values;
+}
+
+// Store the four address columns as dictionary codes in source row order.
+// A visible row needs one lookup per field. No second full address dictionary
+// or per-field reverse lists are needed, and strings retain their spelling.
+class AddressColumn{
+  constructor(){
+    this.keys=new Map([['',0]]);
+    this.codes=[];
+  }
+  add(text){
+    let id=this.keys.get(text);
+    if(id===undefined){id=this.keys.size;this.keys.set(text,id)}
+    this.codes.push(id);
+  }
+  async store(out){
+    const names=[...this.keys.keys()],lex=await sharedLexicon(out,names);
+    const codes=Uint32Array.from(this.codes);
+    const packed=packVector(codes);
+    let [data]=compactBytes(packed),plain=packed.length,bytes=0;
+    // Repeated streets and adjacent house numbers sometimes compress better
+    // when byte planes are kept together instead of packing across byte edges.
+    if(names.length>1){
+      const width=Math.ceil((32-Math.clz32(names.length-1))/8);
+      const planes=new Uint8Array(width*codes.length);
+      for(let j=0;j<width;j++)for(let i=0;i<codes.length;i++)planes[j*codes.length+i]=codes[i]>>>(j*8);
+      const [alt]=compactBytes(planes);
+      if(alt.length<data.length){data=alt;plain=planes.length;bytes=width}
+    }
+    const part={vector:true,rows:codes.length,at:out.size,len:data.length,info:0,crc:indexCheck(data),size:names.length,lex,plain,bytes};
+    await out.write(data);
+    return part;
+  }
+}
+function readAddressVector(idx,part,labels,prepared){
+  const n=part.rows;
+  const data=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.len);
+  checkIndex(indexCheck(data)===part.crc);
+  const raw=part.plain===part.len?data:unpackBytes(data,part.plain);
+  let codes;
+  if(part.bytes){
+    checkIndex(raw.length===part.bytes*n);
+    codes=new Uint32Array(n);
+    for(let j=0;j<part.bytes;j++)for(let i=0;i<n;i++)codes[i]|=raw[j*n+i]<<(j*8);
+  }else codes=unpackVector(raw,n);
+  for(const code of codes)checkIndex(code<labels.length);
+  if(labels.length<=256)codes=Uint8Array.from(codes);
+  else if(labels.length<=65536)codes=Uint16Array.from(codes);
+  return {labels,names:labels.map(norm),codes,weight:codes.byteLength+labels.length*64};
 }

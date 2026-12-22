@@ -30,10 +30,10 @@ async function indexStorage(key,op='get',value){
 function mappedFields(m){
   return [...new Set(['first','last','person','city','street','house','booth','place','address','dest'].map(k=>m[k]).filter(k=>k!=null))].sort((a,b)=>a-b);
 }
-const mapProfile=m=>JSON.stringify([2,mappedFields(m),linkMapping(m),m.phone??null,
+const mapProfile=m=>JSON.stringify([m.address!=null?3:2,mappedFields(m),linkMapping(m),m.phone??null,
   m.number??null,nameMapping(m)]);
 function matchesProfile(a,m){
-  return a?.version>=2&&a.populated&&a.numeric&&!a.linksOnly&&
+  return a?.version>=2&&(m.address==null||sameHome(a.home,m))&&a.populated&&a.numeric&&!a.linksOnly&&
     JSON.stringify([a.compact,a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null,a.numberColumn??null,a.nameColumns])===mapProfile(m);
 }
 function autoKey(t){return JSON.stringify([t.fileId,t.label,t.signature])}
@@ -207,7 +207,6 @@ async function openLocalFolder(){
   }catch{load();warning('לא ניתן לקרוא את תיקיית המאגרים. פתחו שוב את התוכנה מהכונן.')}
 }
 async function startApplication(){
-  if(portableMode&&document.documentElement.dataset.convert)return converterUI();
   await loadViewPrefs();
   if(portableMode)return openLocalFolder();
   load();

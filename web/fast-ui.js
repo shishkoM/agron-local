@@ -48,6 +48,7 @@ function indexPickerDialog(){
     const name=textLine('b',live.name);
     const items=[inlineSize(live.size)];
     if(!live.linksOnly)items.push('חיפוש חופשי ושדות');
+    if(sameHome(live.home,maps[s]))items.push('כתובת מפוצלת');
     if(live.numeric)items.push('מספרים');
     if(sameLinkMap(live.relations,maps[s],false))items.push('קרובים');
     if(sameLinkMap(live.relations,maps[s],true))items.push('שכנים');
@@ -250,7 +251,7 @@ function showLocalStorage(){
     (!peopleJob||peopleJob.persistent)&&!autoJob;
   const cleanup=btn('פינוי אינדקסים ישנים · '+inlineSize(size),'outlined',()=>{
     pop('פינוי אינדקסים ישנים');
-    body.append(el('p',null,'נמצאו '+num(oldCompanions.length)+' קובצי אינדקס אוטומטיים מהגרסה הקודמת בתיקיית התוכנה ובתיקיית Indexes. אפשר למחוק אותם לצמיתות. מיונים שטרם הומרו ייבנו לפי הצורך. המאגרים, הקובץ המשותף ואינדקסים שיוצאו ידנית יישארו במקומם.'));
+    body.append(el('p',null,'נמצאו '+num(oldCompanions.length)+' קובצי אינדקס אוטומטיים מהגרסה הקודמת בתיקיית התוכנה ובתיקיית Indexes. אפשר למחוק אותם לצמיתות. מיונים חסרים ייבנו לפי הצורך. המאגרים, הקובץ המשותף ואינדקסים שיוצאו ידנית יישארו במקומם.'));
     const report=el('p');body.append(report);
     const go=btn('מחיקת הקבצים הישנים','primary',async()=>{
       go.disabled=true;
