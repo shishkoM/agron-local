@@ -544,7 +544,10 @@ function skipTerms(idx,part,cond){
   // Address dictionaries retain original spelling. Their alphabet is
   // conclusive only when normalization cannot introduce new characters.
   if(!cond.chars||part.lex==null)return false;
-  const chars=idx.meta.lex[part.lex].chars;
+  const lex=idx.meta.lex[part.lex],chars=lex.chars;
+  // Empty address placeholders have no alphabet metadata. A compact
+  // string dictionary with one key and four bytes can only contain [""].
+  if(idx.meta.compact&&!part.vector&&part.size===1&&!lex.raw&&lex.len===4)return true;
   if(chars==null||part.vector&&!/^[א-ת0-9a-z ._:/@+-]+$/.test(chars))return false;
   for(const c of cond.chars)if(!chars.includes(c))return true;
   return false;
@@ -597,6 +600,10 @@ function readMatching(idx,seg,cond){
   }
   return mask;
 }
+function nameGroups(meta){
+  const [full,first,last]=meta.nameColumns||[];
+  return full!=null?[-3]:[...new Set([first,last].filter(i=>i!=null))];
+}
 function persistentPlan(t,msg,m,hidden=null){
   if(!t.indexFile||t.indexFile.meta.linksOnly||msg.link||msg.onlyFav||msg.building)return null;
   const {meta}=t.indexFile;
@@ -639,7 +646,7 @@ function persistentPlan(t,msg,m,hidden=null){
     if(m.address!=null&&homeFields.includes(k)){
       if(sameHome(meta.home,m)&&(k!=='house'||m.parity==null&&m.min==null&&m.max==null)){
         const pred=k==='house'?x=>matchHouse([],{},q,x):msg.exact?x=>x===q:x=>x.includes(q);
-        tests.push({group:homeGroups[k],match:pred});
+        tests.push({group:homeGroups[k],match:pred,chars:k==='house'?null:q,exact:!!msg.exact});
       }else{
         tests.push({verify:true});
         if(k!=='house')fragments(q);
@@ -655,8 +662,10 @@ function persistentPlan(t,msg,m,hidden=null){
     }
     if(k==='person'&&meta.nameColumns&&nameMapping(m).every((v,i)=>v===meta.nameColumns[i])){
       const terms=q.split(' ');
-      const groups=meta.compact&&m.person==null?[...new Set([m.first,m.last].filter(i=>i!=null))]:null;
-      for(const term of new Set(terms))required.push({group:-3,free:!!groups,groups,match:token=>token.includes(term)});
+      // A single name fragment is conclusive. Keep it separate from a
+      // free-text query with the same spelling, even after a mapping change.
+      const groups=meta.compact?nameGroups(meta):null;
+      for(const term of new Set(terms))required.push({group:-3,free:!!groups,groups,nameTerm:term,chars:term,match:token=>token.includes(term)});
       if(msg.exact||terms.length>1)tests.push({verify:true});
       continue;
     }
@@ -889,10 +898,9 @@ async function prepareKeys(idx,parts,cond,dirs){
     let bytes=idx.keyBytes?.get(lex)||cond.batch?.decoded?.get(lex);
     if(!bytes){
       const input=dirs.get(lex.at);
-      if(!input||(lex.raw||lex.len)>8*1048576)continue;
-      bytes=lex.raw?await inflateKeys(input,lex.raw):input;
+      if(!input||(lex.raw||lex.len)>maxWordBytes)continue;
+      bytes=await dictionaryBytes(input,lex);
       if(cond.stale?.())return null;
-      checkIndex(indexCheck(bytes)===lex.crc);
     }
     if(idx.keyRoom>=bytes.length&&!idx.keyBytes.has(lex)){
       idx.keyBytes.set(lex,bytes);idx.keyRoom-=bytes.length;
@@ -903,8 +911,9 @@ async function prepareKeys(idx,parts,cond,dirs){
   return selected;
 }
 function primePages(idx,parts,cond,dirs,prepared){
-  const jobs=[],pages=new Map();
-  const add=rangeCollector(jobs,cond.scan?8*1048576:2097152);
+  const shared=cond.batch?.pages;
+  const jobs=[],pages=shared?{get:at=>shared.data.get(at)}:new Map();
+  const add=shared?shared.add:rangeCollector(jobs,cond.scan?8*1048576:2097152);
   for(const [part,group] of parts){
     let dir=idx.cache.get(part);
     const lex=idx.meta.lex[part.lex];
@@ -960,7 +969,7 @@ function primePages(idx,parts,cond,dirs,prepared){
       prev=last;
     }
   }
-  gatherRanges(idx.file,jobs);
+  if(!shared)gatherRanges(idx.file,jobs);
   idx.readAhead=pages;
 }
 // Existing indexes can retain physical positions for excluded banners.

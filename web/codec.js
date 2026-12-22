@@ -261,10 +261,11 @@ function packListPages(buf,p,lengths,at){
 // A word worker reuses a single bounded scratch area, separate from the
 // persistent numeric columns. Only plain alphanumeric needles can be sought
 // literally inside a JSON array. Escapes fall back to matchingKeys.
+const maxWordBytes=16*1048576;
 let dictionaryKernel;
 function byteMatches(bytes,count,cond){
   if(typeof DIGITSB64!=='string'||dictionaryKernel===null||
-    bytes.length>8*1048576||bytes[0]!==91||bytes[1]!==34||
+    bytes.length>maxWordBytes||bytes[0]!==91||bytes[1]!==34||
     bytes.at(-2)!==34||bytes.at(-1)!==93||!/^[א-ת0-9a-z]+$/.test(cond.chars))return;
   const needle=idxEncoder.encode(cond.chars);
   if(needle.length<2||needle.length>128)return;
@@ -292,16 +293,32 @@ function byteMatches(bytes,count,cond){
 // Bound both the output and the size of each compressed write. Older
 // WebView2 runtimes keep the existing synchronous decoder.
 let nativeInflate=true;
-async function inflateKeys(input,size){
-  checkIndex(size>0&&size<=8*1048576);
+// A compact lexicon stores the DEFLATE payload, uncompressed CRC and size
+// separately. Framing them as one gzip member lets the native decoder check
+// both while it produces the bytes (RFC 1952). Nothing is written to disk.
+const gzipHeader=Uint8Array.of(31,139,8,0,0,0,0,0,0,255);
+function dictionaryBytes(input,lex){
+  checkIndex(Number.isInteger(lex.crc)&&lex.crc>=0&&lex.crc<=0xffffffff);
+  if(lex.raw)return inflateKeys(input,lex.raw,lex.crc);
+  checkIndex(indexCheck(input)===lex.crc);
+  return input;
+}
+async function inflateKeys(input,size,crc){
+  checkIndex(size>0&&size<=maxWordBytes);
   if(nativeInflate&&typeof DecompressionStream==='function'){
     let stream;
-    try{stream=new DecompressionStream('deflate-raw')}catch{nativeInflate=false}
+    try{stream=new DecompressionStream(crc==null?'deflate-raw':'gzip')}catch{nativeInflate=false}
     if(stream){
       const dst=new Uint8Array(size),reader=stream.readable.getReader(),writer=stream.writable.getWriter();
       let at=0;
       const write=async()=>{
-        for(let i=0;i<input.length;i+=65536)await writer.write(input.subarray(i,i+65536));
+        if(crc!=null)await writer.write(gzipHeader);
+        for(let i=0;i<input.length;i+=262144)await writer.write(input.subarray(i,i+262144));
+        if(crc!=null){
+          const tail=new DataView(new ArrayBuffer(8));
+          tail.setUint32(0,crc,true);tail.setUint32(4,size,true);
+          await writer.write(new Uint8Array(tail.buffer));
+        }
         await writer.close();
       };
       const read=async()=>{
@@ -321,7 +338,9 @@ async function inflateKeys(input,size){
       }
     }
   }
-  return unpackBytes(input,size);
+  const bytes=unpackBytes(input,size);
+  if(crc!=null)checkIndex(indexCheck(bytes)===crc);
+  return bytes;
 }
 function lexiconText(idx,lex,prepared){
   let bytes=prepared?.get(lex.at)??indexSlice(idx.file,lex.at,lex.len);

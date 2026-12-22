@@ -438,8 +438,7 @@ function setup(){
   const has=k=>m[k]!=null;
   for(const k of ['number','person','first','last','city','street','house','apartment','booth','place','age','phone','email']){
     if(k==='age'&&!has('born'))continue;
-    if(!has(k)&&!(has('address')&&homeFields.includes(k))&&!(k==='age'&&has('born'))&&!(k==='house'&&(has('min')||has('max'))))continue;
-    if(k==='person'&&has('first')&&has('last')&&source>=0)continue;
+    if(!has(k)&&!(k==='person'&&has('first')&&has('last'))&&!(has('address')&&homeFields.includes(k))&&!(k==='age'&&has('born'))&&!(k==='house'&&(has('min')||has('max'))))continue;
     fieldsToShow.push(k);
   }
   if(!fieldsToShow.length&&source>=0){
@@ -503,7 +502,8 @@ const elapsed=ms=>ms<1?'פחות מאלפית שנייה':ms<1000?Math.round(ms)
 function timingReply(d,final){
   const m=measurement;if(!m||m.serial!==d.serial)return;
   const ms=performance.now()-m.start;
-  if(m.first==null&&d.data?.length)m.first=ms;
+  if(m.first==null&&d.data?.length){m.first=ms;m.sample=!!d.sample}
+  if(!d.sample&&m.ordered==null&&d.data?.length)m.ordered=ms;
   if(final)m.end=ms;
   m.stats=d.stats;m.capped=d.capped;
   $('speedLine').hidden=false;
@@ -518,7 +518,8 @@ $('speedDetails').onclick=()=>{
   const lines=['אגרון מקומי · גרסה 0.1.0',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
-    m.first==null?'לא נמצאו התאמות':'תוצאה ראשונה — '+elapsed(m.first),
+    m.first==null?'לא נמצאו התאמות':(m.sample?'תוצאה ראשונה בשמות — ':'תוצאה ראשונה — ')+elapsed(m.first),
+    ...(m.sample&&m.ordered!=null?['תוצאות לפי סדר המקור — '+elapsed(m.ordered)]:[]),
     'סיום — '+elapsed(m.end)];
   if(m.mergedDuringSearch)lines.push('האיחוד נטען במהלך החיפוש וזמנו כלול במדידה');
   if(indexed!=null){
@@ -625,6 +626,7 @@ function received({data:d}){
   }
   if(d.serial!==serial)return;
   if(d.tag==='status'){
+    if(sheet?.sample)return;
     $('progress').textContent=d.narrow||d.fav?'החיפוש נמשך · נמצאו '+num(d.hits)+' התאמות':progressText(d);
     if(d.hits>count&&rows.length){
       count=d.hits;$('counter').textContent='+'+num(count);
@@ -634,11 +636,17 @@ function received({data:d}){
     }
     return;
   }
+  if(sheet?.sample&&(d.tag==='preview'||d.tag==='found')){
+    const selected=sheet.seed[sheet.active];
+    sheet.active=selected?d.data.findIndex(r=>keyOf(r)===keyOf(selected)):-1;
+    sheet.sample=false;
+  }
   if(d.tag==='preview'){
     if(!index)rows=d.data;
     count=d.total;$('counter').textContent='+'+num(count);
     render(true);timingReply(d,false);
-    $('progress').textContent='החיפוש נמשך · נמצאו '+num(count)+' התאמות';
+    if(sheet)sheet.sample=!!d.sample;
+    $('progress').textContent=d.sample?'התאמות בשמות · החיפוש בכל העמודות נמשך':'החיפוש נמשך · נמצאו '+num(count)+' התאמות';
     $('live').textContent='מוצגות התוצאות הראשונות. החיפוש נמשך.';
     $('results').setAttribute('aria-busy','false');
     return;
@@ -928,7 +936,7 @@ function details(pos,selected=null,goBack=null,view=null,member=null){
   const prev=btn('','square outlined',()=>step(-1),'right','רשומה קודמת'),next=btn('','square outlined',()=>step(1),'left','רשומה הבאה');
   prev.disabled=pos===0||!!view&&view!==sheet;next.disabled=pos>=(view?view.n:rows.length)-1||!!view&&view!==sheet;
   if(goBack)foot.append(btn('חזרה לרשימה','outlined',goBack,'right'));
-  else foot.append(prev,next);
+  else if(!view?.sample)foot.append(prev,next);
   foot.append(el('div','grow'),btn('העתקת פרטים','primary',()=>copyText(parts.join('\n')),'copy'));
 }
 $('mapping').onclick=()=>{

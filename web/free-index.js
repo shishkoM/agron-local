@@ -316,6 +316,7 @@ function mergeVisible(mask,found,seg,blocked){
   }
 }
 function wordMaskKey(q){
+  if(q.nameTerm)return 'name:'+JSON.stringify([q.nameTerm,q.groups])+':';
   return q.raw&&q.field==null?(q.hidden?'home:':'word:')+JSON.stringify([q.raw,q.alias])+':':null;
 }
 function freeMatches(idx,states,q){
@@ -378,13 +379,12 @@ let warmCycle=0,lastDigitRequest=-Infinity,warmPaused=false;
 // decode a large dictionary synchronously on the UI's SQLite reader.
 async function warmDictionary(idx,lex,cycle){
   const size=lex.raw||lex.len;
-  if(idx.keyBytes.has(lex)||size>idx.keyRoom||size>8*1048576)return;
+  if(idx.keyBytes.has(lex)||size>idx.keyRoom||size>maxWordBytes)return;
   checkIndex(lex.at>=0&&lex.len>0&&lex.at+lex.len<=idx.file.size);
   const input=new Uint8Array(await idx.file.slice(lex.at,lex.at+lex.len).arrayBuffer());
   if(warmPaused||cycle!==warmCycle||idx.keyBytes.has(lex))return;
-  const bytes=lex.raw?await inflateKeys(input,size):input;
+  const bytes=await dictionaryBytes(input,lex);
   if(warmPaused||cycle!==warmCycle||idx.keyBytes.has(lex)||size>idx.keyRoom)return;
-  checkIndex(indexCheck(bytes)===lex.crc);
   idx.keyBytes.set(lex,bytes);idx.keyRoom-=size;
 }
 function laneBudget(lanes){

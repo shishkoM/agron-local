@@ -968,7 +968,7 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
     builder.append(rows,cols.length);segments.push(await builder.store(out));
   }
   const file=await companion(new Blob(chunks)),seg=segments[1];
-  const meta={version:3,compact:2,total:3*rows.length,ids,lex:out.lex,segments};
+  const meta={version:3,compact:2,total:3*rows.length,ids,lex:out.lex,segments,nameColumns:db.nameMapping(m)};
   const idx={file,meta,used:0,cache:new Map(),byStart:new Map(segments.map(s=>[s.start,s]))};
   db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
   file.localBase='local';
@@ -993,7 +993,28 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
     original.raw=9*1048576;
     try{return db.parallelWords(idx,q)}finally{original.raw=raw}
   };
-  for(const [qs,exact] of [[{all:'יעקב'},false],[{first:'יעקב'},false],[{first:'יעקב'},true],
+  // Only the first-name dictionary has the final pe. Both words on that
+  // row suffice in one case. The street in the next query forces a fallback.
+  const covered=plan({all:'יוסף יעקב'});
+  await schedule(covered)(0);
+  assert.equal(sent.length,2);
+  assert.ok(sent.every(req=>req.queries.every(q=>q.groups.length===1&&q.groups[0]===0)));
+  assert.equal(db.intersectBatch(idx,[segments[0]],covered)[0].mask[0],1<<4);
+  assert.equal(idx.cache.has(db.wordMaskKey(covered.required[1])+'0'),false);
+  const cross=plan({all:'יוסף רחוב'});
+  await schedule(cross)(0);
+  assert.equal(db.intersectBatch(idx,[segments[0]],cross)[0].mask[0],1<<4);
+  assert.ok(sent.some(req=>req.queries.some(q=>q.groups?.includes(2))));
+  db.collections=[table];
+  assert.equal(await db.initialNameHits([0],['יוסף','יעקב'],()=>false),undefined);
+  meta.omit=[1,2,3];
+  const early=await db.initialNameHits([0],['יוסף','יעקב'],()=>true);
+  assert.deepEqual(JSON.parse(JSON.stringify(early)),[{s:0,pos:1,begin:0,n:1}]);
+  meta.omit=[];
+  assert.equal(await db.initialNameHits([0],['יעקב','השני'],()=>true),undefined);
+  // The initial match was in a name. A word search must retain matches in
+  // the street and notes too, with the proper per-source address policy.
+  for(const [qs,exact] of [[{person:'יעקב'},false],[{all:'יעקב'},false],[{first:'יעקב'},false],[{first:'יעקב'},true],
     [{all:'יעקב משפחה'},false],[{all:'שם רחוב3'},false],[{first:'שם',last:'משפחה3'},false],
     [{all:'יעקב',first:'שם'},false],[{all:'רחוב1 משפחה3 שם'},false]]){
     const match=db.makeTest({qs,exact,custom:[]},m),matchHidden=db.makeTest({qs,exact,custom:[]},m,hidden.skip);
@@ -1009,12 +1030,73 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
   }
   assert.ok(sent.some(r=>r.start===0&&r.queries.length===2));
   assert.equal(db.wordRequest(meta,plan({all:'1234'}).required[0]).text,'1234');
+  for(const [text,exact] of [['יוסף יעקב',false],['יעקב',true]]){
+    const query=plan({person:text},exact),get=schedule(query);
+    await get(0);
+    const [result]=db.intersectBatch(idx,[segments[0]],query);
+    assert.ok(result.verify);
+    const test=db.makeTest({qs:{person:text},exact,custom:[]},m);
+    for(const [i,row] of rows.entries())if(test(row))assert.ok(!result.none&&result.mask[i>>>5]&(1<<(i&31)));
+  }
   db.pauseLane=true;
+  const probing=db.initialNameHits([0],['משפחה','שם'],()=>true);
+  assert.ok(vm.runInContext('numberPool.pending.size',db));
+  db.cancelNumbers();
+  assert.equal(await probing,undefined);
   const pending=schedule(plan({first:'ש'}))(1);
   db.cancelNumbers();
   assert.equal(await pending,undefined);
   assert.equal(sent.at(-1).op,'cancelTickets');
   assert.equal(sent.at(-1).through,sent.filter(x=>x.op==='wordSearch').at(-1).ticket);
+});
+
+test('two-word probes respect selected sources, full-name tokens and omitted rows',async()=>{
+  const db=companionContext();
+  vm.runInContext(read('web/parallel.js'),db);
+  const m=db.infer(['fullname','notes']),ids=[0],Segment=vm.runInContext('IndexSegment',db);
+  const rows=[['אהרן','משה'],['אהרן משה',''],['משה אהרן',''],['משה','יעקב']];
+  const chunks=[],out={size:0,shared:new Map(),lex:[],write(b){chunks.push(b);this.size+=b.length}};
+  const builder=new Segment(0,ids,true,null,false,null,m);
+  builder.append(rows,2);
+  const seg=await builder.store(out),file=await companion(new Blob(chunks));
+  file.localBase='local';
+  file.slice=(at,to)=>({offset:at,size:to-at});
+  file.readRanges=async slices=>Buffer.concat(slices.map(s=>file.bytes.slice(s.offset,s.offset+s.size)));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const meta={version:3,compact:2,ids,total:4,nameColumns:db.nameMapping(m),lex:out.lex,segments:[seg],omit:[1]};
+  const idx={meta,file,cache:new Map(),used:0,byStart:new Map([[0,seg]])};
+  db.collections=[{}, {indexFile:idx}];
+  db.performance=performance;db.requestedBytes=0;db.idx=idx;
+  const sent=[];
+  db.lane={postMessage(req){
+    sent.push(req);
+    if(req.op==='wordSearch'){
+      req.ahead=db.readWordAhead(req);
+      db.numericMessage(req);
+    }
+  }};
+  vm.runInContext(`
+    laneIndexes=new Map([[1,idx]]);
+    numberPool={lanes:[lane,lane],pending:new Map(),owners:new Map([[idx.meta.segments[0],{owner:1,slot:1}]])};
+    globalThis.postMessage=d=>{numberPool.pending.get(d.ticket)(d);numberPool.pending.delete(d.ticket)};
+  `,db);
+  const words=['אהרן','משה'];
+  assert.equal(await db.initialNameHits([0],words,()=>true),undefined);
+  assert.equal(sent.length,0);
+  const samples=[];
+  const hits=await db.initialNameHits([1],words,()=>true,async list=>samples.push(list));
+  assert.equal(samples.length,1);
+  assert.equal(samples[0],hits);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits)),[{s:1,pos:1,begin:0,n:1}]);
+  assert.deepEqual(Array.from(sent[0].queries[0].groups),[-3]);
+  assert.equal(await db.initialNameHits([1],['משה','יעקב'],()=>true),undefined);
+  const plan=qs=>db.persistentPlan(db.collections[1],{qs,custom:[]},m);
+  const [name]=db.intersectBatch(idx,[seg],plan({person:'משה'}));
+  assert.equal(name.mask[0]&15,14);
+  const [all]=db.intersectBatch(idx,[seg],plan({all:'משה'}));
+  assert.equal(all.mask[0]&15,15);
+  const exact=db.persistentPlan(db.collections[1],{qs:{person:'משה'},custom:[],exact:true},m);
+  assert.ok(db.intersectBatch(idx,[seg],exact)[0].verify);
 });
 
 test('changing the input skips pending segments without dropping the new search',async()=>{
@@ -1082,6 +1164,8 @@ test('UTF-8 dictionary masks match string search at every alignment and fall bac
   assert.equal(db.byteMatches(bytes(words),words.length,{chars:'בית יעקב'}),undefined);
   assert.equal(db.byteMatches(bytes(words),words.length,{chars:'א'.repeat(65)}),undefined);
   assert.equal(db.byteMatches(bytes(words),words.length-1,{chars:'יעקב'}),undefined);
+  const large=bytes(['א'.repeat(4194304),'יעקב','ירושלים']);
+  assert.deepEqual([...db.byteMatches(large,3,{chars:'יעקב'})],[1]);
 });
 
 test('native dictionary decoding checks the length, checksum and fallback decoder',async()=>{
@@ -1100,10 +1184,16 @@ test('native dictionary decoding checks the length, checksum and fallback decode
   const selected=await db.prepareKeys(idx,parts,cond,dirs);
   assert.deepEqual([...selected.get(lex)],keys.flatMap((s,i)=>cond.match(s)?[i]:[]));
   assert.equal(await db.prepareKeys(idx,parts,{...cond,stale:()=>true},dirs),null);
-  lex.crc^=1;
+  const crc=lex.crc;
+  lex.crc=(crc^1)>>>0;
   await assert.rejects(db.prepareKeys(idx,parts,cond,dirs));
+  await assert.rejects(db.inflateKeys(packed,data.length,lex.crc));
+  await assert.rejects(db.inflateKeys(packed,data.length+1,crc));
+  assert.equal(Buffer.compare(await db.inflateKeys(packed,data.length,crc),data),0);
   db.DecompressionStream=class{constructor(){throw Error('unsupported')}};
   assert.equal(Buffer.compare(await db.inflateKeys(packed,data.length),data),0);
+  assert.equal(Buffer.compare(await db.inflateKeys(packed,data.length,crc),data),0);
+  await assert.rejects(db.inflateKeys(packed,data.length,lex.crc));
 });
 
 test('raw address dictionaries use direct matching only when spelling is stable under normalization',async()=>{

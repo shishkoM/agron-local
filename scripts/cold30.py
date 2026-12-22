@@ -1,7 +1,9 @@
 """Check one first search per process on the indexed sample30.py fixture.
 
 Run on Linux with Playwright and Chromium. Pass the path to the Linux
-build inside the fixture folder. No harness hooks are needed in the app.
+build inside the fixture folder. Pass --names for two-word free searches
+and a single word in the combined full-name field. No harness hooks are
+needed in the app.
 """
 import argparse
 import json
@@ -12,7 +14,7 @@ import subprocess
 from playwright.sync_api import sync_playwright
 
 
-def measure(playwright, app, chromium, field, expected, typed):
+def measure(playwright, app, chromium, field, text, expected, typed):
     folder = app.parent
     pack = folder / 'Indexes' / 'Agron.agpack'
     # Only request eviction of these fixture files. This is an OS hint.
@@ -36,29 +38,34 @@ def measure(playwright, app, chromium, field, expected, typed):
                 if not page.evaluate('''!measurement && count===15000000 && !$("exact").checked
                         && dbs.every(t=>t.cols.length===30 && t.count===10000000)'''):
                     raise RuntimeError('Expected the default view of the merged sample30 fixture')
-                box = page.locator('#q' if field == 'all' else '[name=first]')
+                box = page.locator('#q' if field == 'all' else f'#dynamic [name={field}]')
                 if typed:
                     box.focus()
-                    for letter in 'יעקב':
+                    for letter in text:
                         page.keyboard.insert_text(letter)
                         page.wait_for_timeout(70)
                 else:
-                    box.fill('יעקב')
+                    box.fill(text)
                 page.wait_for_function('() => !waiting && inputStart===null && measurement?.end!=null')
                 result = page.evaluate('''() => {
-                    const {first,end,capped,stats} = measurement;
+                    const {first,end,capped,stats,ordered,sample} = measurement;
                     if (count===0 || capped || first==null || first>=end || stats.path!=='diskIndex'
                         || stats.inspected!==20000000 || stats.indexed!==2 || stats.checked!==0
                         || $("warning").textContent) throw Error('Missing preview or incomplete indexed search');
-                    return {count,first,end,bytes:stats.bytes};
+                    return {count,first,ordered,sample,end,bytes:stats.bytes,lanes:stats.lanes};
                 }''')
                 if result['count'] != expected:
                     raise RuntimeError(f'Wrong result count: {result}')
+                if expected == 1 and not page.evaluate('''() => {
+                    const item=sheetItem(sheet,0);
+                    return item.s===1 && item.i===9940032 && !sheet.sample;
+                }'''):
+                    raise RuntimeError('Wrong position for the late full-name match')
                 page.evaluate('seekRow(count-1)')
                 page.wait_for_function('() => sheetItem(sheet,count-1) && sheet.nodes.has(count-1)')
-                print(json.dumps(dict(field=field, typed=typed, index=pack.stat().st_size,
+                print(json.dumps(dict(field=field, text=text, typed=typed, index=pack.stat().st_size,
                                       **result)), flush=True)
-                return result['end']
+                return result
             finally:
                 browser.close()
         finally:
@@ -71,12 +78,23 @@ if __name__ == '__main__':
     parser.add_argument('--chromium', help='Optional path to a local Chromium executable')
     parser.add_argument('--runs', type=int, default=1)
     parser.add_argument('--typed', action='store_true', help='Enter one letter every 70 ms')
+    parser.add_argument('--names', action='store_true', help='Two Hebrew words and one full-name fragment')
     args = parser.parse_args()
     if args.runs < 1:
         parser.error('--runs must be positive')
+    # Independent SQLite counts over m0 and the non-overlapping part of m1.
+    # Only the explicit two-word first name has a final pe in the generator.
+    # The synthetic first and last names on row 9,940,033 of m1 have
+    # exactly one joint match anywhere in either source.
+    cases = [('all', 'יוסף יעקב', 54709), ('person', 'יעקב', 382295),
+             ('all', 'וחהמא ומדנטר', 1)] if args.names else [
+        ('all', 'יעקב', 512941), ('first', 'יעקב', 337728)]
     with sync_playwright() as pw:
-        times = [measure(pw, args.app.resolve(), args.chromium, field, n, args.typed)
-                 for _ in range(args.runs)
-                 for field, n in [('all', 512941), ('first', 337728)]]
-    if max(times) > 3000:
-        raise SystemExit(f'Slowest first search took {max(times):.1f} ms')
+        runs = [measure(pw, args.app.resolve(), args.chromium, field, text, n, args.typed)
+                for _ in range(args.runs) for field, text, n in cases]
+    first = max(r['first'] for r in runs)
+    if first > 1500:
+        raise SystemExit(f'Slowest first result took {first:.1f} ms')
+    end = max(r['end'] for r in runs)
+    if end > 3000:
+        raise SystemExit(f'Slowest full search took {end:.1f} ms')

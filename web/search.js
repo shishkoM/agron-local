@@ -379,6 +379,31 @@ async function search(msg,token){
     send({tag:'found',total:shown,capped:narrowed.capped,data});
     return;
   }
+  // Give ordinary hits in every column first priority. Probe other
+  // segments only when the beginning of the ordered search is empty.
+  let probe;
+  if(stream&&msg.sheet&&msg.deep&&!msg.offset&&!msg.onlyFav&&!msg.custom.length&&msg.qs.all&&
+     Object.keys(msg.qs).every(k=>k==='all'||!msg.qs[k].trim())&&typeof initialNameHits==='function'){
+    const words=[...new Set(splitWords(msg.qs.all))];
+    if(words.length===2&&words.every(w=>/^[א-ת]{2,}$/.test(w))){
+      probe=scanned=>initialNameHits(sources,words,active,async early=>{
+        const begin=performance.now(),s=early[0].s,m=msg.maps[s];
+        const blocked=suppress&&people.blocked[s];
+        const skip=blocked?new Set(residenceFields.map(k=>m[k])):null;
+        const test=makeTest(msg,m),rest=skip&&makeTest(msg,m,skip);
+        const list=usePeople?personHits(people):null;
+        if(list)list.sync(early);
+        const data=await page(list?.list||early,0,Math.min(5,msg.limit),viewGuard(token));
+        if(!active())return;
+        const verified=data.filter(({row,i})=>blocked&&isBlocked(blocked,i)?rest(row):test(row));
+        displayMs+=performance.now()-begin;
+        if(verified.length){
+          path='diskIndex';
+          send({tag:'preview',sample:true,total:verified.length,data:verified});
+        }
+      },scanned);
+    }
+  }
   outer:for(const s of sources){
     const table=collections[s],m=msg.maps[s];
     if(free){
@@ -454,6 +479,11 @@ async function search(msg,token){
       visited+=length??data.length;
       const shown=visibleCount(total);
       if(stream&&previewed<msg.limit&&shown>previewed)await publish(visible,shown);
+      if(!total&&probe&&plan?.lanes>1){
+        await probe(table.indexFile.meta.segments[0]);
+        probe=null;
+        if(!active())return;
+      }
       if(link&&!msg.offset&&previewed<msg.limit&&total>previewed){
         previewed=Math.min(total,msg.limit);
         send({tag:'relPreview',total,data:await page(hits,0,msg.limit)});

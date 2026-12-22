@@ -1,6 +1,6 @@
 // Each index segment belongs to exactly one worker. Only masks cross back.
-// Prefetch a bounded window in parallel and consume it in table order so
-// partial results never move around as workers finish at different times.
+// The bounded full pass always consumes segments in source order. A
+// separately marked sample of name matches may precede the first block.
 let numberPool=null,parallelUnavailable=false,numberTicket=0;
 function cancelNumbers(){
   if(!numberPool?.pending.size)return;
@@ -127,7 +127,7 @@ async function numericMessage(msg){
       for(const seg of idx.meta.segments){
         for(const part of Object.values(seg.parts)){
           const lex=idx.meta.lex[part.lex];
-          if(!directDictionary(part,lex)||(lex.raw||lex.len)>8*1048576)continue;
+          if(!directDictionary(part,lex)||(lex.raw||lex.len)>maxWordBytes)continue;
           unique.add(lex);
           if(!part.vector)headers+=part.info;
         }
@@ -142,7 +142,7 @@ async function numericMessage(msg){
     }
     // Share spare numeric space in proportion to the actual dictionary
     // sizes. Leave at least half the original budget for numeric columns.
-    const room=Math.min(textBytes,budget/2,Math.max(budget/5,budget-digits));
+    const room=Math.min(textBytes,budget/2,Math.max(budget*0.4,budget-digits));
     if(room<textBytes)for(const idx of laneIndexes.values())
       idx.keyRoom=Math.floor(idx.keyRoom*room/textBytes);
     warmDigits(msg.count,room);
@@ -178,12 +178,93 @@ async function numericMessage(msg){
 // verification, mixed queries and intersection order in the original planner.
 function wordRequest(meta,q){
   if(!meta.compact||q.verify)return;
+  if(q.nameTerm&&q.groups?.length)return {text:q.nameTerm,groups:q.groups};
   if(!q.free){
     if(!q.chars||!meta.segments.every(seg=>seg.parts[q.group]))return;
     return {text:q.chars,exact:q.exact,groups:[q.group]};
   }
   if(!q.raw||q.field!=null||q.groups)return;
   return {text:q.raw,skip:q.hidden?.skip};
+}
+function wordTicket(pool,seg,queries){
+  const {owner,slot}=pool.owners.get(seg),ticket=++numberTicket;
+  const pending=new Promise(resolve=>pool.pending.set(ticket,resolve));
+  pool.lanes[owner].postMessage({op:'wordSearch',ticket,slot,start:seg.start,queries});
+  return pending;
+}
+async function nameMasks(pool,idx,seg,words,keys,groups){
+  const queries=[],masks=[];
+  words.forEach((text,i)=>{
+    const entry=idx.cache.get(keys[i]+seg.start);
+    if(entry)masks[i]=entry.mask;
+    else queries.push({i,text,groups});
+  });
+  if(queries.length){
+    const result=await wordTicket(pool,seg,queries);
+    if(!result)return;
+    requestedBytes+=result.bytes||0;
+    if(!result.matches)return;
+    for(const {i,mask} of result.matches){
+      masks[i]=mask;
+      // The ordered pass may already have queued the same segment.
+      const key=keys[i]+seg.start;
+      if(!idx.cache.has(key))keepDirectory(idx,key,{mask,weight:mask.byteLength+96});
+    }
+  }
+  return masks;
+}
+// Probe both ends of the selected sources before traversing large general
+// dictionaries. These masks are a subset of the free search, never a count
+// or a complete result. Retain each finished mask for the exhaustive pass.
+async function initialNameHits(sources,words,active,show,scanned){
+  const pool=prepareNumberPool(true);
+  if(!pool||pool.lanes.length<2)return;
+  const queues=pool.lanes.map(()=>[]),until=performance.now()+330;
+  const sourcesWithNames=[];
+  for(const s of sources){
+    const idx=collections[s].indexFile;
+    if(!idx?.meta.compact||!pool.owners.has(idx.meta.segments[0]))continue;
+    const groups=nameGroups(idx.meta),segs=idx.meta.segments;
+    if(!groups.length)continue;
+    const keys=words.map(nameTerm=>wordMaskKey({nameTerm,groups}));
+    sourcesWithNames.push({s,idx,segs,groups,keys});
+  }
+  // Interleave sources, including when both happen to start on the same lane.
+  for(let j=0;sourcesWithNames.some(t=>t.segs.length>j);j++)for(const t of sourcesWithNames){
+    const {idx,segs,groups}=t;
+    if(j>=segs.length)continue;
+    const seg=segs[j%2?segs.length-1-(j>>1):j>>1];
+    if(seg===scanned)continue;
+    if(!words.every(chars=>groups.some(id=>seg.parts[id]&&!skipTerms(idx,seg.parts[id],{chars}))))continue;
+    queues[pool.owners.get(seg).owner].push({t,seg});
+  }
+  let winner;
+  async function probe(queue){
+    for(const {t,seg} of queue){
+      if(winner||!active()||numberPool!==pool||performance.now()>=until)return;
+      const {s,idx,groups,keys}=t;
+      const masks=await nameMasks(pool,idx,seg,words,keys,groups);
+      if(!active()||!masks)return;
+      if(winner||!masks[0]||!masks[1])return;
+      const hits=[];
+      for(let j=0;j<masks[0].length&&hits.length<5;j++){
+        for(let bits=masks[0][j]&masks[1][j];bits&&hits.length<5;bits&=bits-1){
+          const offset=j*32+31-Math.clz32(bits&-bits);
+          if(offset>=seg.n)break;
+          const pos=logicalRow(idx.meta.omit||[],seg.start+offset);
+          if(pos>=0)hits.push({s,pos,begin:hits.length,n:1});
+        }
+      }
+      if(hits.length){
+        winner=hits;
+        // Start the SQLite read immediately, even if another lane is busy.
+        if(show)await show(hits);
+        return;
+      }
+    }
+  }
+  await Promise.all(queues.map(probe));
+  return winner;
 }
 function parallelWords(idx,plan){
   const {meta}=idx,segs=meta.segments;
@@ -203,25 +284,81 @@ function parallelWords(idx,plan){
     const lex=meta.lex[part.lex];seen.add(part.lex);
     if(!idx.lex?.has(lex))cold+=lex.raw||lex.len;
   }
-  if(cold<4*1048576)return;
+  if(cold<4*1048576&&!(meta.total>=750000&&terms.some(t=>t.q.nameTerm)))return;
   const pool=prepareNumberPool();
   if(!pool||!pool.owners.has(segs[0]))return;
   plan.lanes=pool.lanes.length;
+  const names=nameGroups(meta);
+  for(const term of terms){
+    const {request}=term;
+    if(!request.groups&&names.length&&!names.some(id=>request.skip?.has(id))){
+      term.nameKey=wordMaskKey({nameTerm:request.text,groups:names});
+      term.rest=groups.filter(id=>!names.includes(id));
+    }
+    // An earlier proof may have read just one of two split name columns.
+    if(names.length===2&&(term.nameKey||term.q.nameTerm)){
+      term.split=names.map(id=>({
+        key:wordMaskKey({nameTerm:request.text,groups:[id]}),
+        rest:(request.groups||groups).filter(group=>group!==id)
+      }));
+    }
+  }
+  // If the remaining dictionaries lack a letter of one required word,
+  // every hit MUST be in its name mask. When the other word already covers
+  // all those rows we can prove the intersection without reading more pages.
+  const narrow=terms.length===2&&terms.every(t=>t.nameKey&&/^[א-ת]{2,}$/.test(t.request.text));
+  const words=terms.map(t=>t.request.text);
   const future=new Map(),limit=pool.lanes.length*2;
-  let next=0;
+  let next=0,misses=0;
+  async function byName(seg,anchor){
+    const fields=names.filter(id=>seg.parts[id]&&!skipTerms(idx,seg.parts[id],terms[anchor].q));
+    if(!fields.length){
+      const mask=new Uint32Array(Math.ceil(seg.n/32));
+      return {matches:terms.map((_,i)=>({i,mask,complete:true}))};
+    }
+    const keys=words.map(nameTerm=>wordMaskKey({nameTerm,groups:fields}));
+    const masks=await nameMasks(pool,idx,seg,words,keys,fields);
+    if(!masks)return;
+    const base=masks[anchor],other=masks[1-anchor];
+    for(let j=0;j<base.length;j++)if(base[j]&~other[j]){
+      misses++;
+      return full(seg);
+    }
+    // A proof about the intersection is not an all-column answer for
+    // either individual word. Keep it out of the reusable word cache.
+    return {matches:masks.map((mask,i)=>({i,mask:mask.slice(),complete:true}))};
+  }
   function start(seg){
-    const queries=[],cached=[];
-    terms.forEach(({q,key,request},i)=>{
+    if(narrow&&misses<3&&!terms.some(t=>idx.cache.has(t.key+seg.start))){
+      const anchor=terms.findIndex(t=>t.rest.every(id=>{
+        const part=seg.parts[id];
+        return !part||skipTerms(idx,part,t.q);
+      }));
+      if(anchor>=0)return byName(seg,anchor);
+    }
+    return full(seg);
+  }
+  function full(seg){
+    const queries=[],cached=[],partial=[];
+    terms.forEach(({q,key,request,nameKey,rest,split},i)=>{
       const entry=key&&idx.cache.get(key+seg.start);
       if(entry&&entry.scope===q.hidden?.blocked)cached.push({i,mask:entry.mask.slice(),complete:true});
-      else queries.push({i,...request});
+      else{
+        let prior=nameKey&&idx.cache.get(nameKey+seg.start);
+        if(!prior&&split)for(const field of split){
+          prior=idx.cache.get(field.key+seg.start);
+          if(prior){rest=field.rest;break}
+        }
+        if(prior)partial[i]=prior.mask;
+        queries.push(prior?{i,...request,groups:rest}:{i,...request});
+      }
     });
     if(!queries.length)return {matches:cached};
-    const {owner,slot}=pool.owners.get(seg);
-    const ticket=++numberTicket;
-    const pending=new Promise(resolve=>pool.pending.set(ticket,resolve));
-    pool.lanes[owner].postMessage({op:'wordSearch',ticket,slot,start:seg.start,queries});
-    return pending.then(result=>{
+    return wordTicket(pool,seg,queries).then(result=>{
+      for(const {i,mask} of result?.matches||[]){
+        const extra=partial[i];
+        if(extra)for(let j=0;j<mask.length;j++)mask[j]|=extra[j];
+      }
       if(result?.matches)result.matches.push(...cached);
       return result;
     });
@@ -284,7 +421,7 @@ async function readWordAhead({slot,start,queries,ticket}){
     // Start native decoding while this lane is still working on the previous
     // segment. Limit speculative output independently of compressed I/O.
     const decoded=new Map(),posting=new Map(),work=[];
-    let room=8*1048576;
+    let room=maxWordBytes;
     for(const [i,batch] of batches.entries()){
       batch.decoded=decoded;batch.posting=posting;batch.bytes=0;
       if(typeof DecompressionStream!=='function')continue;
@@ -294,9 +431,8 @@ async function readWordAhead({slot,start,queries,ticket}){
            !directKeys(part,lex,conditions[i]))continue;
         room-=lex.raw;
         decoded.set(lex,null);
-        work.push(inflateKeys(input,lex.raw).then(bytes=>{
+        work.push(dictionaryBytes(input,lex).then(bytes=>{
           if(ticket<=cancelledThrough)return;
-          checkIndex(indexCheck(bytes)===lex.crc);
           decoded.set(lex,bytes);
         }));
       }
@@ -314,11 +450,22 @@ async function wordMessage({slot,start,ticket,queries,ahead}){
     const seg=idx.byStart.get(start),matches=[],buffers=[];
     const stale=()=>ticket<=cancelledThrough;
     const batches=ahead&&await ahead;
+    // Fetch shared posting pages once for all words in this segment.
+    // Each predicate still owns its list of matching dictionary entries.
+    const jobs=[],data=new Map(),collect=rangeCollector(jobs,8*1048576);
+    const pages={data,add:(_,at,n)=>collect(data,at,n)},prepared=[];
     for(const [j,query] of queries.entries()){
       if(stale())return;
-      const {skip,i}=query,cond=wordCondition(idx,query);
-      await primeTerms(idx,[seg],{...cond,stale,batch:batches?.[j]});
+      const cond=wordCondition(idx,query),batch=batches?.[j];
+      if(batch&&queries.length>1)batch.pages=pages;
+      await primeTerms(idx,[seg],{...cond,stale,batch});
       if(stale())return;
+      prepared.push({query,cond,readAhead:idx.readAhead});
+    }
+    if(jobs.length)gatherRanges(idx.file,jobs);
+    for(const {query,cond,readAhead} of prepared){
+      const {skip,i}=query;
+      idx.readAhead=readAhead;
       const mask=new Uint32Array(Math.ceil(seg.n/32));
       let home;
       for(const group of cond.groups){
