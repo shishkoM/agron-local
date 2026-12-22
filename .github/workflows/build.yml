@@ -1,0 +1,39 @@
+name: Windows desktop
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.11'
+          cache-dependency-path: desktop/go.sum
+      - name: Build Windows x64 and run tests
+        shell: cmd
+        run: build.cmd
+      - name: Check native code
+        working-directory: desktop
+        run: go vet ./...
+      - name: Start and close the desktop window twice
+        shell: pwsh
+        run: ./scripts/smoke.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Agron-Portable-Windows-x64
+          path: dist/Agron-Portable.exe
+          if-no-files-found: error

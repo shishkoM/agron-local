@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; font-src data:; img-src data:; worker-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>אגרון מקומי · חיפוש בקבצים</title>
+<style>@@style@@</style>
+</head>
+<body>
+<header><div class="wrap top">
+  <div class="brand"><svg width="42" height="42" viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" rx="13" fill="#305edc"/><rect x="8" y="9" width="25" height="28" rx="4" fill="#9dbfff" transform="rotate(-9 20 22)"/><rect x="12" y="9" width="23" height="28" rx="4" fill="white"/><path d="M17 17h12m-12 5h6m-6 5h4" stroke="#3159cd" stroke-width="2.4" stroke-linecap="round"/><circle cx="30" cy="28" r="6" stroke="#1a3587" fill="#8ce3db" stroke-width="2.5"/><path d="m34.5 32.5 4.5 5" stroke="#1a3587" stroke-width="3.5" stroke-linecap="round"/></svg>
+  <span>אגרון <b>מקומי</b></span></div>
+  <section class="files box" id="files" hidden>
+     <div class="srcico"><i data-i="db"></i></div>
+     <div class="srcselect"><label for="source">מקור הנתונים</label><select id="source"></select></div>
+     <span id="srcCount" aria-live="polite"></span><button id="totalRows" class="link" hidden>ספירת רשומות</button><div class="grow"></div>
+     <button type="button" id="idxManage" class="outlined">האצת חיפוש</button>
+     <button aria-label="שיוך עמודות" data-i="columns" id="mapping" class="outlined">שיוך עמודות</button>
+     <button data-i="close" id="remove" class="textbtn" aria-label="סגירת כל הקבצים">סגירה</button>
+  </section>
+  <div class="grow"></div>
+  <button data-i="db" aria-label="ניהול מאגרים" class="textbtn" id="manage"><span>מאגרים</span></button>
+  <button data-i="settings" aria-label="תצוגה והעדפות" class="textbtn" id="prefs"><span>תצוגה</span></button>
+  <button data-i="help" class="textbtn" aria-label="עזרה" id="help"><span>עזרה</span></button>
+  <button data-i="upload" aria-label="טעינת קבצים" class="primary" id="open"><span>טעינת קבצים</span></button>
+</div></header>
+<main class="wrap">
+  <input id="idxFile" type="file" accept=".agidx" hidden>
+  <input id="pick" type="file" multiple hidden>
+  <section id="hero">
+    <div class="intro">
+      <div class="row"><h1>אין מאגר פתוח</h1><span class="demo">מצב הדגמה</span></div>
+      <p>הרשומות בדויות. גררו קובץ לכאן או שמרו אותו ליד התוכנה והפעילו אותה מחדש.</p>
+      <div class="row formats"><bdi>DB</bdi><bdi>ZIP</bdi><bdi>Excel</bdi><bdi>CSV</bdi><bdi>JSON</bdi><button id="moreformats" class="link">פרטים ותבנית<i data-i="left"></i></button></div>
+    </div>
+    @@art@@
+  </section>
+  <div id="warning" hidden role="alert"></div>
+  <div id="layout">
+    <aside class="box tableFilters" id="filters">
+      <form id="searchForm" autocomplete="off">
+      <div class="line" id="quick"><i data-i="search"></i><input name="all" id="q" aria-label="חיפוש חופשי בכל השדות" placeholder="חיפוש חופשי בכל העמודות" type="search"><kbd>Ctrl F</kbd></div>
+      <button class="outlined" type="button" id="mobileFilters" data-i="sliders" aria-expanded="false"><span>מסננים</span></button>
+      <button type="button" class="link" id="clear" data-i="reset">איפוס</button>
+      <div id="filterBody">
+        <div id="dynamic"></div>
+        <div id="custom"></div>
+        <button type="button" class="link add" id="add" data-i="plus">הוספת שדה חיפוש</button>
+        <label class="check"><input id="exact" type="checkbox">התאמה מדויקת בשדות</label>
+        <div id="compatRow" hidden><label class="check"><input id="compat" type="checkbox" checked>כללי חיפוש של האפליקציה</label>
+          <small>תחילת מספר זהות וגיל לפי שתי שנות לידה אפשריות. התאמה מדויקת גוברת על כללים אלו.</small></div>
+      </div>
+      <div class="actions">
+        <button class="primary" id="run" data-i="search" type="submit">סינון הטבלה</button>
+        <button class="outlined" id="deep" data-i="layers" type="button">חיפוש מלא</button>
+      </div>
+      </form>
+    </aside>
+    <section class="box results" id="results">
+      <div class="resulthead">
+        <nav class="tabs" aria-label="סוג הרשומות">
+          <button id="every" class="on" aria-pressed="true"><span id="recordsLabel">כל הרשומות</span> <b id="counter">0</b></button>
+          <button id="only" data-i="star" aria-pressed="false">מועדפים <b id="favCount">0</b></button>
+        </nav>
+        <div class="grow"></div>
+      <div id="speedLine" hidden><span id="speedTime"></span><button class="link" type="button" id="speedDetails">פרטי ביצועים</button></div>
+        <div class="view" aria-label="סגנון תצוגה"><button type="button" data-i="table" id="tableView" aria-label="טבלה" title="טבלה בגלילה רציפה" class="on" aria-pressed="true">טבלה</button><button data-i="list" id="list" aria-pressed="false" title="רשימה" aria-label="רשימה"></button><button id="grid" data-i="grid" aria-pressed="false" title="כרטיסים" aria-label="כרטיסים"></button></div>
+      </div>
+      <div class="notice" id="notice" hidden></div>
+      <div class="notice" id="busy" hidden><div class="spinner"></div><span id="progress" role="status">מחפש…</span><div class="grow"></div><button id="cancel" class="link">ביטול חיפוש</button></div>
+      <div id="output"></div>
+      <section id="sheet" aria-label="טבלת רשומות" hidden>
+        <div id="sheetBar">
+          <div class="sheetInfo"><span id="sheetRange"></span><span id="sheetState"></span><button id="sheetResume" type="button" class="link" hidden>המשך ספירה</button></div>
+          <div class="sheetTools">
+            <button type="button" id="sheetStart" title="לשורה הראשונה" aria-label="לשורה הראשונה" data-i="toTop"></button>
+            <form id="sheetJump">
+              <label for="sheetRow">לשורה</label>
+              <input type="text" id="sheetRow" aria-label="מספר שורה" title="הקלידו מספר שורה ולחצו על Enter" dir="ltr" inputmode="numeric" autocomplete="off" maxlength="22" placeholder="1">
+              <button type="submit" data-i="left" title="מעבר לשורה" aria-label="מעבר לשורה"></button>
+            </form>
+            <button type="button" id="sheetEnd" title="לשורה האחרונה" aria-label="לשורה האחרונה" data-i="toEnd"></button>
+            <button type="button" id="sheetExpand" aria-label="הגדלת הטבלה" title="הגדלת הטבלה" aria-pressed="false" data-i="expand"></button>
+          </div>
+        </div>
+        <div id="sheetFrame" tabindex="0" role="region" aria-label="גלילה בטבלה. חצים למעבר בין שורות, Enter לפתיחת פרטים, Home ו־End למעבר להתחלה ולסוף">
+          <div id="sheetSurface" role="table" aria-label="רשומות">
+            <div id="sheetHead" role="row" aria-rowindex="1"></div>
+            <div id="sheetBody" role="rowgroup"></div>
+          </div>
+        </div>
+      </section>
+      <div id="pagination" hidden><span id="range"></span><div class="grow"></div><button class="outlined square" data-i="right" id="prev" aria-label="העמוד הקודם"></button><span id="page"></span><button class="outlined square" data-i="left" id="next" aria-label="העמוד הבא"></button></div>
+      <span class="sr" role="status" id="live"></span>
+    </section>
+  </div>
+  <footer><span class="privacy"><i data-i="shield"></i>עבודה מקומית</span>  <div id="autoStatus" dir="rtl" hidden></div>
+  <div id="diskNote" hidden><i data-i="db"></i>קריאה ישירה מהקובץ. יש להשאיר את הכונן מחובר עד סגירת המאגר.</div>
+</footer>
+</main>
+<dialog id="modal" aria-labelledby="mtitle">
+  <div class="mhead"><h2 id="mtitle"></h2><div class="grow"></div><button id="mclose" data-i="close" class="square" aria-label="סגירה"></button></div>
+  <div id="mbody"></div><div id="mfoot"></div>
+</dialog>
+<div id="drop" hidden><div data-i="upload">שחררו כאן לטעינת הקבצים</div></div>
+<div role="status" id="toast" hidden></div>
+<noscript>הפעלת הכלי דורשת JavaScript.</noscript>
+<script type="text/plain" id="worker">@@work@@</script>
+<script>
+'use strict';
+@@common@@
+@@app@@
+</script>
+<!-- @@licenses@@ -->
+</body></html>

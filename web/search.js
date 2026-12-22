@@ -1,0 +1,414 @@
+const digits=v=>String(v||'').replace(/\D/g,'');
+const phone=v=>digits(v).replace(/^(?:00972|972)0?(?=\d{8,9}$)/,'0');
+function matchHouse(row,m,typed){
+  const v=k=>norm(value(row,m,k)),p=v('parity'),q=norm(typed).replace(/\s/g,''),n=parseInt(q,10);
+  if(!Number.isFinite(n))return v('house')===q;
+  const odd=/אי\s*-?\s*זוג|לא\s*זוג|odd/.test(p);
+  if(odd&&n%2!==1||!odd&&/^(?:זוגי|זוגיים|even)$/.test(p)&&n%2!==0)return false;
+  if(v('house'))return v('house').split(/[;,|]/).some(s=>{
+    const t=s.replace(/\s/g,''),range=t.match(/^(\d+)-(\d+)$/);
+    return range?n>=+range[1]&&n<=+range[2]:/^\d+$/.test(t)&&/^\d+$/.test(q)?+t===n:t===q;
+  });
+  if(!v('min')&&!v('max'))return false;
+  return (!v('min')||n>=Number(v('min')))&&(!v('max')||n<=Number(v('max')));
+}
+let generation=0,relatedGeneration=0,results=[],linkedResults=[],serial=0;
+const waitTick=()=>new Promise(resolve=>setTimeout(resolve,0));
+const splitWords=t=>(t.match(/"[^"]+"|\S+/g)||[]).map(norm).filter(Boolean);
+function makeTest({qs,custom,exact,compat},m){
+  const tests=[];
+  const like=(v,q)=>exact?norm(v)===q:norm(v).includes(q);
+  for(const [k,raw] of Object.entries(qs)){
+    const q=norm(raw);
+    if(!q)continue;
+    if(k==='all'){
+      for(const term of splitWords(raw))tests.push(row=>row.some(v=>norm(v).includes(term))||(/^\+?[0-9-]{5,}$/.test(term)&&phone(value(row,m,'phone')).includes(phone(term))));
+    }else if(k==='phone'){
+      const pq=phone(q);
+      tests.push(row=>value(row,m,k).split(/[·;|,]/).some(s=>pq?(exact?phone(s)===pq:phone(s).includes(pq)):like(s,q)));
+    }else if(k==='house')tests.push(row=>matchHouse(row,m,q));
+    else if(k==='age'){
+      const year=new Date().getFullYear()-Number(q);
+      tests.push(row=>{
+        const birth=value(row,m,'born');
+        if(compat&&!exact&&birth&&Number.isInteger(year)){
+          const y=parseDate(birth)?.getFullYear()||Number(birth.match(/^([0-9]{4})/)?.[1]);
+          if(y)return y===year||y===year-1;
+        }
+        return String(value(row,m,'age')||ageOf(birth,parseDate(value(row,m,'death'))||new Date()))===q;
+      });
+    }
+    else if(k==='booth'||k==='number')tests.push(row=>{
+      const v=norm(value(row,m,k));
+      if(compat&&!exact&&k==='number'&&v.startsWith(q))return true;
+      if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(v))return digits(v).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
+      return v===q;
+    });
+    else if(k==='person')tests.push(row=>like(displayName(row,m),q));
+    else tests.push(row=>like(value(row,m,k),q));
+  }
+  for(const c of custom){
+    const q=norm(c.v);
+    tests.push(row=>{
+      const s=norm(row[c.index]);
+      switch(c.op){case 'equal':return s===q;case 'prefix':return s.startsWith(q);case 'blank':return !s;case 'exclude':return !s.includes(q);default:return s.includes(q)}
+    });
+  }
+  return row=>tests.every(fn=>fn(row));
+}
+function relationTest(kind,item,m){
+  const a=getLinks(item.row,m),place=building(item.row,m);
+  return (r,i)=>{
+    if(i===item.i)return false;
+    const id=ref(value(r,m,'key'));
+    if(a.id&&a.id===id)return false;
+    if(kind==='building')return !!place&&building(r,m)===place;
+    if(!a.id||!id)return false;
+    const b=getLinks(r,m);
+    if(kind==='parents')return a.parents.includes(id)||b.kids.includes(a.id);
+    if(kind==='kids')return a.kids.includes(id)||b.parents.includes(a.id);
+    if(kind==='siblings')return a.parents.some(pid=>b.parents.includes(pid));
+    if(kind==='spouses')return a.partner===id||b.partner===a.id;
+    return false;
+  };
+}
+function projection(msg,m){
+  const indices=new Set();
+  const add=(...keys)=>{for(const k of keys)if(m[k]!=null)indices.add(m[k])};
+  if(msg.link){
+    if(msg.link==='building')add('key','city','street','house');
+    else add('key','parent1','parent2','kids','spouse');
+  }else{
+    if(msg.qs.all)return null;
+    for(const k in msg.qs){
+      if(k==='person')add('person','first','last');
+      else if(k==='house')add('house','min','max','parity');
+      else if(k==='age')add('born','death','age');
+      else add(k);
+    }
+    for(const field of msg.custom)indices.add(field.index);
+  }
+  return [...indices];
+}
+async function page(hits,offset,count){
+  const out=[];
+  let lo=0,hi=hits.length;
+  while(lo<hi){
+    const mid=Math.floor((lo+hi)/2),b=hits[mid];
+    if(b.begin+b.n<=offset)lo=mid+1;else hi=mid;
+  }
+  for(let blockId=lo;blockId<hits.length;blockId++){
+    const block=hits[blockId];
+    if(block.begin>=offset+count)break;
+    const from=Math.max(0,offset-block.begin),to=Math.min(block.n,offset+count-block.begin);
+    const id=k=>block.pos+(block.offsets?block.offsets[k]:k);
+    const table=collections[block.s];
+    for(let j=from;j<to;){
+      const start=id(j);
+      let end=j+1;
+      if(!block.offsets||!table.keySQL)end=to;
+      else while(end<to&&id(end)-id(end-1)<=36)end++;
+      const data=await portion(table,start,id(end-1)-start+1);
+      for(;j<end;j++){
+        const i=id(j),row=data[i-start];
+        if(!row)problem('הרשומות השתנו בזמן הקריאה. טענו שוב את הקובץ.');
+        out.push({s:block.s,i,row});
+      }
+    }
+  }
+  return out;
+}
+async function learnCount(s,count){
+  const t=collections[s];if(!t||t.count!=null)return;
+  t.count=count;
+  let previous;
+  if(t.sigEdges){
+    try{previous=await signatureFor(t.file,t,t.sigEdges)}catch{}
+    t.sigEdges=null;
+  }
+  postMessage({tag:'exactCount',s,count,previous,fileId:t.fileId,label:t.label});
+}
+// Service viewport and page requests between scan batches, on the same SQLite
+// connection. Never read past the stable prefix already announced to the UI.
+let streaming=null;
+async function serviceViews(stream){
+  if(!stream||stream!==streaming)return;
+  for(const request of stream.pending.splice(0)){
+    if(stream!==streaming||stream.token!==generation)return;
+    if(request.link){
+      if(request.priorityToken!==relatedGeneration)continue;
+      try{await process(request,request.priorityToken)}
+      catch(e){postMessage({tag:'error',link:request.link,uid:request.uid,text:reason(e)})}
+      continue;
+    }
+    const data=await page(stream.hits,request.start,request.limit);
+    if(stream===streaming&&stream.token===generation)postMessage({tag:request.op,serial:request.serial,
+      start:request.start,request:request.request,data});
+  }
+}
+async function search(msg,token){
+  const link=msg.link;
+  const active=()=>link?token===relatedGeneration:token===generation;
+  const startBytes=requestedBytes;
+  let path='scan',inspected=0;
+  const send=d=>{if(active())postMessage({...d,serial:msg.serial,link,uid:msg.uid,stats:{path,inspected,bytes:requestedBytes-startBytes}})};
+  if(!active())return;
+  if(!link)serial=msg.serial;
+  const hits=[],fav=new Set(msg.favs||[]);
+  const sources=msg.src<0?collections.map((_,i)=>i):[msg.src];
+  const size=sources.some(s=>collections[s].count==null)?null:sources.reduce((n,s)=>n+collections[s].count,0);
+  const max=msg.deep||link?Infinity:200;
+  let visited=0,capped=false,t=performance.now(),total=0;
+  const free=!link&&!msg.custom.length&&!msg.onlyFav&&!Object.values(msg.qs).some(q=>q.trim());
+  const key=free?null:queryKey(msg);
+  const cached=key&&resultCache.get(key);
+  if(cached&&(!msg.deep||!cached.capped)&&(!cached.capped||!link)){
+    path='repeat';const list=cached.hits;
+    if(link)linkedResults=list;else results=list;
+    const total=Math.min(max,cached.total);
+    send({tag:'found',total,data:!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):await page(list,msg.offset||0,msg.limit),capped:cached.capped||total<cached.total});
+    return;
+  }
+  if(canUseRelations(msg)){
+    const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
+    const wanted=relevantLinks(msg,m),test=relationTest(link,msg.item,m),data=[];
+    const start=msg.offset||0;
+    path='relations';
+    let shown=0,batchEnd=0;
+    for(let segment=0;segment<idx.meta.segments.length;segment++){
+      if(!active())return;
+      const seg=idx.meta.segments[segment];
+      if(segment===batchEnd){
+        batchEnd=Math.min(segment+(segment?12:4),idx.meta.segments.length);
+        prepareLinks(idx,wanted,segment,batchEnd);
+      }
+      const candidates=relationRows(idx,seg,wanted);
+      let first=0;
+      while(first<candidates.length){
+        let end=first+1;
+        while(end<candidates.length&&candidates[end]-candidates[end-1]<=3&&candidates[end]-candidates[first]<128)end++;
+        const base=seg.start+candidates[first];
+        const rows=await portion(table,base,seg.start+candidates[end-1]+1-base);
+        if(!active())return;
+        const offsets=[];
+        const begin=total;
+        for(;first<end;first++){
+          const i=seg.start+candidates[first],row=rows[i-base];inspected++;
+          if(!row)problem('הרשומות השתנו בזמן הקריאה. טענו שוב את הקובץ.');
+          if(!test(row,i))continue;
+          if(total>=start&&data.length<msg.limit)data.push({s,i,row});
+          total++;offsets.push(i-base);
+        }
+        if(offsets.length){
+          hits.push({s,begin,pos:base,n:offsets.length,offsets:offsets.length===rows.length?null:Uint16Array.from(offsets)});
+          if(!start&&data.length>shown&&(!shown||data.length===msg.limit||performance.now()-t>30)){
+            shown=data.length;send({tag:'relPreview',total,data});
+          }
+        }
+        if(performance.now()-t>35){
+          send({tag:'status',n:seg.start+candidates[first-1]+1,size,hits:total});
+          await waitTick();if(!active())return;t=performance.now();
+        }
+      }
+      if(performance.now()-t>35){
+        send({tag:'status',n:seg.start+seg.n,size,hits:total});
+        await waitTick();if(!active())return;t=performance.now();
+      }
+    }
+    linkedResults=hits;
+    keepResult(key,hits,total,false,start?null:data);
+    send({tag:'found',total,data,capped:false});return;
+  }
+  const stream=link?null:(streaming={serial:msg.serial,token,hits,pending:[]});
+  let previewed=0,previewRows=[],lastPreview=0;
+  async function firstRows(list,limit=msg.limit){
+    if(link||msg.offset)return page(list,msg.offset||0,msg.limit);
+    if(previewRows.length<limit)previewRows.push(...await page(list,previewRows.length,limit-previewRows.length));
+    return previewRows;
+  }
+  async function publish(first,total){
+    if(!stream||!total||!active())return;
+    if(previewed<msg.limit&&total>previewed&&(!previewed||total>=msg.limit||performance.now()-lastPreview>=25)){
+      // Show the first few rows before filling the rest of the viewport.
+      previewed=Math.min(total,!previewed&&msg.sheet?5:msg.limit);
+      send({tag:'preview',total,data:await firstRows(first,previewed)});lastPreview=performance.now();
+    }
+  }
+  const prior=key&&subsetSource(msg);
+  if(prior){
+    path='narrow';
+    const narrowed=await refine(prior,msg,max,active,hits,async n=>{
+      await publish(hits,n);
+      send({tag:'status',n:inspected,size:prior.total,hits:n,narrow:true});
+      await serviceViews(stream);
+    });
+    if(!narrowed||!active())return;
+    results=narrowed.hits;path='narrow';inspected=prior.total;
+    const data=await firstRows(results);
+    keepResult(key,results,narrowed.total,narrowed.capped,data);
+    send({tag:'found',total:narrowed.total,capped:narrowed.capped,data});
+    return;
+  }
+  outer:for(const s of sources){
+    const table=collections[s],m=msg.maps[s];
+    if(free){
+      if(msg.deep&&table.count==null)problem('יש להשלים את הספירה לפני הצגת כל הרשומות.');
+      const available=table.count??201;
+      const n=Math.min(max-total,available);
+      if(n>0)hits.push({s,begin:total,pos:0,n});
+      total+=n;
+      if(n<available){capped=true;break}
+      continue;
+    }
+    const test=link?relationTest(link,msg.item,m):makeTest(msg,m);
+    if(msg.onlyFav){
+      const keys=[...fav].filter(v=>v.startsWith(s+':')).map(v=>+v.split(':')[1]).sort((a,b)=>a-b);
+      for(const i of keys){
+        const [r]=await portion(table,i,1);
+        if(!active())return;
+        if(r&&test(r,i)){
+          if(total>=max){capped=true;break outer}
+          hits.push({s,begin:total++,pos:i,n:1});
+          if(previewed<msg.limit)await publish(hits,total);
+        }
+        if(performance.now()-t>45){
+          send({tag:'status',n:total,hits:total,fav:true});await waitTick();await serviceViews(stream);t=performance.now();
+        }
+      }
+      continue;
+    }
+    const projected=projection(msg,m),before=visited;
+    const plan=persistentPlan(table,msg,m);
+    const sourceBlocks=plan?indexedBlocks(table,plan):searchBlocks(table,projected,msg,m);
+    for await(const {pos,data,length,via,chosen} of sourceBlocks){
+      if(!inspected)path=via||'scan';
+      else if(path!==via&&via)path='mixed';
+      inspected+=length??data.length;
+      if(!active())return;
+      const offset=chosen||[];
+      if(chosen&&total+offset.length>max){offset.length=max-total;capped=true}
+      for(let j=0;data&&j<data.length;j++){
+        if(data[j]&&test(data[j],pos+j)){
+          if(total+offset.length>=max){capped=true;break}
+          offset.push(j);
+        }
+      }
+      if(offset.length){
+        hits.push({s,begin:total,pos,n:offset.length,offsets:offset.length===(length??data.length)?null:Uint16Array.from(offset)});
+        total+=offset.length;
+      }
+      if(capped)break outer;
+      visited+=length??data.length;
+      if(stream&&previewed<msg.limit&&total>previewed)await publish(hits,total);
+      if(link&&!msg.offset&&previewed<msg.limit&&total>previewed){
+        previewed=Math.min(total,msg.limit);
+        send({tag:'relPreview',total,data:await page(hits,0,msg.limit)});
+      }
+      if(stream?.pending.length)await serviceViews(stream);
+      if(performance.now()-t>45){
+        send({tag:'status',n:visited,size,hits:total});
+        await waitTick();if(!active())return;await serviceViews(stream);t=performance.now();
+      }
+    }
+    if(active()&&!capped&&table.count==null)await learnCount(s,visited-before);
+  }
+  if(!active())return;
+  const data=await firstRows(hits);
+  if(!active())return;
+  if(link)linkedResults=hits;else results=hits;
+  keepResult(key,hits,total,capped,msg.offset?null:data);
+  send({tag:'found',total,data,capped});
+}
+async function process(msg,token){
+  if(msg.op==='autoBuild')return prepareAutomatic(msg);
+  if(msg.op==='autoAttach'){
+    const {token,s,profile,persistent}=msg;
+    const t=collections[s];
+    try{
+      if(!t||t.fileId!==msg.id||t.label!==msg.label)throw Error();
+      const result=await attachIndex(msg.file,s,{automatic:true,persistent,profile});
+      postMessage({tag:'autoReady',token,...result});
+    }catch{postMessage({tag:'autoReady',token,s,failed:true})}
+    return;
+  }
+  if(msg.op==='indexAttach'){
+    try{postMessage({tag:'indexActive',...await attachIndex(msg.file,msg.s)})}
+    catch(e){postMessage({tag:'indexStopped',text:reason(e)})}
+    return;
+  }
+  if(msg.op==='indexRemove'){
+    collections[msg.s].indexFile=null;resultCache.clear();
+    postMessage({tag:'indexActive',s:msg.s,accelerated:null});return;
+  }
+  if(msg.op==='buildIndex')return buildPersistent(msg);
+  if(msg.op==='warm'){try{await initSQLite()}catch{}return}
+  if(msg.op==='count')return countTables(msg.items);
+  if(msg.op==='anchors'){
+    const t=collections[msg.index];
+    if(t?.keySQL)for(const [pos,key] of msg.points)t.keys.set(pos,key);
+    return;
+  }
+  if(msg.op==='window'){
+    if(!msg.direct&&msg.serial!==serial)return;
+    const data=msg.direct?await browseWindow(msg):await page(results,msg.start,msg.limit);
+    postMessage({tag:'window',serial:msg.serial,start:msg.start,request:msg.request,data});
+    return;
+  }
+  if(msg.op==='learn')return learnCount(msg.s,msg.count);
+  if(msg.op==='inspect')return inspectArchives(msg.files);
+  if(msg.op==='streamDB')return streamDB(msg.file,msg.entry,msg.compare);
+  if(msg.op==='open')await importFiles(msg.files);
+  if(msg.op==='append'){warnings=[];results=[];linkedResults=[];await importFiles(msg.files)}
+  if(msg.op==='remove'){
+    results=[];linkedResults=[];csvCache=null;
+    for(const id of (msg.removeList||[msg.src]).sort((a,b)=>b-a)){
+      const t=collections.splice(id,1)[0];
+      if(t.grams)for(const g of t.grams)gramBytes-=g.filter?.byteLength||0;
+      if(t.db&&!collections.some(a=>a.db===t.db))await engine.close(t.db);
+    }
+    warnings=[];ready();
+  }
+  if(msg.op==='demo'){matrix('נתוני דוגמה',msg.data);ready()}
+  if(msg.op==='search'){
+    try{await search(msg,token)}
+    finally{
+      if(!msg.link&&streaming?.token===token){
+        const last=streaming;
+        while(last.pending.length&&last===streaming&&token===generation)await serviceViews(last);
+        if(streaming===last)streaming=null;
+      }
+    }
+  }
+  if(msg.op==='page'&&(msg.link||serial===msg.serial)){
+    const data=await page(msg.link?linkedResults:results,msg.start,msg.limit);
+    postMessage({tag:'page',serial:msg.serial,data,start:msg.start,uid:msg.uid,link:msg.link});
+  }
+}
+let queue=Promise.resolve();
+onmessage=e=>{
+  const msg=e.data;
+  if(msg.op==='autoSeed'){provideIndexSource(msg);return}
+  if(streaming&&streaming.token===generation&&msg.link&&
+     ((msg.op==='search'&&canUseRelations(msg))||msg.op==='page')){
+    msg.priorityToken=msg.op==='search'?++relatedGeneration:relatedGeneration;
+    streaming.pending.unshift(msg);return;
+  }
+  if(streaming&&streaming.token===generation&&streaming.serial===msg.serial&&!msg.direct&&!msg.link&&
+     (msg.op==='window'||msg.op==='page')){
+    if(msg.op==='page')streaming.pending=streaming.pending.filter(r=>r.link||r.op!=='page');
+    streaming.pending.push(msg);return;
+  }
+  if(msg.op==='indexAck'||msg.op==='abortIndex'){
+    if(writingIndex){
+      if(msg.op==='abortIndex')writingIndex.cancelled=true;
+      const done=writingIndex.ack;writingIndex.ack=null;done?.();
+    }
+    return;
+  }
+  if(msg.op==='written'){const done=blockWritten;blockWritten=null;done?.();return}
+  if(msg.op==='cancelLink'){relatedGeneration++;linkedResults=[];return}
+  if(msg.op==='cancel'){generation++;results=[];return}
+  if(msg.op==='append'||msg.op==='remove'){generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
+  const token=msg.op==='search'?(msg.link?++relatedGeneration:++generation):null;
+  queue=queue.then(()=>process(msg,token)).catch(e=>postMessage({tag:'error',link:msg.link,uid:msg.uid,request:msg.request,serial:msg.serial,text:reason(e)}));
+};

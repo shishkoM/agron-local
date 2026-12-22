@@ -1,0 +1,18 @@
+{
+  "name":"agron-local",
+  "version":"11.0.0",
+  "private":true,
+  "scripts":{
+    "bundle":"node scripts/bundle.cjs",
+    "build":"node scripts/build.cjs",
+    "test":"node --test tests/search.test.cjs"
+  },
+  "devDependencies":{
+    "@e965/xlsx":"0.20.3",
+    "@fontsource-variable/assistant":"5.3.1",
+    "esbuild":"0.28.2",
+    "fflate":"0.8.2",
+    "papaparse":"5.5.3",
+    "wa-sqlite":"1.0.0"
+  }
+}

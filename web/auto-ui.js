@@ -1,0 +1,177 @@
+// One independent builder. The foreground reader always remains available.
+const portableMode=document.documentElement.dataset.portable==='1'&&location.hostname==='127.0.0.1'&&location.protocol==='http:';
+const localBase=portableMode?new URL('./',location.href).href:'';
+let autoJob=null,autoToken=0,autoTimer=0,indexDB=null;
+const manualOnly=new Set(),autoFailures=new Set();
+function openIndexStore(){
+  if(!indexDB)indexDB=new Promise((resolve,reject)=>{
+    const request=indexedDB.open('agron.local.acceleration.10',1);
+    request.onupgradeneeded=()=>request.result.createObjectStore('packed');
+    request.onerror=()=>reject(request.error||Error());request.onblocked=()=>reject(Error());
+    request.onsuccess=()=>{
+      const db=request.result;
+      db.onversionchange=()=>{db.close();indexDB=null};
+      resolve(db);
+    };
+  });
+  return indexDB;
+}
+async function indexStorage(key,op='get',value){
+  if(!key)throw Error();
+  const db=await openIndexStore();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('packed',op==='get'?'readonly':'readwrite');
+    const st=tx.objectStore('packed');
+    const req=op==='put'?st.put(value,key):op==='delete'?st.delete(key):st.get(key);
+    tx.oncomplete=()=>resolve(req.result);
+    tx.onerror=tx.onabort=()=>reject(tx.error||Error());
+  });
+}
+function mappedFields(m){
+  return [...new Set(['first','last','person','city','street','house','booth','place','address','dest'].map(k=>m[k]).filter(k=>k!=null))].sort((a,b)=>a-b);
+}
+const mapProfile=m=>JSON.stringify([mappedFields(m),linkMapping(m),m.phone??null]);
+function matchesProfile(a,m){
+  return a?.version===2&&a.numeric&&!a.linksOnly&&
+    JSON.stringify([a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null])===mapProfile(m);
+}
+function autoKey(t){return JSON.stringify([t.fileId,t.label,t.signature])}
+function stopAutomatic(clear=false){
+  clearTimeout(autoTimer);
+  if(autoJob){autoJob.worker?.terminate();autoJob.controller?.abort();autoJob=null}
+  if(clear){manualOnly.clear();autoFailures.clear()}
+}
+function autoSource(j){
+  if(!j||j.owner!==executor)return -1;
+  return dbs.findIndex(t=>autoKey(t)===j.key);
+}
+function validAuto(j){
+  const s=autoSource(j);
+  return autoJob===j&&s>=0&&mapProfile(maps[s])===j.profile;
+}
+function queueAutomatic(){
+  clearTimeout(autoTimer);
+  if(autoJob&&!validAuto(autoJob))stopAutomatic();
+  if(!demo&&executor&&!indexJob&&!editing)autoTimer=setTimeout(nextAutomatic,20);
+}
+function nextAutomatic(){
+  if(demo||editing||indexJob||!executor)return;
+  if(autoJob){
+    if(autoJob.pendingFile)attachAutomatic(autoJob);
+    return;
+  }
+  const s=dbs.findIndex((t,i)=>{
+    const key=autoKey(t),a=t.accelerated;
+    if(manualOnly.has(key)||autoFailures.has(key))return false;
+    return !a||((a.automatic||a.version===1)&&!matchesProfile(a,maps[i]));
+  });
+  if(s<0){refreshIndexButton();return}
+  const t=dbs[s],j=autoJob={owner:executor,key:autoKey(t),profile:mapProfile(maps[s]),token:++autoToken,
+    label:t.label,id:t.fileId,slot:t.slot,signature:t.signature,total:0,phase:'lookup',pieces:[]};
+  refreshIndexButton();lookupAutomatic(j);
+}
+async function lookupAutomatic(j){
+  let record;
+  if(j.slot==null&&j.signature){
+    try{record=await indexStorage(j.signature)}catch{}
+  }
+  if(!validAuto(j))return;
+  if(record?.profile===j.profile&&record.file instanceof Blob){
+    j.fromSaved=true;j.persistent=true;j.pendingFile=record.file;attachAutomatic(j);
+  }else buildAutomatic(j);
+}
+function buildAutomatic(j){
+  if(!validAuto(j))return;
+  const s=autoSource(j);
+  j.phase='build';j.fromSaved=false;j.pendingFile=null;
+  refreshIndexButton();
+  try{
+    const w=j.worker=makeWorker(),channel=new MessageChannel();
+    w.onerror=()=>autoFailed(j);
+    w.onmessage=({data:d})=>{
+      if(!validAuto(j))return;
+      if(d.tag==='indexProgress'){
+        j.total=d.total;j.size=d.size;refreshIndexButton();
+      }else if(d.tag==='indexBytes'){
+        try{j.pieces.push(new Blob([d.data]));w.postMessage({op:'indexAck'})}catch{autoFailed(j)}
+      }else if(d.tag==='indexBuilt'){
+        w.terminate();j.worker=null;
+        finishAutomatic(j,d).catch(()=>autoFailed(j));
+      }else if(d.tag==='indexStopped'||d.tag==='error')autoFailed(j);
+    };
+    w.postMessage({op:'autoBuild',port:channel.port1,mapping:maps[s]},[channel.port1]);
+    executor.postMessage({op:'autoSeed',s,id:j.id,label:j.label,port:channel.port2},[channel.port2]);
+  }catch{autoFailed(j)}
+}
+async function finishAutomatic(j,d){
+  j.phase='save';refreshIndexButton();
+  const file=new File(j.pieces,'אינדקס אוטומטי.agidx');
+  j.pieces=null;
+  if(file.size!==d.size)throw Error();
+  j.persistent=false;j.pendingFile=file;
+  try{
+    if(j.slot!=null&&portableMode){
+      j.controller=new AbortController();
+      const res=await fetch(localBase+'save?i='+j.slot,{method:'POST',headers:{'X-Index':'agron-v10'},
+        body:file,signal:j.controller.signal});
+      if(!res.ok)throw Error();
+      const item=await res.json();
+      if(item.size!==file.size)throw Error();
+      j.pendingFile={...item,localBase};
+    }else{
+      await indexStorage(j.signature,'put',{profile:j.profile,file});
+    }
+    j.persistent=true;
+  }catch{}
+  if(validAuto(j))attachAutomatic(j);
+}
+function attachAutomatic(j){
+  if(editing||!validAuto(j)||!j.pendingFile||j.phase==='attach')return;
+  j.phase='attach';refreshIndexButton();
+  post({op:'autoAttach',s:autoSource(j),id:j.id,label:j.label,file:j.pendingFile,
+    profile:j.profile,persistent:j.persistent,token:j.token});
+}
+function automaticReply(d){
+  const j=autoJob;
+  if(!j||j.token!==d.token||!validAuto(j))return;
+  if(d.failed){
+    if(j.fromSaved){buildAutomatic(j);return}
+    autoFailed(j);return;
+  }
+  const t=dbs[autoSource(j)];
+  t.accelerated=d.accelerated;t.count=d.count;t.countFile=null;
+  autoJob=null;refreshIndexButton();listSources();showSize();queueAutomatic();
+}
+function autoFailed(j){
+  if(j!==autoJob)return;
+  autoFailures.add(j.key);stopAutomatic();refreshIndexButton();queueAutomatic();
+}
+function automaticMessage(){
+  if(demo)return '';
+  const items=source<0?dbs:[dbs[source]].filter(Boolean);
+  const done=items.filter(t=>t.accelerated).length;
+  if(autoJob&&(source<0||source===autoSource(autoJob))){
+    const j=autoJob,s=autoSource(j);
+    const suffix=items.length>1?' · '+num(done+1)+' מתוך '+num(items.length):'';
+    const detail=j.phase==='build'&&j.total?' · '+num(j.total)+' רשומות':'';
+    const step=j.phase==='lookup'?'בודק אינדקס':j.phase==='build'?'מכין אינדקס ברקע':j.phase==='save'?'שומר אינדקס':'מפעיל אינדקס';
+    return step+suffix+' · '+(dbs[s]?.label||j.label)+detail+' · אפשר לחפש כעת';
+  }
+  if(items.some(t=>autoFailures.has(autoKey(t))))return 'הכנת חלק מהאינדקסים נכשלה. החיפוש במקורות אלה ימשיך בסריקה.';
+  if(items.some(t=>t.accelerated?.automatic&&!t.accelerated.persistent))return 'אינדקס זמני פעיל. השמירה לא הצליחה ולכן האינדקס ייבנה שוב בפתיחה הבאה.';
+  if(!items.some(t=>t.accelerated?.automatic))return '';
+  if(items.some(t=>t.slot!=null))return 'האינדקסים המקומיים מוכנים. להעברה למחשב אחר העתיקו את כל התיקייה, כולל קובצי ‎.agidx.';
+  return 'האינדקס הדחוס זמין בחלון זה. לשימוש חוזר אוטומטי הניחו את המאגר ליד התוכנה לפני הפעלתה.';
+}
+async function openLocalFolder(){
+  try{
+    const r=await fetch(localBase+'files',{cache:'no-store'});
+    if(!r.ok)throw Error();
+    const files=(await r.json()).map(f=>({...f,localBase}));
+    if(files.some(f=>!f.name.toLowerCase().endsWith('.agidx'))){
+      load(files);return;
+    }
+    load();
+  }catch{load();warning('לא ניתן לקרוא את תיקיית המאגרים. פתחו שוב את התוכנה מהכונן.')}
+}
+try{if(portableMode)openLocalFolder();else load()}catch{warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.')}

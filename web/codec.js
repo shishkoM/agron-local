@@ -1,0 +1,311 @@
+// All compact formats are independent blocks. A lookup never inflates the entire file.
+function putV(dst,p,v){
+  while(v>127){dst[p++]=128|(v&127);v>>>=7}
+  dst[p++]=v;return p;
+}
+function getV(b,r){
+  let x=0;
+  for(let j=0;j<5&&r.p<b.length;j++){
+    const v=b[r.p++];x|=(v&127)<<(j*7);
+    if(v<128)return x>>>0;
+  }
+  indexError();
+}
+function vcost(x){return x<128?1:x<16384?2:x<2097152?3:x<268435456?4:5}
+function putPacked(dst,base,bit,width,value){
+  const p=base+(bit>>>3),shift=bit&7;
+  let n=(value<<shift)>>>0;
+  dst[p]|=n&255;
+  if(width+shift>8)dst[p+1]|=(n>>>8)&255;
+  if(width+shift>16)dst[p+2]|=(n>>>16)&255;
+  if(width+shift>24)dst[p+3]|=n>>>24;
+  if(width+shift>32)dst[p+4]|=value>>>(32-shift);
+}
+function getPacked(b,base,bit,width){
+  const p=base+(bit>>>3),shift=bit&7;
+  let x=(b[p]|(b[p+1]<<8)|(b[p+2]<<16)|(b[p+3]<<24))>>>shift;
+  if(width+shift>32)x|=b[p+4]<<(32-shift);
+  return x&((1<<width)-1);
+}
+// Split sorted integers into packed low bits and a unary-coded monotone high part.
+function efSize(k,last,l){
+  return 1+vcost(k)+Math.ceil(k*l/8)+Math.ceil((k+(last>>>l))/8);
+}
+function putEF(dst,p,values,k,l){
+  dst[p++]=l;p=putV(dst,p,k);
+  const upper=p+Math.ceil(k*l/8),mask=(1<<l)-1;
+  let bit=0;
+  for(let i=0;i<k;i++){
+    const val=values[i];
+    if(l)putPacked(dst,p,i*l,l,val&mask);
+    bit=(val>>>l)+i;
+    dst[upper+(bit>>>3)]|=1<<(bit&7);
+  }
+  return upper+1+(bit>>>3);
+}
+function getEF(b,p,limit,consume){
+  const l=b[p++],r={p},k=getV(b,r);
+  checkIndex(l<=30&&k>0&&k<=limit);
+  const first=r.p,upper=first+Math.ceil(k*l/8);
+  let rank=0;
+  for(let i=upper;i<b.length;i++){
+    let byte=b[i];
+    while(byte){
+      const high=(i-upper)*8+31-Math.clz32(byte&-byte)-rank;
+      const low=l?getPacked(b,first,rank*l,l):0;
+      const value=((high<<l)|low)>>>0;
+      if(consume(value)===false)return;
+      rank++;byte&=byte-1;
+    }
+  }
+  checkIndex(rank===k);
+}
+// Choose using encoded byte counts. Equal strides, runs and complements are
+// important for recurring values in sorted exports and dense numeric postings.
+function encodeRows(dst,p,list,n){
+  const k=list.length,first=list[0],last=list[k-1];
+  if(k===n){dst[p++]=2;return p}
+  if(k===1){dst[p++]=0;return putV(dst,p,first)}
+  const stride=list[1]-first;
+  let same=true,runCost=1,deltaCost=1,blockCost=1+vcost(k),base=0,peak=0;
+  for(let i=0;i<k;i++){
+    const d=i?list[i]-list[i-1]:first;
+    if(i&&d!==stride)same=false;
+    deltaCost+=vcost(d);
+    if(d!==1&&i){runCost+=vcost(list[base]-(base?list[base-1]+1:0))+vcost(i-base-1);base=i}
+    peak=Math.max(peak,d);
+    if((i&127)===127||i===k-1){
+      blockCost+=1+Math.ceil(((i&127)+1)*(32-Math.clz32(peak))/8);
+      peak=0;
+    }
+  }
+  runCost+=vcost(list[base]-(base?list[base-1]+1:0))+vcost(k-base-1);
+  const constantCost=same?1+vcost(first)+vcost(stride)+vcost(k):Infinity;
+  const width=Math.max(0,Math.floor(Math.log2((last+1)/k)));
+  const efCost=1+efSize(k,last,width),bitmapCost=1+Math.ceil(n/8);
+  let inverseCost=Infinity;
+  if(k>n*0.88){
+    inverseCost=1;let prev=0,at=0;
+    for(let i=0;i<n;i++)if(list[at]===i)at++;
+      else{inverseCost+=vcost(i-prev);prev=i}
+  }
+  const best=Math.min(deltaCost,runCost,constantCost,blockCost,bitmapCost,efCost,inverseCost);
+  if(best===constantCost){
+    dst[p++]=3;p=putV(dst,p,first);p=putV(dst,p,stride);return putV(dst,p,k);
+  }
+  if(best===bitmapCost){
+    dst[p++]=1;
+    for(let i=0;i<k;i++)dst[p+(list[i]>>>3)]|=1<<(list[i]&7);
+    return p+bitmapCost-1;
+  }
+  if(best===runCost){
+    dst[p++]=4;
+    for(let a=0,prev=0;a<k;){
+      let end=a;
+      while(end+1<k&&list[end+1]===list[end]+1)end++;
+      p=putV(dst,p,list[a]-prev);p=putV(dst,p,end-a);prev=list[end]+1;a=end+1;
+    }
+    return p;
+  }
+  if(best===inverseCost){
+    dst[p++]=7;
+    for(let i=0,at=0,prev=0;i<n;i++)if(list[at]===i)at++;
+      else{p=putV(dst,p,i-prev);prev=i}
+    return p;
+  }
+  if(best===efCost){dst[p++]=5;return putEF(dst,p,list,k,width)}
+  if(best===blockCost){
+    dst[p++]=6;p=putV(dst,p,k);
+    for(let start=0;start<k;start+=128){
+      const end=Math.min(k,start+128);
+      let high=0;
+      for(let i=start;i<end;i++)high=Math.max(high,list[i]-(i?list[i-1]:0));
+      const w=32-Math.clz32(high);dst[p++]=w;
+      for(let i=start;i<end;i++)putPacked(dst,p,(i-start)*w,w,list[i]-(i?list[i-1]:0));
+      p+=Math.ceil((end-start)*w/8);
+    }
+    return p;
+  }
+  dst[p++]=0;
+  for(let i=0;i<k;i++)p=putV(dst,p,list[i]-(i?list[i-1]:0));
+  return p;
+}
+function includeCompact(b,mask,rows){
+  const r={p:1};
+  function add(i){checkIndex(i<rows);mask[i>>>5]|=1<<(i&31)}
+  if(b[0]===3){
+    let start=getV(b,r),stride=getV(b,r),count=getV(b,r);
+    checkIndex(count<=rows&&stride>0);
+    for(let i=0;i<count;i++,start+=stride)add(start);
+  }else if(b[0]===4){
+    let cur=0;
+    while(r.p<b.length){
+      cur+=getV(b,r);const end=cur+getV(b,r)+1;
+      checkIndex(end<=rows);while(cur<end)add(cur++);
+    }
+  }else if(b[0]===5)getEF(b,1,rows,add);
+  else if(b[0]===6){
+    const count=getV(b,r);checkIndex(count<=rows);
+    let pos=0;
+    for(let start=0;start<count;start+=128){
+      const w=b[r.p++],n=Math.min(count-start,128);
+      checkIndex(w<=20&&r.p+Math.ceil(w*n/8)<=b.length);
+      for(let i=0;i<n;i++){pos+=getPacked(b,r.p,i*w,w);add(pos)}
+      r.p+=Math.ceil(w*n/8);
+    }
+  }else if(b[0]===7){
+    // Union the complement into the destination without clearing earlier terms.
+    let cur=0,prior=0;
+    while(r.p<b.length){
+      cur+=getV(b,r);checkIndex(cur<rows);
+      while(prior<cur)add(prior++);
+      prior=cur+1;
+    }
+    while(prior<rows)add(prior++);
+  }else indexError();
+}
+function compactBytes(b){
+  if(b.length<512)return [b,false];
+  const packed=deflateSync(b,{level:4});
+  return packed.length+96<b.length*.91?[packed,true]:[b,false];
+}
+function unpackBytes(b,size){
+  checkIndex(size>0&&size<268435456);
+  const dst=inflateSync(b,{out:new Uint8Array(size)});
+  checkIndex(dst.length===size);return dst;
+}
+async function sharedLexicon(out,keys){
+  const text=JSON.stringify(keys);
+  const bytes=idxEncoder.encode(text),sum=indexCheck(bytes),tag=bytes.length+'-'+sum;
+  const prev=out.shared.get(tag);
+  if(prev&&prev.text===text)return prev.id;
+  const [data,z]=compactBytes(bytes),id=out.lex.length;
+  out.lex.push({at:out.size,len:data.length,crc:sum,raw:z?bytes.length:0});
+  if(out.shared.size>48)out.shared.clear();
+  if(text.length<3000000)out.shared.set(tag,{text,id});
+  await out.write(data);return id;
+}
+const listPageSize=32768;
+async function storeCompact(group,out,n){
+  const size=group.lists.length;
+  if(!size||group.skip)return null;
+  const keys=Array.from(group.keys.keys());
+  if(group.label===-2)keys.sort((a,b)=>a-b);
+  else keys.sort();
+  const lex=await sharedLexicon(out,keys);
+  const primary=new Uint8Array(group.entries*3+size+16);
+  const lenA=new Uint8Array(size*5);
+  const tryGaps=group.entries>=512&&primary.byteLength<80*1048576;
+  const gaps=tryGaps?new Uint8Array(primary.length):null;
+  const lenB=tryGaps?new Uint8Array(lenA.length):null;
+  let p=0,at=0,q=0,bt=0,differences=0;
+  for(let j=0;j<size;j++){
+    const first=p,list=group.keys.get(keys[j]);
+    p=encodeRows(primary,p,list,n);
+    at=putV(lenA,at,p-first);
+    if(!tryGaps)continue;
+    const start=q,tag=primary[first];
+    if(tag===5||tag===6){
+      gaps[q++]=0;
+      for(let i=0;i<list.length;i++)q=putV(gaps,q,list[i]-(i?list[i-1]:0));
+      if(q-start>(p-first)*1.7)q=start;
+      else differences+=p-first;
+    }
+    if(q===start){
+      gaps.set(primary.subarray(first,p),q);q+=p-first;
+    }
+    bt=putV(lenB,bt,q-start);
+  }
+  // Bit-packing can hide repeated byte patterns. Compare the final encoded
+  // sizes, including directories. Search reads just the winning representation.
+  let best=packListPages(primary,p,lenA,at);
+  if(differences>p/12){
+    const alternative=packListPages(gaps,q,lenB,bt);
+    if(alternative.total<best.total)best=alternative;
+  }
+  const {bin,info,used,plain,buf}=best;
+  const desc={at:out.size,info:bin.length,crc:indexCheck(info),size,len:used,plain,lex,raw:bin===info?0:info.length};
+  await out.write(bin);await out.write(buf.subarray(0,used));
+  return desc;
+}
+function packListPages(buf,p,lengths,at){
+  const pages=Math.ceil(p/listPageSize);
+  const info=new Uint8Array(pages*8+at);
+  const sizes=new Uint32Array(info.buffer,0,pages),checks=new Uint32Array(info.buffer,pages*4,pages);
+  info.set(lengths.subarray(0,at),pages*8);
+  let used=0;
+  for(let j=0;j<pages;j++){
+    const slice=buf.subarray(j*listPageSize,Math.min(p,(j+1)*listPageSize));
+    const [block]=compactBytes(slice);
+    sizes[j]=block.length;checks[j]=indexCheck(block);
+    buf.set(block,used);used+=block.length;
+  }
+  const [bin]=compactBytes(info);
+  return {buf,plain:p,used,bin,info,total:bin.length+used};
+
+}
+function loadCompactDirectory(idx,part,prepared){
+  const lex=idx.meta.lex[part.lex];checkIndex(!!lex);
+  idx.lex??=new Map();
+  let names=idx.lex.get(lex);
+  if(!names){
+    let bytes=prepared?.get(lex.at)??indexSlice(idx.file,lex.at,lex.len);
+    if(lex.raw)bytes=unpackBytes(bytes,lex.raw);
+    checkIndex(indexCheck(bytes)===lex.crc);
+    names=JSON.parse(idxDecoder.decode(bytes));
+    checkIndex(Array.isArray(names)&&names.length===part.size);
+    if(idx.lex.size>=48)idx.lex.clear();
+    if(bytes.length<=2000000)idx.lex.set(lex,names);
+  }
+  let b=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.info);
+  if(part.raw)b=unpackBytes(b,part.raw);
+  const pages=Math.ceil(part.plain/listPageSize);
+  checkIndex(indexCheck(b)===part.crc&&part.size===names.length&&b.length>=pages*8+part.size);
+  const offsets=new Uint32Array(part.size+1),checks=new Uint32Array(b.buffer,b.byteOffset+pages*4,pages);
+  const sizes=new Uint32Array(b.buffer,b.byteOffset,pages),physical=new Uint32Array(pages+1);
+  for(let i=0;i<pages;i++){
+    checkIndex(sizes[i]>0&&sizes[i]<=Math.min(listPageSize,part.plain-i*listPageSize));
+    physical[i+1]=physical[i]+sizes[i];
+  }
+  const cursor={p:pages*8};
+  for(let i=0;i<part.size;i++)offsets[i+1]=offsets[i]+getV(b,cursor);
+  checkIndex(cursor.p===b.length&&offsets[part.size]===part.plain&&physical[pages]===part.len);
+  return {names,offsets,checks,physical,weight:offsets.byteLength+b.length+part.size*18+physical.byteLength};
+}
+function readCompactTerms(idx,seg,part,dir,selected,mask){
+  const {offsets,checks,physical}=dir;
+  idx.pages??=new Map();
+  const base=part.at+part.info;
+  let pageNo=-1,page=null;
+  function fetchPage(j){
+    if(pageNo===j)return page;
+    const at=base+physical[j],n=physical[j+1]-physical[j];
+    const unpacked=Math.min(listPageSize,part.plain-j*listPageSize);
+    page=idx.pages.get(at);
+    if(!page){
+      const b=idx.readAhead?.get(at)??indexSlice(idx.file,at,n);
+      checkIndex(indexCheck(b)===checks[j]);
+      page=n===unpacked?b:unpackBytes(b,unpacked);
+      if(idx.pages.size>=640)idx.pages.delete(idx.pages.keys().next().value);
+    }else idx.pages.delete(at);
+    idx.pages.set(at,page);pageNo=j;
+    return page;
+  }
+  for(const id of selected){
+    let from=offsets[id],to=offsets[id+1];
+    checkIndex(from<to);
+    const j=Math.floor(from/listPageSize);
+    if(to<=(j+1)*listPageSize){
+      includeList(fetchPage(j).subarray(from-j*listPageSize,to-j*listPageSize),mask,seg.n);
+    }else{
+      const b=new Uint8Array(to-from);
+      for(let pos=from;pos<to;){
+        const p=Math.floor(pos/listPageSize),start=pos-p*listPageSize;
+        const end=Math.min(to,(p+1)*listPageSize);
+        b.set(fetchPage(p).subarray(start,end-p*listPageSize),pos-from);pos=end;
+      }
+      includeList(b,mask,seg.n);
+    }
+  }
+  return mask;
+}

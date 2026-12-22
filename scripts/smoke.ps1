@@ -1,0 +1,36 @@
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("Agron-Test-" + [guid]::NewGuid())
+New-Item $dir -ItemType Directory | Out-Null
+$exe = Join-Path $dir 'Agron-Portable.exe'
+try {
+    Copy-Item (Join-Path $PSScriptRoot '../dist/Agron-Portable.exe') $exe
+    $csv = Join-Path $dir 'example.csv'
+    $lines = @('first_name,last_name,city') + (1..600 | ForEach-Object { "Test$_,Demo,Sample" })
+    [IO.File]::WriteAllLines($csv, [string[]]$lines, [Text.Encoding]::UTF8)
+    $before = (Get-FileHash $csv).Hash
+    foreach ($pass in 1,2) {
+        $app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+        try {
+            $deadline = (Get-Date).AddSeconds(60)
+            do {
+                Start-Sleep -Milliseconds 300
+                $app.Refresh()
+                if ($app.HasExited) { throw "App exited before startup, code $($app.ExitCode)" }
+                $indexes = @(Get-ChildItem $dir -Filter 'agron-auto-*.agidx')
+                if ((Get-Date) -gt $deadline) { throw 'Window or automatic index unavailable. Check WebView2 Runtime.' }
+            } until ($app.MainWindowHandle -ne 0 -and $indexes.Count -eq 1)
+            if (!$app.MainWindowTitle) { throw 'Window has no title' }
+            if ($pass -eq 1) { $time = $indexes[0].LastWriteTimeUtc }
+            Start-Sleep -Seconds 2
+            if ((Get-Item $indexes[0].FullName).LastWriteTimeUtc -ne $time) { throw 'Companion file changed' }
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000)) { throw 'Window did not close' }
+        } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
+            $app.Dispose()
+        }
+    }
+    if ((Get-FileHash $csv).Hash -ne $before) { throw 'Source changed' }
+    Write-Host 'Window, input discovery, indexing, reopening and shutdown passed.'
+} finally {
+    Remove-Item $dir -Recurse -Force
+}
