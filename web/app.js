@@ -513,16 +513,24 @@ function timingReply(d,final){
 }
 $('speedDetails').onclick=()=>{
   const m=measurement;if(!m||m.end==null)return;
-  const {path,inspected,bytes,displayMs,queuedMs,checked,indexed}=m.stats||{};
+  const {path,inspected,bytes,displayMs,queuedMs,checked,indexed,lanes,dispatchMs,busy}=m.stats||{};
   const method={diskIndex:'אינדקס קבוע בכונן',diskCheck:'אינדקס קבוע ואימות מול המאגר',hebrew:'סריקה מהירה בעברית',index:'אינדקס זמני בעברית',repeat:'תוצאות שמורות בזיכרון',narrow:'צמצום תוצאות קודמות',memory:'עמודות בזיכרון',mixed:'שילוב שיטות',scan:'סריקה'}[path]||'סריקה';
   const lines=['אגרון מקומי · גרסה 0.1.0',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
     m.first==null?'לא נמצאו התאמות':'תוצאה ראשונה — '+elapsed(m.first),
     'סיום — '+elapsed(m.end)];
+  if(m.mergedDuringSearch)lines.push('האיחוד נטען במהלך החיפוש וזמנו כלול במדידה');
   if(indexed!=null){
     lines.push('טבלאות עם אינדקס קבוע — '+num(indexed)+' מתוך '+num(m.tables));
     if(queuedMs!=null)lines.push('המתנה למנוע החיפוש — '+elapsed(queuedMs));
+    if(queuedMs>=100&&dispatchMs!=null){
+      lines.push('מתוך ההמתנה, עד קליטת הבקשה — '+elapsed(dispatchMs));
+      const activity={search:'חיפוש קודם',window:'טעינת שורות',page:'טעינת שורות',installPeople:'טעינת האיחוד',
+        peopleScope:'בחירת מאגרים',columnSeeds:'בדיקת עמודות',order:'מיון',autoAttach:'חיבור האינדקס'};
+      if(activity[busy])lines.push('פעולה קודמת במנוע — '+activity[busy]);
+    }
+    if(lanes)lines.push('תהליכי חיפוש במקביל — '+num(lanes));
     lines.push('קריאת הרשומות הראשונות לתצוגה — '+elapsed(displayMs));
     if(checked)lines.push('רשומות שנבדקו מול המקור — '+num(checked));
   }
@@ -535,13 +543,17 @@ $('speedDetails').onclick=()=>{
   foot.append(btn('העתקת דוח','primary',()=>copyText(report),'copy'));
 };
 let runningQuery=null;
-function queue(){
+function queue(event){
   inputStart=performance.now();
   clearTimeout(delay);if(!executor)return;
   if(counting?.expandAt!=null)stopCounting();
   if(waiting){serial++;runningQuery=null;post({op:'cancel'})}
   const instant=demo||!!sourceCount()&&sourceCount()<=45000||dbs.every((d,i)=>source>=0&&source!==i||d.accelerated);
-  delay=setTimeout(()=>searchNow(false),instant?4:65);
+  // Coalesce individual keystrokes on large tables. Paste, Enter and
+  // clearing the box keep the immediate path. Timing includes this delay.
+  const typing=event?.type==='input'&&event.target.value&&event.inputType!=='insertFromPaste'&&
+    (event.data?.length||0)<=1&&sourceCount()>=750000;
+  delay=setTimeout(()=>searchNow(false),typing?95:instant?4:65);
 }
 $('searchForm').oninput=queue;
 $('searchForm').onchange=e=>{if(e.target.tagName==='SELECT'||e.target.type==='checkbox')queue()};

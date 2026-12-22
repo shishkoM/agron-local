@@ -215,7 +215,7 @@ function relationRows(idx,seg,wanted){
 
 // Combine small, non-contiguous reads into one browser operation per phase.
 // This fetches only the required fingerprint buckets, in file order.
-function gatherRanges(file,jobs){
+function* rangeBatches(file,jobs){
   if(!jobs.length)return;
   jobs.sort((a,b)=>a.at-b.at);
   for(let k=0;k<jobs.length;){
@@ -232,12 +232,20 @@ function gatherRanges(file,jobs){
       }while(k<jobs.length&&jobs[k].at===end&&n<2097152);
       slices.push(file.slice(at,end));
     }
+    yield {slices,start,end:k,n};
+  }
+}
+function applyRanges(jobs,start,end,data){
+  for(let j=start,offset=0;j<end;j++){
+    const job=jobs[j];
+    job.apply(job.view?data.subarray(offset,offset+job.n):data.slice(offset,offset+job.n));offset+=job.n;
+  }
+}
+function gatherRanges(file,jobs){
+  for(const {slices,start,end,n} of rangeBatches(file,jobs)){
     const data=file.localBase?file.bytes(slices):indexSlice(slices.length>1?new Blob(slices):slices[0],0,n);
     if(file.localBase)requestedBytes+=data.length;
-    for(let j=start,offset=0;j<k;j++){
-      const job=jobs[j];
-      job.apply(job.view?data.subarray(offset,offset+job.n):data.slice(offset,offset+job.n));offset+=job.n;
-    }
+    applyRanges(jobs,start,end,data);
   }
 }
 // Integer IDs, parent and partner references share sorted pages with free

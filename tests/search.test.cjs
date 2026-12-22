@@ -974,7 +974,8 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
   file.localBase='local';
   const sent=[];
   db.performance=performance;db.requestedBytes=0;db.idx=idx;db.segs=segments;
-  db.lane={postMessage(request){sent.push(request);if(!db.pauseLane)db.numericMessage(request)}};
+  let laneQueue=Promise.resolve();
+  db.lane={postMessage(request){sent.push(request);if(!db.pauseLane)laneQueue=laneQueue.then(()=>db.numericMessage(request))}};
   db.postMessage=d=>db.complete(d);
   vm.runInContext(`
     laneIndexes=new Map([[4,idx]]);
@@ -992,18 +993,22 @@ test('cold worker masks preserve exact fields, substrings, address conflicts and
     original.raw=9*1048576;
     try{return db.parallelWords(idx,q)}finally{original.raw=raw}
   };
-  for(const [qs,exact] of [[{all:'יעקב'},false],[{first:'יעקב'},false],[{first:'יעקב'},true]]){
+  for(const [qs,exact] of [[{all:'יעקב'},false],[{first:'יעקב'},false],[{first:'יעקב'},true],
+    [{all:'יעקב משפחה'},false],[{all:'שם רחוב3'},false],[{first:'שם',last:'משפחה3'},false],
+    [{all:'יעקב',first:'שם'},false],[{all:'רחוב1 משפחה3 שם'},false]]){
     const match=db.makeTest({qs,exact,custom:[]},m),matchHidden=db.makeTest({qs,exact,custom:[]},m,hidden.skip);
-    const get=schedule(plan(qs,exact));
-    assert.equal(await get(0),undefined);
-    const result=await get(1);
-    assert.equal(result.verify,false);
-    assert.deepEqual(rows.map((_,i)=>!!(result.mask[i>>>5]&(1<<(i&31)))),rows.map((r,i)=>(i===33?matchHidden:match)(r)));
-    await get(2);
+    const query=plan(qs,exact),get=schedule(query);
+    for(const [k,part] of segments.entries()){
+      await get(k);
+      assert.ok([...query.tests,...query.required].every(q=>q.prepared?.seg===part));
+      const [result]=db.intersectBatch(idx,[part],query);
+      assert.equal(result.verify,false);
+      assert.deepEqual(rows.map((_,i)=>!result.none&&!!(result.mask[i>>>5]&(1<<(i&31)))),
+        rows.map((r,i)=>(i+part.start===hide?matchHidden:match)(r)));
+    }
   }
-  assert.equal(sent.length,6);
-  assert.equal(db.wordRequest(meta,plan({first:'יעקב',last:'כהן'})),undefined);
-  assert.equal(db.wordRequest(meta,plan({all:'1234'})),undefined);
+  assert.ok(sent.some(r=>r.start===0&&r.queries.length===2));
+  assert.equal(db.wordRequest(meta,plan({all:'1234'}).required[0]).text,'1234');
   db.pauseLane=true;
   const pending=schedule(plan({first:'ש'}))(1);
   db.cancelNumbers();
@@ -1039,12 +1044,14 @@ test('prefetched dictionaries stay with their ticket when a later read finishes 
   const idx=db.idx={file,cache:new Map(),byStart:new Map([[0,seg(4,0)],[5,seg(45,1)]]),
     meta:{lex:[{at:10,len:3},{at:40,len:3}]}};
   vm.runInContext('laneIndexes=new Map([[7,idx]])',db);
-  const run=start=>db.readWordAhead({slot:7,start,query:{text:'x',groups:[1]}});
+  const run=start=>db.readWordAhead({slot:7,start,queries:[{text:'x',groups:[1]},{text:'y',groups:[1]}]});
   const first=run(0),second=run(5);
   pending.get('local/read?i=7&r=140-3,145-2')([5,6,7,8,9]);
-  const b=await second;
+  const [b,other]=await second;
+  assert.equal(b.dirs,other.dirs);
+  assert.equal(other.bytes,0);
   pending.get('local/read?i=7&r=104-2,110-3')([0,1,2,3,4]);
-  const a=await first;
+  const [a]=await first;
   assert.equal(a.bytes,5);
   assert.deepEqual([...a.dirs.get(10)],[2,3,4]);
   assert.deepEqual([...b.dirs.get(40)],[5,6,7]);
@@ -1144,4 +1151,103 @@ test('numeric workers reuse one SIMD memory across many columns and later growth
     expected[0]|=1<<j;expected[(n-1)>>>5]|=1<<((n-1)&31);
     assert.deepEqual(mask,expected);
   }
+});
+
+test('cancelling a running dictionary read aborts only obsolete tickets',async()=>{
+  const db=companionContext();
+  db.AbortController=AbortController;
+  vm.runInContext(read('web/local-worker.js')+'\n'+read('web/parallel.js'),db);
+  const FolderFile=vm.runInContext('FolderFile',db);
+  const file=new FolderFile({localBase:'local/',slot:2,size:200});
+  const seg={parts:{1:{at:5,info:3,lex:0,size:1}}};
+  db.idx={file,cache:new Map(),byStart:new Map([[0,seg]]),meta:{lex:[{at:10,len:3}]}};
+  vm.runInContext('laneIndexes=new Map([[2,idx]])',db);
+  const calls=[];
+  db.fetch=(url,{signal})=>new Promise((resolve,reject)=>{
+    calls.push({signal,resolve});
+    signal.addEventListener('abort',()=>reject(Error('cancelled')));
+  });
+  const request=ticket=>db.readWordAhead({ticket,slot:2,start:0,queries:[{text:'x',groups:[1]}]});
+  const old=request(11),current=request(12);
+  db.onmessage({data:{op:'cancelTickets',through:11}});
+  await assert.rejects(old,/cancelled/);
+  assert.equal(calls[0].signal.aborted,true);
+  assert.equal(calls[1].signal.aborted,false);
+  calls[1].resolve({ok:true,arrayBuffer:async()=>new Uint8Array(6).buffer});
+  assert.equal((await current)[0].bytes,6);
+  assert.equal(vm.runInContext('wordReads.size',db),0);
+});
+
+test('resident dictionaries are verified once, bounded and reusable across terms',async()=>{
+  const db=companionContext();
+  db.DecompressionStream=DecompressionStream;
+  const raw=new TextEncoder().encode(JSON.stringify(Array.from({length:5000},(_,i)=>'מילה'+i)));
+  const packed=db.deflateSync(raw),part={size:5000,lex:0,at:1,info:2};
+  const lex={at:4,len:packed.length,raw:raw.length,crc:db.indexCheck(raw)};
+  const idx={meta:{lex:[lex]},cache:new Map(),keyBytes:new Map(),keyRoom:raw.length};
+  const cond=chars=>({scan:true,chars,groups:[1],match:v=>v.includes(chars),cache:new WeakMap()});
+  const dirs=new Map([[4,packed]]),parts=[[part,1]];
+  lex.crc^=1;
+  await assert.rejects(db.prepareKeys(idx,parts,cond('מילה1'),dirs));
+  assert.equal(idx.keyBytes.size,0);
+  lex.crc^=1;
+  await db.prepareKeys(idx,parts,cond('מילה1'),dirs);
+  assert.equal(idx.keyRoom,0);
+  const next=cond('מילה4901'),batch=db.termRanges(idx,[{parts:{1:part}}],next);
+  assert.deepEqual(Array.from(batch.jobs,j=>j.at),[part.at]);
+  const selected=await db.prepareKeys(idx,parts,next,new Map());
+  assert.deepEqual([...selected.get(lex)],[4901]);
+  assert.equal(idx.keyRoom,0);
+});
+
+test('a cancelled viewport yields to a newer search before any database read',async()=>{
+  const db=companionContext();
+  db.performance=performance;db.cancelNumbers=()=>{};
+  let reads=0;
+  db.browseWindow=async()=>{reads++;return []};
+  db.postMessage=()=>{};
+  db.onmessage({data:{op:'window',direct:true,serial:1}});
+  db.onmessage({data:{op:'cancel'}});
+  await vm.runInContext('queue',db);
+  assert.equal(reads,0);
+  db.onmessage({data:{op:'window',direct:true,serial:2}});
+  await vm.runInContext('queue',db);
+  assert.equal(reads,1);
+});
+
+test('a numeric token merges dictionary hits with numeric column hits before caching',()=>{
+  const db=companionContext();
+  const idx={meta:{ids:[]},cache:new Map(),used:0};
+  const seg={n:6,start:0},state={seg};
+  const q={free:true,raw:'123',alias:'',parallel:new Map([[seg,Uint32Array.of(4)]]),
+    prepared:{seg,mask:Uint32Array.of(2)}};
+  const mask=db.freeMatches(idx,[state],q).get(state);
+  assert.equal(mask[0],6);
+  mask[0]=0;
+  const cached=db.freeMatches(idx,[state],{raw:'123',alias:''});
+  assert.equal(cached.get(state)[0],6);
+});
+
+test('unfiltered merged scroll offsets are lazy and resume safely after cancellation',async()=>{
+  const db=companionContext();
+  const n=30000,ids=new Uint32Array(2*n);
+  for(let i=0;i<n;i++){
+    ids[i]=i+1;
+    ids[n+i]=i%2===0?i+1:i+n+1;
+  }
+  const index={...db.linkPeople(ids,[0,n]),columns:[0,0],counts:[n,n]};
+  db.installPeople(index);
+  assert.equal(index.direct[0],null);
+  assert.equal(index.direct[1].pos,0);
+  const initial=await db.peopleWindow(index,1,64);
+  assert.equal(index.direct[1].pos,8192);
+  assert.equal(initial[0].offsets[0],1);
+  assert.equal(await db.peopleWindow(index,1,n/2,async()=>false),undefined);
+  assert.equal(index.direct[1].pos,8192);
+  const final=await db.peopleWindow(index,1,n/2);
+  assert.equal(final,initial);
+  assert.equal(index.direct[1].view.total,n/2);
+  assert.equal(final.at(-1).pos+final.at(-1).offsets.at(-1),n-1);
+  await db.peopleWindow(index,1,2);
+  assert.equal(index.direct[1].view.total,n/2);
 });

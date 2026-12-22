@@ -156,7 +156,14 @@ function peopleScopeReady(d){
 function refreshPeopleSheet(){
   if(!sheet||source>=0)return;
   const old=sheet,left=sheetFrame.scrollLeft,expanded=$('results').classList.contains('expandedSheet');
+  // If the saved merge becomes available during a search, keep the clock
+  // running from the user's last input through the merged answer.
+  const previous=waiting&&inputStart==null&&measurement?.serial===serial?measurement:null;
   searchNow();
+  if(previous&&measurement&&measurement!==previous){
+    measurement.start=previous.start;measurement.delay=previous.delay;
+    measurement.mergedDuringSearch=true;
+  }
   if(!sheet)return;
   if(old.direct&&sheet.direct)setSheetTop(sheet,old.top/old.step*sheet.step);
   sheetFrame.scrollLeft=left;

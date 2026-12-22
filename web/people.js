@@ -336,7 +336,8 @@ function personHits(index,all=false){
         if(include(base+pos+offset)){
           if(kept)kept.push(offset);
         }else if(!kept){
-          kept=Array.from({length:j},(_,k)=>offsets?offsets[k]:k);
+          kept=new Array(j);
+          for(let k=0;k<j;k++)kept[k]=offsets?offsets[k]:k;
         }
       }
     }
@@ -354,13 +355,20 @@ function installPeople(index,projected=false){
   people=index;
   if(!index||index.direct)return;
   index.blocked=blockedHomes(index);
-  index.direct=index.columns.map((column,s)=>{
-    if(column==null||!index.removed[s])return null;
-    const view=personHits(index,true);
-    for(let pos=0;pos<index.counts[s];pos+=8192)
-      view.add({s,pos,n:Math.min(8192,index.counts[s]-pos)});
-    return view.list;
-  });
+  // A filtered search uses the saved rings directly. Build the unfiltered
+  // scroll offsets only up to the window the user actually visits.
+  index.direct=index.columns.map((column,s)=>column==null||!index.removed[s]?null:
+    {pos:0,view:personHits(index,true)});
+}
+async function peopleWindow(index,s,end,guard){
+  const cursor=index.direct[s],count=index.counts[s];
+  while(cursor.pos<count&&cursor.view.total<end){
+    if(guard&&!await guard())return;
+    const n=Math.min(8192,count-cursor.pos);
+    cursor.view.add({s,pos:cursor.pos,n});
+    cursor.pos+=n;
+  }
+  return cursor.view.list;
 }
 
 // A favorite keeps its original source key, but any of its linked rows
@@ -380,7 +388,7 @@ function includeLinkedFavorites(favorites,index){
 
 // Fetch additional records only for this viewport. Combine nearby reads and
 // sort the members back into source order even if only a later source matched.
-async function expandPeople(items,index){
+async function expandPeople(items,index,guard){
   const {starts,next,columns}=index,requests=new Map();
   for(const item of items){
     if(columns[item.s]==null)continue;
@@ -395,7 +403,7 @@ async function expandPeople(items,index){
     }
     members.sort((a,b)=>a.s-b.s);
   }
-  await readMembers(requests);
+  if(await readMembers(requests,guard)===false)return [];
   for(const item of items)if(item.members){
     const id=identityNumber(item.row[columns[item.s]]);
     if(!id||item.members.some(m=>!m.row||identityNumber(m.row[columns[m.s]])!==id))
@@ -404,7 +412,7 @@ async function expandPeople(items,index){
   return items;
 }
 
-async function readMembers(requests){
+async function readMembers(requests,guard){
   for(const [s,need] of requests){
     need.sort((a,b)=>a.i-b.i);
     if(collections[s].tree){
@@ -412,6 +420,7 @@ async function readMembers(requests){
       if(rows){for(let j=0;j<need.length;j++)need[j].row=rows[j];continue}
     }
     for(let j=0;j<need.length;){
+      if(guard&&!await guard())return false;
       const start=need[j].i;
       let end=j+1;
       while(end<need.length&&need[end].i-need[end-1].i<=4&&need[end].i-start<128)end++;

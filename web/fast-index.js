@@ -784,7 +784,8 @@ function intersectBatch(idx,segments,plan){
     if(q.phoneOnly)for(const s of items){
       if(verifyPhone(idx.meta,s.seg))s.verify=true;
     }
-    const masks=q.free?freeMatches(idx,items,q):null;
+    const prepared=!q.free&&items.length===1&&q.prepared?.seg===items[0].seg;
+    const masks=prepared?new Map([[items[0],q.prepared.mask]]):q.free?freeMatches(idx,items,q):null;
     if(!masks)primeTerms(idx,items.map(state=>state.seg),q);
     for(const state of items){
       const next=masks?masks.get(state):readMatching(idx,state.seg,q);
@@ -830,25 +831,29 @@ function intersectBatch(idx,segments,plan){
   }
   return states;
 }
-function rangeCollector(jobs){
+function rangeCollector(jobs,limit=2097152){
   let bytes=0;
   return (store,at,n)=>{
-    if(store.has(at)||bytes+n>2097152)return;
+    if(store.has(at)||bytes+n>limit)return;
     store.set(at,null);bytes+=n;
     jobs.push({at,n,apply:data=>store.set(at,data)});
   };
 }
-function termRanges(idx,segments,cond){
-  const dirs=new Map(),jobs=[],parts=[];
-  const add=rangeCollector(jobs);
+function termRanges(idx,segments,cond,dirs=new Map(),collect){
+  const jobs=[],parts=[];
+  const add=collect||rangeCollector(jobs);
   for(const seg of segments)for(const group of cond.groups||[cond.group]){
     const part=seg.parts[group];
     if(!part||part.lex==null||skipTerms(idx,part,cond))continue;
     parts.push([part,group]);
     if(idx.cache.has(part))continue;
     const lex=idx.meta.lex[part.lex];
-    if(!idx.lex?.has(lex)&&!(directKeys(part,lex,cond)&&cond.cache.has(lex)))add(dirs,lex.at,lex.len);
-    if(!part.vector)add(dirs,part.at,part.info);
+    if(!idx.lex?.has(lex)&&!(directKeys(part,lex,cond)&&(cond.cache.has(lex)||idx.keyBytes?.has(lex))))add(dirs,lex.at,lex.len);
+    if(!part.vector){
+      const header=idx.keyBytes?.get(part);
+      if(header)dirs.set(part.at,header);
+      else add(dirs,part.at,part.info);
+    }
   }
   return {dirs,parts,jobs};
 }
@@ -870,20 +875,28 @@ function primeTerms(idx,segments,cond){
 }
 // Address labels retain the original spelling. Only a plain word in a
 // normalization-safe alphabet is equivalent to a literal byte search.
+function directDictionary(part,lex){
+  return part.size>=4096&&(!part.vector||lex.chars&&/^[א-ת0-9a-z ._:/@+-]+$/.test(lex.chars));
+}
 function directKeys(part,lex,cond){
-  return cond.scan&&part.size>=4096&&(!part.vector||!cond.exact&&
-    /^[א-ת0-9a-z]+$/.test(cond.chars)&&lex.chars&&/^[א-ת0-9a-z ._:/@+-]+$/.test(lex.chars));
+  return cond.scan&&directDictionary(part,lex)&&(!part.vector||!cond.exact&&/^[א-ת0-9a-z]+$/.test(cond.chars));
 }
 async function prepareKeys(idx,parts,cond,dirs){
   const selected=new Map();
   for(const [part] of parts){
     const lex=idx.meta.lex[part.lex];
     if(!directKeys(part,lex,cond)||idx.cache.has(part)||idx.lex?.has(lex)||selected.has(lex)||cond.cache.has(lex))continue;
-    const input=dirs.get(lex.at);
-    if(!input||!lex.raw||lex.raw>8*1048576)continue;
-    const bytes=await inflateKeys(input,lex.raw);
-    if(cond.stale?.())return null;
-    checkIndex(indexCheck(bytes)===lex.crc);
+    let bytes=idx.keyBytes?.get(lex)||cond.batch?.decoded?.get(lex);
+    if(!bytes){
+      const input=dirs.get(lex.at);
+      if(!input||(lex.raw||lex.len)>8*1048576)continue;
+      bytes=lex.raw?await inflateKeys(input,lex.raw):input;
+      if(cond.stale?.())return null;
+      checkIndex(indexCheck(bytes)===lex.crc);
+    }
+    if(idx.keyRoom>=bytes.length&&!idx.keyBytes.has(lex)){
+      idx.keyBytes.set(lex,bytes);idx.keyRoom-=bytes.length;
+    }
     const ids=byteMatches(bytes,part.size,cond)??matchingKeys(idxDecoder.decode(bytes),part.size,cond);
     selected.set(lex,ids);
   }
@@ -891,7 +904,7 @@ async function prepareKeys(idx,parts,cond,dirs){
 }
 function primePages(idx,parts,cond,dirs,prepared){
   const jobs=[],pages=new Map();
-  const add=rangeCollector(jobs);
+  const add=rangeCollector(jobs,cond.scan?8*1048576:2097152);
   for(const [part,group] of parts){
     let dir=idx.cache.get(part);
     const lex=idx.meta.lex[part.lex];
@@ -900,7 +913,19 @@ function primePages(idx,parts,cond,dirs,prepared){
       selected=cond.cache.get(lex)??prepared?.get(lex)??matchingKeys(lexiconText(idx,lex,dirs),part.size,cond);
       if(selected.length<=256)cond.cache.set(lex,selected);
       if(part.vector&&selected.length)add(pages,part.at,part.len);
-      dir=selected.length&&!part.vector?postingDirectory(idx,part,dirs):null;
+      if(selected.length&&!part.vector){
+        const shared=cond.batch?.posting;
+        dir=shared?.get(part);
+        if(!dir){
+          dir=postingDirectory(idx,part,dirs);
+          shared?.set(part,dir);
+        }
+      }else dir=null;
+      // Reuse the compressed header only after postingDirectory verified
+      // its checksum. It remains subject to the same per-lane byte limit.
+      if(dir&&idx.keyRoom>=part.info&&dirs.get(part.at)&&!idx.keyBytes.has(part)){
+        idx.keyBytes.set(part,dirs.get(part.at));idx.keyRoom-=part.info;
+      }
       pages.matches??=new Map();
       pages.matches.set(part,{dir,selected});
       if(!dir)continue;
@@ -956,23 +981,22 @@ async function* indexedBlocks(t,plan){
   const idx=t.indexFile;
   const {segments,omit=[]}=idx.meta;
   const parallel=plan.numeric&&parallelNumbers(idx,plan);
-  const words=!parallel&&typeof parallelWords==='function'&&parallelWords(idx,plan);
+  const words=typeof parallelWords==='function'&&parallelWords(idx,plan);
   const token=(parallel||words)&&generation;
   let until=0,batch,base;
   try{
     for(let k=0;k<segments.length;k++){
       if(k===until){
         base=k;
-        if(parallel){
-          await parallel(k);
+        if(parallel||words){
+          if(parallel&&words)await Promise.all([parallel(k),words(k)]);
+          else await (parallel||words)(k);
           if(token!==generation)return;
         }
-        const ready=words&&await words(k);
-        if(words&&token!==generation)return;
         const window=words||plan.numeric?1:plan.ranges?(plan.number?.prefix&&plan.number.q.length<3?1:32):k?12:1;
         until=Math.min(segments.length,k+window);
         if(plan.ranges&&segments[k].formatted)until=k+1;
-        batch=ready?[ready]:intersectBatch(idx,segments.slice(k,until),plan);
+        batch=intersectBatch(idx,segments.slice(k,until),plan);
       }
       const {seg,mask,verify,none}=batch[k-base];
       if(none){

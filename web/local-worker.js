@@ -18,10 +18,10 @@ class FolderFile{
     return new Uint8Array(x.response);
   }
   arrayBuffer(){return this.readRanges([this])}
-  async readRanges(list){
+  async readRanges(list,signal){
     const size=list.reduce((n,f)=>n+f.size,0);
     if(!size)return new ArrayBuffer(0);
-    const res=await fetch(this.address(list),{cache:'no-store'});
+    const res=await fetch(this.address(list),{cache:'no-store',signal});
     if(!res.ok)problem('קובץ המקור אינו זמין.');
     const block=await res.arrayBuffer();
     if(block.byteLength!==size)problem('קריאה חלקית מהכונן.');

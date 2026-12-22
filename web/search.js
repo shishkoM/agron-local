@@ -105,7 +105,16 @@ function projection(msg,m){
   }
   return [...indices];
 }
-async function page(hits,offset,count){
+// A sparse viewport may require many separate SQLite reads when rowids
+// have gaps. Give replacement input a chance between those reads.
+function viewGuard(token){
+  let last=performance.now();
+  return async()=>{
+    if(performance.now()-last>25){await waitTick();last=performance.now()}
+    return token===generation;
+  };
+}
+async function page(hits,offset,count,guard){
   const out=[];
   let lo=0,hi=hits.length;
   while(lo<hi){
@@ -134,6 +143,7 @@ async function page(hits,offset,count){
     const id=k=>block.pos+(block.offsets?block.offsets[k]:k);
     const table=collections[block.s];
     for(let j=from;j<to;){
+      if(guard&&!await guard())return [];
       const start=id(j);
       let end=j+1;
       if(!block.offsets||!table.keySQL)end=to;
@@ -146,7 +156,7 @@ async function page(hits,offset,count){
       }
     }
   }
-  return hits.people?expandPeople(out,hits.people):out;
+  return hits.people?expandPeople(out,hits.people,guard):out;
 }
 async function learnCount(s,count){
   const t=collections[s];if(!t||t.count!=null)return;
@@ -225,7 +235,7 @@ async function serviceViews(stream){
       catch(e){postMessage({tag:'error',link:request.link,uid:request.uid,text:reason(e)})}
       continue;
     }
-    const data=await page(stream.hits,request.start,request.limit);
+    const data=await page(stream.hits,request.start,request.limit,viewGuard(stream.token));
     if(stream===streaming&&stream.token===generation)postMessage({tag:request.op,serial:request.serial,
       start:request.start,request:request.request,data:indexedHomes(data)});
   }
@@ -234,14 +244,14 @@ async function search(msg,token){
   const link=msg.link;
   const active=()=>link?token===relatedGeneration:token===generation;
   const startBytes=requestedBytes;
-  let path='scan',inspected=0,checked=0,displayMs=0;
+  let path='scan',inspected=0,checked=0,displayMs=0,lanes=0;
   const queuedMs=msg.sentAt==null?null:Math.max(0,performance.timeOrigin+performance.now()-msg.sentAt);
   const send=d=>{
     if(!active())return;
     const begin=performance.now(),data=indexedHomes(d.data);
     if(data?.length)displayMs+=performance.now()-begin;
     const stats={path,inspected,bytes:requestedBytes-startBytes};
-    if(!link&&!free&&path!=='repeat'&&path!=='narrow')Object.assign(stats,{queuedMs,displayMs,checked,indexed});
+    if(!link&&!free&&path!=='repeat'&&path!=='narrow')Object.assign(stats,{queuedMs,displayMs,checked,indexed,lanes,dispatchMs:msg.dispatchMs,busy:msg.busy});
     postMessage({...d,data,serial:msg.serial,link,uid:msg.uid,stats});
   };
   if(!active())return;
@@ -339,7 +349,7 @@ async function search(msg,token){
     if(link||msg.offset)return page(list,msg.offset||0,msg.limit);
     if(previewRows.length<limit){
       const begin=performance.now();
-      previewRows.push(...await page(list,previewRows.length,limit-previewRows.length));
+      previewRows.push(...await page(list,previewRows.length,limit-previewRows.length,viewGuard(token)));
       displayMs+=performance.now()-begin;
     }
     return previewRows;
@@ -409,6 +419,7 @@ async function search(msg,token){
     const plan=persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
     const sourceBlocks=plan?indexedBlocks(table,plan):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole} of sourceBlocks){
+      if(plan?.lanes)lanes=Math.max(lanes,plan.lanes);
       if(!inspected)path=via||'scan';
       else if(path!==via&&via)path='mixed';
       inspected+=length??data.length;
@@ -517,8 +528,10 @@ async function process(msg,token){
   }
   if(msg.op==='order')return sortSheet(msg,token);
   if(msg.op==='window'){
-    if(!msg.direct&&msg.serial!==serial)return;
-    const data=msg.order?await sortedWindow(msg):msg.direct?await browseWindow(msg):await page(results,msg.start,msg.limit);
+    if(token!==generation||!msg.direct&&msg.serial!==serial)return;
+    const guard=viewGuard(token);
+    const data=msg.order?await sortedWindow(msg):msg.direct?await browseWindow(msg,guard):await page(results,msg.start,msg.limit,guard);
+    if(token!==generation)return;
     postMessage({tag:'window',serial:msg.serial,start:msg.start,request:msg.request,data:indexedHomes(data)});
     return;
   }
@@ -557,11 +570,11 @@ async function process(msg,token){
     postMessage({tag:'page',serial:msg.serial,data:indexedHomes(data),start:msg.start,uid:msg.uid,link:msg.link});
   }
 }
-let queue=Promise.resolve();
+let queue=Promise.resolve(),workerTask=null;
 onmessage=e=>{
   const msg=e.data;
   if(msg.op==='pauseWarm'){warmPaused=msg.paused;return}
-  if(msg.op==='cancelTickets'){cancelledThrough=msg.through;return}
+  if(msg.op==='cancelTickets'){cancelledThrough=msg.through;stopWordReads(cancelledThrough);return}
   if(msg.op==='digitInit'||msg.op==='digitSearch'||msg.op==='wordSearch'){
     if(msg.op==='wordSearch')msg.ahead=readWordAhead(msg).catch(()=>undefined);
     // A dictionary decoder can yield between chunks. Preserve per-lane
@@ -594,6 +607,18 @@ onmessage=e=>{
   if(msg.op==='cancel'||msg.op==='search'&&!msg.link)cancelNumbers();
   if(msg.op==='cancel'){generation++;results=[];return}
   if(msg.op==='append'||msg.op==='remove'){closeNumberPool();warmCycle++;generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
-  const token=msg.op==='order'?orderGeneration:msg.op==='search'?(msg.link?++relatedGeneration:++generation):null;
-  queue=queue.then(()=>process(msg,token)).catch(e=>postMessage({tag:'error',link:msg.link,uid:msg.uid,request:msg.request,serial:msg.serial,text:reason(e)}));
+  if(msg.op==='search'&&!msg.link&&msg.sentAt!=null){
+    msg.dispatchMs=Math.max(0,performance.timeOrigin+performance.now()-msg.sentAt);
+    msg.busy=workerTask;
+  }
+  const token=msg.op==='order'?orderGeneration:msg.op==='search'?(msg.link?++relatedGeneration:++generation):generation;
+  queue=queue.then(async()=>{
+    if(msg.op==='search'&&!msg.link&&token!==generation)return;
+    if(msg.op==='columnSeeds'&&token!==generation){
+      for(const port of msg.ports){port.postMessage({cancelled:true});port.close()}
+      return;
+    }
+    workerTask=msg.op;
+    try{await process(msg,token)}finally{workerTask=null}
+  }).catch(e=>postMessage({tag:'error',link:msg.link,uid:msg.uid,request:msg.request,serial:msg.serial,text:reason(e)}));
 };

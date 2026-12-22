@@ -465,7 +465,7 @@ async function countForScrolling(db,file,index,tableName,key,from){
   }finally{pipeline=null}
 }
 // A viewport can span multiple sources. Only request the section already counted.
-async function browseWindow(msg){
+async function browseWindow(msg,guard){
   const data=[];
   let skip=msg.start;
   for(let s=0;s<collections.length&&data.length<msg.limit;s++){
@@ -476,11 +476,13 @@ async function browseWindow(msg){
     if(count!=null&&skip>=count){skip-=count;continue}
     const length=msg.limit-data.length;
     if(index?.direct[s]){
-      data.push(...await page(index.direct[s],skip,length));
+      const list=await peopleWindow(index,s,skip+length,guard);
+      if(!list)return [];
+      data.push(...await page(list,skip,length,guard));
     }else{
       const rows=await portion(t,skip,count==null?length:Math.min(length,count-skip));
       const items=rows.map((row,i)=>({s,i:skip+i,row}));
-      if(index)await expandPeople(items,index);
+      if(index)await expandPeople(items,index,guard);
       data.push(...items);
     }
     if(t.count==null)break;
