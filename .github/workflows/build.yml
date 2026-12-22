@@ -42,3 +42,31 @@ jobs:
           name: Agron-Index-Converter-Windows-x64
           path: dist/Agron-Index-Converter.exe
           if-no-files-found: error
+
+  publish:
+    needs: windows
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.1.0'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Agron-Portable-Windows-x64
+      - name: Publish the tested Windows x64 executable and verify the download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          zip -9 Agron-Windows-0.1.0.zip Agron-Portable.exe
+          sha256sum Agron-Portable.exe Agron-Windows-0.1.0.zip > SHA256SUMS.txt
+          gh release create v0.1.0 Agron-Windows-0.1.0.zip Agron-Portable.exe SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title 'אגרון מקומי 0.1.0 · Windows x64' \
+            --notes 'להפעלה הורידו את Agron-Windows-0.1.0.zip וחלצו את Agron-Portable.exe לתיקיית המאגרים. בשדרוג שמרו על תיקיית Indexes. אפשר גם להוריד ישירות את קובץ ההפעלה. שתי האפשרויות מכילות את אותה תוכנה.
+
+          הגרסה כוללת חיפוש מהיר בטבלה, הסתרת שורת כותרות חוזרת, שמירת העדפות וגודל טקסט התחלתי 14. מילות החיפוש אינן נשמרות.'
+          gh release download v0.1.0 --dir verify
+          cd verify
+          sha256sum --check SHA256SUMS.txt
+          unzip -p Agron-Windows-0.1.0.zip Agron-Portable.exe | cmp - Agron-Portable.exe
