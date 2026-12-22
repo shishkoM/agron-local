@@ -972,7 +972,8 @@ function termRanges(idx,segments,cond,dirs=new Map(),collect){
     parts.push([part,group]);
     if(idx.cache.has(part))continue;
     const lex=idx.meta.lex[part.lex];
-    if(!idx.lex?.has(lex)&&!(directKeys(part,lex,cond)&&(cond.cache.has(lex)||idx.keyBytes?.has(lex))))add(dirs,lex.at,lex.len);
+    if(idx.smallBytes?.has(lex))dirs.set(lex.at,idx.smallBytes.get(lex));
+    else if(!idx.lex?.has(lex)&&!(directKeys(part,lex,cond)&&(cond.cache.has(lex)||idx.keyBytes?.has(lex))))add(dirs,lex.at,lex.len);
     if(!part.vector){
       const header=idx.keyBytes?.get(part);
       if(header)dirs.set(part.at,header);
@@ -1016,6 +1017,10 @@ async function prepareKeys(idx,parts,cond,dirs){
       if(!input||(lex.raw||lex.len)>maxWordBytes)continue;
       bytes=await dictionaryBytes(input,lex);
       if(cond.stale?.())return null;
+    }
+    if(bytes.text!==undefined){
+      selected.set(lex,denseMatches(bytes,part.size,cond));
+      continue;
     }
     if(idx.keyRoom>=bytes.length&&!idx.keyBytes.has(lex)){
       idx.keyBytes.set(lex,bytes);idx.keyRoom-=bytes.length;

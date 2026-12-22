@@ -608,6 +608,14 @@ onmessage=e=>{
   if(msg.op==='cancelTickets'){cancelledThrough=msg.through;stopWordReads(cancelledThrough);return}
   if(msg.op==='digitInit'||msg.op==='digitSearch'||msg.op==='wordSearch'){
     if(msg.op==='wordSearch')msg.ahead=readWordAhead(msg).catch(()=>undefined);
+    // Free numeric scans own their output buffers and never use the
+    // dictionary reader's active page map. Overlap the two requests
+    // already bounded by parallelNumbers instead of serializing their I/O.
+    if(msg.op==='digitSearch'&&laneIndexes?.get(msg.slot)?.file.readRanges&&
+      msg.requests.length===1&&msg.requests[0].field==null&&/^\d{1,3}$/.test(msg.requests[0].raw)){
+      numericMessage(msg).catch(()=>postMessage({ticket:msg.ticket}));
+      return;
+    }
     // A dictionary decoder can yield between chunks. Preserve per-lane
     // ordering so another ticket cannot overwrite its prefetched pages.
     queue=queue.then(()=>numericMessage(msg)).catch(()=>postMessage({ticket:msg.ticket}));

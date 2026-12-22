@@ -130,6 +130,15 @@ function decodedColumn(idx,seg,part,raw){
     if(!rows){
       ref=asciiColumn(raw,part.width,null,true);
       if(ref){
+        ref.addPairs=(bits,stride)=>{
+          const rows=seg.n;
+          for(let j=rows;j<raw.length;j+=rows){
+            for(let i=0;i<rows;i++){
+              const a=raw[j-rows+i]-48,b=raw[j+i]-48;
+              if((a>>>0)<10&&(b>>>0)<10)bits[(10*a+b)*stride+(i>>>5)]|=1<<(i&31);
+            }
+          }
+        };
         ref.dense=count===seg.n;
         if(ref.dense&&part.width===10)ref.ages=(date,mask)=>dateMatches(raw,seg.n,1,date,mask);
         ref.anchored=(q,mask,exact)=>matchAnchored(raw,seg.n,part.width,q,mask,exact);
@@ -231,8 +240,50 @@ function decodeNumbers(part,bytes,emit){
   }
   return values;
 }
-// Sorted pages also support substring search. Decode frequently searched
-// columns to fixed-pitch ASCII once and use SIMD or String.indexOf.
+// Each sorted ID includes a leading 1 sentinel so that leading zeroes
+// survive compression. Keep the integer directly on dense pages, without
+// constructing a second, fixed-width decimal string per record.
+let digitLookup;
+function idColumn(codes){
+  return {weight:codes.byteLength,addPairs(bits,stride){
+    for(let i=0;i<codes.length;i++){
+      for(let n=codes[i];n>=100;n=n/10|0)bits[n%100*stride+(i>>>5)]|=1<<(i&31);
+    }
+  },scan(q,mask){
+    if(!/^\d{1,9}$/.test(q))return;
+    const target=Number(q),base=10**q.length|0;
+    if(q.length<=3){
+      // Overlap four-digit windows by q.length - 1 digits. The last
+      // window starts with the sentinel and has no implicit zero padding.
+      if(digitLookup?.q!==q){
+        const four=new Uint8Array(10000),top=new Uint8Array(10000);
+        for(let i=0;i<10000;i++){
+          const value=String(i);
+          four[i]=+value.padStart(4,'0').includes(q);
+          top[i]=+value.slice(1).includes(q);
+        }
+        digitLookup={q,four,top};
+      }
+      const {four,top}=digitLookup;
+      const step=q.length===2?1000:q.length===3?100:10000;
+      for(let i=0;i<codes.length;i++){
+        let n=codes[i];
+        while(n>=10000&&!four[n%10000])n=n/step|0;
+        if(n>=10000||top[n])mask[i>>>5]|=1<<(i&31);
+      }
+    }else{
+      for(let i=0;i<codes.length;i++){
+        let n=codes[i];
+        while(n>=base){
+          if(n%base===target){mask[i>>>5]|=1<<(i&31);break}
+          n=n/10|0;
+        }
+      }
+    }
+  }};
+}
+// Sorted pages also support substring search. Sparse or prefixed IDs
+// use fixed-pitch ASCII and the existing SIMD or String.indexOf scan.
 // The NUL separator prevents hits spanning two different records.
 let decimalPairs;
 function numericText(idx,seg,group,jobs,add){
@@ -242,12 +293,14 @@ function numericText(idx,seg,group,jobs,add){
   const prefix=group.prefix||'',width=prefix.length+String(parts.at(-1).max).length;
   const count=parts.reduce((n,p)=>n+p.count,0);
   checkIndex(width>=2&&width<=18&&count<=seg.n);
-  const positions=count*(width+4)<seg.n*width?new Uint32Array(count):null;
-  const buf=new Uint8Array((positions?count:seg.n)*width);
+  const codes=!prefix&&width>=5&&count>=seg.n/2?new Uint32Array(seg.n):null;
+  const positions=!codes&&count*(width+4)<seg.n*width?new Uint32Array(count):null;
+  const buf=codes?null:new Uint8Array((positions?count:seg.n)*width);
   decimalPairs??=Uint16Array.from({length:100},(_,i)=>((48+Math.floor(i/10))<<8)|(48+i%10));
   let remaining=parts.length,k=0;
   function write(code,row){
     checkIndex(row<seg.n);
+    if(codes){codes[row]=code;return}
     const dest=positions?k:row;
     if(positions)positions[k++]=row;
     let at=(dest+1)*width-1;
@@ -266,7 +319,7 @@ function numericText(idx,seg,group,jobs,add){
       const v=values[i],key=Math.floor(v/idStride);
       write(key,v-key*idStride);
     }
-    if(!--remaining)add(numericCache(idx,parts,asciiColumn(buf,width,positions)));
+    if(!--remaining)add(numericCache(idx,parts,codes?idColumn(codes):asciiColumn(buf,width,positions)));
   }
   for(const part of parts){
     if(idx.cache.has(part))accept(idx.cache.get(part).values);
@@ -289,12 +342,42 @@ function substringRanges(q,width){
   }
   return ranges.sort((a,b)=>a[0]-b[0]);
 }
-function freeNumbers(idx,states,q,masks,stale){
+// Reuse the bytes freed by integer ID storage for common two-digit
+// searches. Build only from validated resident columns after idle loading.
+// Keep small address columns separate so the merged view can suppress
+// hidden addresses. A changed mapping can always use the regular scanner.
+function warmPairs(idx,seg){
+  const stride=Math.ceil(seg.n/32),size=400*stride;
+  if(size>idx.room||seg.pairs)return;
+  const members=new Set();
+  for(const part of seg.digits){
+    if(part.width>=9&&part.column!=='phone'&&idx.resident.get(part)?.addPairs)members.add(part);
+  }
+  for(const group of [seg,...seg.routes||[]]){
+    if(idx.resident.get(group.numbers)?.addPairs)members.add(group.numbers);
+  }
+  if(members.size<2)return;
+  const bits=new Uint32Array(100*stride);
+  for(const key of members)idx.resident.get(key).addPairs(bits,stride);
+  seg.pairs={members,bits};
+  idx.room-=size;
+}
+function freeNumbers(idx,states,q,masks,stale,request){
   const jobs=[],decode=[];
   let remaining=24*1048576;
   for(const state of states){
     const {seg}=state,mask=masks.get(state);
+    let paired;
+    if(seg.pairs&&q.field==null&&!q.anchor&&!q.phoneOnly&&!q.alias&&/^\d{2}$/.test(q.raw)){
+      const {members,bits}=seg.pairs;
+      if(!q.hidden||!seg.digits.some(p=>members.has(p)&&q.hidden.skip.has(p.column))){
+        paired=members;
+        const at=Number(q.raw)*mask.length;
+        for(let i=0;i<mask.length;i++)mask[i]|=bits[at+i];
+      }
+    }
     for(const part of seg.digits){
+      if(paired?.has(part))continue;
       if(q.field!=null&&part.column!==q.field)continue;
       let terms,op=q.anchor;
       if(q.phoneOnly){
@@ -337,6 +420,7 @@ function freeNumbers(idx,states,q,masks,stale){
     }
     if(!q.raw||q.field!=null)continue;
     for(const group of [seg,...seg.routes||[]]){
+      if(paired?.has(group.numbers))continue;
       const prefix=group.prefix||'';
       if(!group.numbers?.length||q.raw.length>9+prefix.length||
         ![...q.raw].every(c=>'0123456789'.includes(c)||prefix.includes(c)))continue;
@@ -354,7 +438,10 @@ function freeNumbers(idx,states,q,masks,stale){
       }
       numericText(idx,seg,group,jobs,ref=>addColumnMatches(ref,q.raw,mask));
     }
-    if(jobs.length>=128)gatherRanges(idx.file,jobs.splice(0));
+    if(!request&&jobs.length>=128)gatherRanges(idx.file,jobs.splice(0));
+  }
+  if(request&&jobs.length){
+    return readDigitRanges(idx.file,jobs,decode,request,stale);
   }
   gatherRanges(idx.file,jobs);
   if(decode.length)return Promise.all(decode.map(run=>run()));
@@ -486,14 +573,24 @@ async function warmSegment(idx,seg,seen,cycle){
   const read=(at,n,apply)=>jobs.push({at,n,apply});
   for(const part of Object.values(seg.parts)){
     const lex=idx.meta.lex[part.lex],size=lex.raw||lex.len;
-    if(!directDictionary(part,lex)||size>maxWordBytes||size>idx.keyRoom)continue;
-    if(!seen.has(lex)&&!idx.keyBytes.has(lex)){
+    if(size>maxWordBytes||size>idx.keyRoom)continue;
+    if(!directDictionary(part,lex)){
+      if(idx.smallBytes&&!seen.has(lex)&&!idx.smallBytes.has(lex)){
+        seen.add(lex);
+        read(lex.at,lex.len,bytes=>{
+          if(bytes.length<=idx.keyRoom){
+            idx.smallBytes.set(lex,bytes);idx.keyRoom-=bytes.length;
+          }
+        });
+      }
+    }else if(!seen.has(lex)&&!idx.keyBytes.has(lex)){
       seen.add(lex);
       read(lex.at,lex.len,bytes=>work.push(async()=>{
         if(stopped()||idx.keyBytes.has(lex))return;
         const data=await dictionaryBytes(bytes,lex);
         if(!stopped()&&!idx.keyBytes.has(lex)&&size<=idx.keyRoom){
-          idx.keyBytes.set(lex,data);idx.keyRoom-=size;
+          const dense=denseKeys(data,part.size);
+          idx.keyBytes.set(lex,dense||data);idx.keyRoom-=dense?.weight??size;
         }
       }));
     }
@@ -514,11 +611,11 @@ async function warmSegment(idx,seg,seen,cycle){
   }
   await Promise.all(work.map(job=>job()));
 }
-// The shared free-text dictionary is touched for nearly every input.
-// Keep its lists decoded where possible, other posting pages compressed.
+// Keep large posting lists decoded where possible. A free-text query
+// also touches the individual name, street and polling-place fields.
 // The byte ceiling includes the offsets of all expanded lists.
 function postingWeight(seg,part){
-  return seg.parts[-1]===part&&!part.vector&&part.size>=4096?
+  return !part.vector&&part.size>=4096?
     part.plain+4*(part.size+1):part.len;
 }
 async function warmPostings(idx,seg,cycle){
@@ -572,6 +669,19 @@ function warmDigits(lanes=1,reserved=0){
   }
   for(const idx of sources)if(idx.pageRoom&&idx.file.readRanges)
     for(const seg of idx.meta.segments)steps.push(()=>warmPostings(idx,seg,cycle));
+  // Decoding Hebrew dictionaries often leaves part of the original
+  // byte allowance unused. Materialize address codes only in that slack.
+  for(const idx of sources)if(idx.packed)
+    for(const seg of idx.meta.segments)steps.push(()=>{
+      for(const part of Object.values(seg.parts)){
+        if(!part.vector||!idx.packed.has(part)||idx.vectors?.has(part))continue;
+        const size=part.rows*(part.size<=256?1:part.size<=65536?2:4);
+        if(size>idx.keyRoom)continue;
+        const {codes}=readAddressVector(idx,part,null);
+        (idx.vectors??=new Map()).set(part,{codes});
+        idx.keyRoom-=codes.byteLength;
+      }
+    });
   for(const idx of sources){
     idx.resident??=new Map();
     idx.room=Math.floor(budget*idx.meta.total/total);
@@ -600,6 +710,8 @@ function warmDigits(lanes=1,reserved=0){
       if(idx.room<1024)break;
     }
   }
+  if(lanes>1&&navigator.deviceMemory>=8)for(const idx of sources)
+    for(const seg of idx.meta.segments)steps.push(()=>warmPairs(idx,seg));
   let at=0;
   const next=async()=>{
     if(cycle!==warmCycle||at===steps.length)return;

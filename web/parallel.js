@@ -128,7 +128,7 @@ async function numericMessage(msg){
       for(const seg of idx.meta.segments){
         for(const part of Object.values(seg.parts)){
           const lex=idx.meta.lex[part.lex];
-          if(!directDictionary(part,lex)||(lex.raw||lex.len)>maxWordBytes)continue;
+          if((lex.raw||lex.len)>maxWordBytes)continue;
           unique.add(lex);
           if(!part.vector)headers+=part.info;
         }
@@ -137,9 +137,9 @@ async function numericMessage(msg){
           digits+=seg.n*(10+(group.prefix?.length||0));
       }
       const size=Array.from(unique).reduce((n,lex)=>n+(lex.raw||lex.len),headers);
-      idx.keyRoom=size>=1048576?size:0;
+      idx.keyRoom=size;
       textBytes+=idx.keyRoom;
-      idx.keyBytes=new Map();
+      idx.keyBytes=new Map();idx.smallBytes=new Map();
     }
     // Share spare numeric space in proportion to the actual dictionary
     // sizes. Leave at least half the original budget for numeric columns.
@@ -155,7 +155,7 @@ async function numericMessage(msg){
           .reduce((sum,p)=>sum+postingWeight(seg,p),0),0);
         idx.packed=new Map();
         idx.expanded=new Map();
-        idx.pageRoom=Math.min(bytes,Math.floor(336*1048576/msg.count)-pageRoom);
+        idx.pageRoom=Math.min(bytes,Math.floor(416*1048576/msg.count)-pageRoom);
         pageRoom+=idx.pageRoom;
       }
     }
@@ -165,7 +165,7 @@ async function numericMessage(msg){
   if(msg.op==='wordSearch')return wordMessage(msg);
   const {ticket,slot,start}=msg;
   lastDigitRequest=performance.now();
-  const before=requestedBytes;
+  let syncBytes=0;
   try{
     const idx=laneIndexes.get(slot),seg=idx.byStart.get(start);
     const state={seg},buffers=[];
@@ -175,17 +175,22 @@ async function numericMessage(msg){
     for(const q of msg.requests){
       const hidden=q.skip?{skip:q.skip}:null,mask=new Uint32Array(Math.ceil(seg.n/32));
       state.denseField=false;
-      const work=freeNumbers(idx,[state],{...q,hidden},new Map([[state,mask]]),stale);
+      // Count synchronous lookups before yielding to a word ticket.
+      // The asynchronous batches report their own bytes on this request.
+      const before=requestedBytes;
+      const work=freeNumbers(idx,[state],{...q,hidden},new Map([[state,mask]]),stale,
+        idx.file.readRanges?msg:null);
+      syncBytes+=requestedBytes-before;
       if(work)await work;
       if(stale())return;
       buffers.push(mask.buffer);
       if(hidden?.address)buffers.push(hidden.address.buffer);
       matches.push({i:q.i,mask,address:hidden?.address,dense:state.denseField});
     }
-    postMessage({ticket,bytes:requestedBytes-before,matches},buffers);
+    postMessage({ticket,bytes:syncBytes+(msg.io||0),matches},buffers);
   }catch{
     // Retry in the main reader so errors use its normal reporting path.
-    postMessage({ticket,bytes:requestedBytes-before});
+    if(ticket>cancelledThrough)postMessage({ticket,bytes:syncBytes+(msg.io||0)});
   }finally{lastDigitRequest=performance.now()}
 }
 
@@ -208,17 +213,26 @@ function wordTicket(pool,seg,queries){
   pool.lanes[owner].postMessage({op:'wordSearch',ticket,slot,start:seg.start,queries});
   return pending;
 }
-async function nameMasks(pool,idx,seg,words,keys,groups){
+async function nameMasks(pool,idx,seg,words,keys,groups,anchor){
   const queries=[],masks=[];
   words.forEach((text,i)=>{
     const entry=idx.cache.get(keys[i]+seg.start);
     if(entry)masks[i]=entry.mask;
-    else queries.push({i,text,groups});
+    // A preview requires both words. In the ordered pass only the
+    // anchor is confined to names. Its partner might be in any field.
+    else queries.push({i,text,groups,required:anchor==null||i===anchor});
   });
   if(queries.length){
+    queries.sort((a,b)=>Number(b.required)-Number(a.required)||b.text.length-a.text.length);
     const result=await wordTicket(pool,seg,queries);
     if(!result)return;
     requestedBytes+=result.bytes||0;
+    if(result.empty){
+      // An absent anchor proves an empty intersection only. Never
+      // cache a zero mask for a partner we did not actually search.
+      const zero=new Uint32Array(Math.ceil(seg.n/32));
+      return words.map(()=>zero);
+    }
     if(!result.matches)return;
     for(const {i,mask} of result.matches){
       masks[i]=mask;
@@ -334,7 +348,7 @@ function parallelWords(idx,plan){
       return {matches:terms.map((_,i)=>({i,mask,complete:true}))};
     }
     const keys=words.map(nameTerm=>wordMaskKey({nameTerm,groups:fields}));
-    const masks=await nameMasks(pool,idx,seg,words,keys,fields);
+    const masks=await nameMasks(pool,idx,seg,words,keys,fields,anchor);
     if(!masks)return;
     const base=masks[anchor],other=masks[1-anchor];
     for(let j=0;j<base.length;j++)if(base[j]&~other[j]){
@@ -442,6 +456,27 @@ function stopWordReads(through){
   for(const [ticket,controller] of wordReads)if(ticket<=through){
     controller.abort();wordReads.delete(ticket);
   }
+}
+// Overlap local range reads and native decompression. Foreground numeric
+// jobs, like dictionary jobs, are abortable at the next input change.
+async function readDigitRanges(file,jobs,decode,request,stale){
+  const controller=typeof AbortController==='function'?new AbortController():null;
+  const {ticket}=request;
+  if(controller)wordReads.set(ticket,controller);
+  const running=[];
+  try{
+    for(const {slices,start,end} of rangeBatches(file,jobs)){
+      if(stale())return;
+      const data=new Uint8Array(await file.readRanges(slices,controller?.signal));
+      if(stale())return;
+      request.io=(request.io||0)+data.length;
+      applyRanges(jobs,start,end,data);
+      // Observe rejections now, even if another range is still in flight.
+      if(decode.length)running.push(Promise.allSettled(decode.splice(0).map(run=>run())));
+    }
+    for(const batch of await Promise.all(running))for(const result of batch)
+      if(result.status==='rejected')throw result.reason;
+  }finally{if(controller)wordReads.delete(ticket)}
 }
 async function readWordAhead({slot,start,queries,ticket}){
   const idx=laneIndexes?.get(slot);

@@ -258,6 +258,67 @@ function packListPages(buf,p,lengths,at){
   return {buf,plain:p,used,bin,info,total:bin.length+used};
 
 }
+// A fully warmed dictionary of ASCII and Hebrew can use a single byte
+// per character. Reserve NUL for key boundaries and C0..DA for Alef..Tav.
+// A hit position maps directly to a posting number via one 32-byte block:
+// its starting ordinal plus the number of preceding separators in that block.
+// This representation replaces the decoded JSON in RAM. The on-disk bytes,
+// non-literal keys and cold path are unchanged.
+let latinKeys;
+function denseKeys(bytes,count){
+  if(bytes.length>maxWordBytes||bytes[0]!==91||bytes[1]!==34||
+    bytes.at(-2)!==34||bytes.at(-1)!==93||count<1||count>bytes.length/3)return;
+  const data=new Uint8Array(bytes.length);
+  let used=0,keys=0;
+  for(let i=2;i<bytes.length-1;i++){
+    let c=bytes[i];
+    if(c===34){
+      if(i!==bytes.length-2){
+        if(bytes[i+1]!==44||bytes[i+2]!==34||i+3>=bytes.length-1)return;
+        i+=2;
+      }
+      keys++;
+      c=0;
+    }else if(c===0xd7){
+      const second=bytes[++i];
+      if(second<0x90||second>0xaa)return;
+      c=second+48;
+    }else if(c>=128||c<32||c===92)return;
+    data[used++]=c;
+  }
+  if(keys!==count)return;
+  const blocks=Math.ceil(used/32),weight=used+8*blocks;
+  if(weight>bytes.length)return;
+  const ends=new Uint32Array(blocks),base=new Uint32Array(blocks);
+  let n=0;
+  for(let i=0;i<used;i++){
+    if(!(i&31))base[i>>>5]=n;
+    if(!data[i]){ends[i>>>5]|=1<<(i&31);n++}
+  }
+  // Only ASCII and U+00C0 through U+00DA are used. Both ISO-8859-1
+  // and the browser's Windows-1252 decoder map these bytes identically.
+  latinKeys??=new TextDecoder('windows-1252');
+  return {text:latinKeys.decode(data.subarray(0,used)),base,ends,weight,count};
+}
+function denseMatches({text,base,ends,count},size,cond){
+  checkIndex(count===size);
+  if(cond.edge==='missing'||cond.edge==='blank')return text[0]==='\0'?[0]:[];
+  const selected=[];
+  if(!cond.chars||/[^\x20-\x7fא-ת]/.test(cond.chars))return selected;
+  const q=cond.chars.replace(/[א-ת]/g,c=>String.fromCharCode(c.charCodeAt(0)-0x5d0+192));
+  const left=cond.exact||cond.edge==='start',right=cond.exact||cond.edge==='end';
+  for(let at=text.indexOf(q);at>=0;at=text.indexOf(q,at+1)){
+    if(left&&at&&text.charCodeAt(at-1)!==0||right&&text.charCodeAt(at+q.length)!==0)continue;
+    const block=at>>>5;
+    let bits=ends[block]&((1<<(at&31))-1);
+    bits-=(bits>>>1)&0x55555555;
+    bits=(bits&0x33333333)+((bits>>>2)&0x33333333);
+    const id=base[block]+((((bits+(bits>>>4))&0x0f0f0f0f)*0x01010101)>>>24);
+    if(!selected.length||id!==selected[selected.length-1])selected.push(id);
+  }
+  return selected;
+}
+
 // A word worker reuses a single bounded scratch area, separate from the
 // persistent numeric columns. Only plain alphanumeric needles and spaces can be sought
 // literally inside a JSON array. Escapes fall back to matchingKeys.
@@ -560,6 +621,7 @@ class AddressColumn{
 }
 function readAddressVector(idx,part,labels,prepared){
   // For a direct dictionary match only the integer codes are needed.
+  if(!labels&&idx.vectors?.has(part))return idx.vectors.get(part);
   const n=part.rows,size=labels?labels.length:part.size;
   const data=idx.packed?.get(part)??prepared?.get(part.at)??indexSlice(idx.file,part.at,part.len);
   checkIndex(indexCheck(data)===part.crc);
