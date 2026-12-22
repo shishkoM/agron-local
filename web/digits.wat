@@ -4,9 +4,9 @@
   (memory (export "memory") 1)
   ;; UTF-8 key lists written by sharedLexicon. Count unescaped quotes to
   ;; map byte matches onto dictionary ordinals. The caller restricts the
-  ;; needle to letters/digits, reserves 128 bytes for it and pads the data.
+  ;; needle to letters, digits and spaces, reserves 128 bytes for it and pads the data.
   ;; A backslash anywhere requires the regular JSON decoder instead.
-  (func (export "dictionary") (param $size i32) (param $len i32) (param $exact i32) (param $out i32) (result i32)
+  (func (export "dictionary") (param $size i32) (param $len i32) (param $boundary i32) (param $out i32) (result i32)
     (local $p i32) (local $count i32) (local $quotes i32) (local $bits i32)
     (local $bit i32) (local $id i32) (local $at i32) (local $i i32) (local $addr i32)
     (local $chunk v128) (local $a v128) (local $b v128) (local $c v128)
@@ -30,8 +30,10 @@
           (local.set $bit (i32.ctz (local.get $bits)))
           (local.set $bits (i32.and (local.get $bits) (i32.sub (local.get $bits) (i32.const 1))))
           (local.set $at (i32.add (local.get $p) (local.get $bit)))
-          (if (local.get $exact) (then
-            (br_if $candidate (i32.ne (i32.load8_u offset=127 (local.get $at)) (i32.const 34)))
+          ;; Bit 0 anchors the start of a key, bit 1 anchors the end.
+          (if (i32.and (local.get $boundary) (i32.const 1)) (then
+            (br_if $candidate (i32.ne (i32.load8_u offset=127 (local.get $at)) (i32.const 34)))))
+          (if (i32.and (local.get $boundary) (i32.const 2)) (then
             (br_if $candidate (i32.ne (i32.load8_u offset=128 (i32.add (local.get $at) (local.get $len))) (i32.const 34)))))
           (local.set $i (i32.const 2))
           (block $match

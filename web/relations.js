@@ -291,18 +291,27 @@ function sharedLinks(idx,wanted,segments){
   }
   idx.readAhead=null;
 }
-// A building can have dozens of residents scattered across distant
-// SQLite leaves. Read the current batch together, still verifying each
-// row against the selected address. Larger batches keep streaming.
-async function buildingRows(table,idx,wanted){
-  if(!table.tree||!wanted.shared?.size||idx.meta.omit?.length)return;
-  const positions=[];
-  for(const [seg,rows] of wanted.shared){
-    if(positions.length+rows.size>128)return;
-    for(const row of rows)positions.push(seg.start+row);
+// Translate omitted physical rows once, before collecting SQLite keys.
+// Keep only one bounded batch of rows. Large buildings still stream.
+async function relationshipBatch(table,idx,wanted,from,end){
+  const {segments,omit}=idx.meta,candidates=new Map(),positions=[];
+  for(let j=from;j<end;j++){
+    const seg=segments[j];
+    let offsets=relationRows(idx,seg,wanted);
+    if(omit?.length)offsets=offsets.map(r=>logicalRow(omit,seg.start+r))
+      .filter(i=>i>=0).map(i=>i-seg.start);
+    candidates.set(seg,offsets);
+    for(const offset of offsets){
+      if(positions.length>128)break;
+      positions.push(seg.start+offset);
+    }
   }
-  const data=await sparseRows(table,positions);
-  if(data)return new Map(positions.map((pos,i)=>[pos,data[i]]));
+  let rows;
+  if(table.tree&&positions.length>=3&&positions.length<=128){
+    const data=await sparseRows(table,positions);
+    if(data)rows=new Map(positions.map((pos,i)=>[pos,data[i]]));
+  }
+  return {candidates,rows};
 }
 function prepareLinks(idx,wanted,from,end){
   if(idx.meta.compact>=2&&wanted.size){

@@ -259,14 +259,14 @@ function packListPages(buf,p,lengths,at){
 
 }
 // A word worker reuses a single bounded scratch area, separate from the
-// persistent numeric columns. Only plain alphanumeric needles can be sought
+// persistent numeric columns. Only plain alphanumeric needles and spaces can be sought
 // literally inside a JSON array. Escapes fall back to matchingKeys.
 const maxWordBytes=16*1048576;
 let dictionaryKernel;
 function byteMatches(bytes,count,cond){
   if(typeof DIGITSB64!=='string'||dictionaryKernel===null||
     bytes.length>maxWordBytes||bytes[0]!==91||bytes[1]!==34||
-    bytes.at(-2)!==34||bytes.at(-1)!==93||!/^[א-ת0-9a-z]+$/.test(cond.chars))return;
+    bytes.at(-2)!==34||bytes.at(-1)!==93||!/^[א-ת0-9a-z ]+$/.test(cond.chars))return;
   const needle=idxEncoder.encode(cond.chars);
   if(needle.length<2||needle.length>128)return;
   checkIndex(Number.isSafeInteger(count)&&count>0&&count<=bytes.length/2);
@@ -281,7 +281,8 @@ function byteMatches(bytes,count,cond){
     const scratch=new Uint8Array(memory.buffer);
     scratch.set(needle);scratch.set(bytes,128);
     scratch.fill(0,128+bytes.length,need);
-    if(dictionary(bytes.length,needle.length,cond.exact?1:0,out)!==2*count)return;
+    const boundary=cond.exact?3:cond.edge==='start'?1:cond.edge==='end'?2:0;
+    if(dictionary(bytes.length,needle.length,boundary,out)!==2*count)return;
     const bits=new Uint32Array(memory.buffer,out,Math.ceil(count/32)),selected=[];
     for(let j=0;j<bits.length;j++)for(let word=bits[j];word;word&=word-1)
       selected.push(j*32+31-Math.clz32(word&-word));
@@ -358,12 +359,17 @@ function matchingKeys(text,size,cond){
     checkIndex(Array.isArray(keys)&&keys.length===size);
     return matchingTerms(cond,keys);
   }
+  // Compact field dictionaries are sorted and contain distinct keys.
+  // Only a plain alphabet can take this shortcut for a missing name.
+  if(cond.edge==='missing'||cond.edge==='blank')return text.startsWith('[""')?[0]:[];
   let at=text.indexOf(q),start=2;
   for(let id=0;id<size;id++){
     const end=text.indexOf('"',start);
     checkIndex(end>=start);
     if(at>=0&&at<end){
-      if(!cond.exact||at===start&&at+q.length===end)selected.push(id);
+      const match=cond.edge==='start'?at===start:cond.edge==='end'?text.endsWith(q,end):
+        !cond.exact||at===start&&at+q.length===end;
+      if(match)selected.push(id);
       at=text.indexOf(q,end+1);
     }
     if(id+1<size)checkIndex(text.charCodeAt(end+1)===44&&text.charCodeAt(end+2)===34);
@@ -424,6 +430,14 @@ function postingDirectory(idx,part,prepared){
   return {offsets,checks,physical,weight:offsets.byteLength+b.length+part.size*18+physical.byteLength};
 }
 function readCompactTerms(idx,seg,part,dir,selected,mask){
+  if(dir.raw){
+    for(const id of selected){
+      const from=dir.offsets[id],to=dir.offsets[id+1];
+      checkIndex(from<to&&to<=dir.raw.length);
+      includeList(dir.raw.subarray(from,to),mask,seg.n);
+    }
+    return mask;
+  }
   const codes=dir.codes;
   if(codes){
     const pick=new Uint8Array(part.size);
@@ -441,7 +455,8 @@ function readCompactTerms(idx,seg,part,dir,selected,mask){
     const unpacked=Math.min(listPageSize,part.plain-j*listPageSize);
     page=idx.pages.get(at);
     if(!page){
-      const b=idx.readAhead?.get(at)??idx.warmPages?.get(at)??indexSlice(idx.file,at,n);
+      const b=idx.packed?.get(part)?.subarray(physical[j],physical[j+1])??
+        idx.readAhead?.get(at)??idx.warmPages?.get(at)??indexSlice(idx.file,at,n);
       idx.warmPages?.delete(at);
       checkIndex(indexCheck(b)===checks[j]);
       page=n===unpacked?b:unpackBytes(b,unpacked);
@@ -546,7 +561,7 @@ class AddressColumn{
 function readAddressVector(idx,part,labels,prepared){
   // For a direct dictionary match only the integer codes are needed.
   const n=part.rows,size=labels?labels.length:part.size;
-  const data=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.len);
+  const data=idx.packed?.get(part)??prepared?.get(part.at)??indexSlice(idx.file,part.at,part.len);
   checkIndex(indexCheck(data)===part.crc);
   const raw=part.plain===part.len?data:unpackBytes(data,part.plain);
   // A page of merged people may touch many unrelated segments. Decode

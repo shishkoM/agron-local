@@ -191,7 +191,15 @@ function prefetchLeaves(t,keys){
   }
   return {file,pages:loaded};
 }
-async function sparseRows(t,positions){
+// Verification needs only the columns referenced by the predicates.
+// Restore their original offsets for makeTest; the viewport still gets full rows.
+function restoreProjection(row,indices,bias=0){
+  if(!indices)return (bias?row.slice(bias):row).map(str);
+  const result=[];
+  for(let i=0;i<indices.length;i++)result[indices[i]]=str(row[i+bias]);
+  return result;
+}
+async function sparseRows(t,positions,indices){
   if(!t.tree||!t.indexFile||!t.dbFile?.localBase||positions.length<3||positions.length>128||
       positions.at(-1)-positions[0]<positions.length*2)return;
   const keys=positions.map(i=>pointKey(t,i));
@@ -200,13 +208,13 @@ async function sparseRows(t,positions){
   try{
     sparseRead=prefetchLeaves(t,keys);
     pointLookup=true;
-    const sql='SELECT '+t.keySQL+','+t.expr.join(',')+t.from+' WHERE '+t.keySQL+
+    const sql='SELECT '+t.keySQL+','+sqlProjection(t,indices)+t.from+' WHERE '+t.keySQL+
       ' IN ('+keys.map(()=>'?').join(',')+') ORDER BY '+t.keySQL;
     const rows=await query(t.db,sql,keys);
-    if(rows.length===keys.length&&rows.every((r,i)=>r[0]===keys[i]))return rows.map(r=>r.slice(1).map(str));
+    if(rows.length===keys.length&&rows.every((r,i)=>r[0]===keys[i]))return rows.map(r=>restoreProjection(r,indices,1));
   }finally{sparseRead=null;pointLookup=previous}
 }
-async function dbPage(t,pos,n){
+async function dbPage(t,pos,n,indices){
   // Resume from the closest known rowid. Never assume consecutive or positive keys.
   let start=pos-pos%batchSize;
   if(!t.keys.has(start))start=pos-pos%checkpointRows;
@@ -235,8 +243,8 @@ async function dbPage(t,pos,n){
   const previous=pointLookup;
   pointLookup=!!t.indexFile&&key!=null&&pos===start&&n<=8;
   try{
-    const rows=await query(t.db,'SELECT '+t.expr.join(',')+t.from+suffix+' LIMIT ? OFFSET ?',key==null?[n,pos]:[key,n,pos-start]);
-    return rows.map(r=>r.map(str));
+    const rows=await query(t.db,'SELECT '+sqlProjection(t,indices)+t.from+suffix+' LIMIT ? OFFSET ?',key==null?[n,pos]:[key,n,pos-start]);
+    return rows.map(r=>restoreProjection(r,indices));
   }finally{pointLookup=previous}
 }
 async function initSQLite(){
@@ -426,8 +434,8 @@ async function* chunks(t,indices){
     }
   }else for(let i=0;i<t.count;i+=batchSize)yield {pos:i,data:t.rows.slice(i,i+batchSize)};
 }
-async function portion(t,pos,n){
-  if(t.db)return dbPage(t,pos,n);
+async function portion(t,pos,n,indices){
+  if(t.db)return dbPage(t,pos,n,indices);
   if(t.rows)return t.rows.slice(pos,pos+n);
   const data=[];
   for(const part of t.parts){

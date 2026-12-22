@@ -298,26 +298,25 @@ async function search(msg,token){
       if(segment===batchEnd){
         batchEnd=Math.min(segment+32,idx.meta.segments.length);
         prepareLinks(idx,wanted,segment,batchEnd);
-        neighbors=link==='building'?await buildingRows(table,idx,wanted):null;
+        // Collect the actual candidates, including legacy hash buckets.
+        // Fetch scattered rows together for every kind of relationship.
+        neighbors=await relationshipBatch(table,idx,wanted,segment,batchEnd);
         if(!active())return;
       }
-      let candidates=relationRows(idx,seg,wanted);
-      const omit=idx.meta.omit;
-      if(omit?.length)candidates=Array.from(candidates,r=>logicalRow(omit,seg.start+r))
-        .filter(i=>i>=0).map(i=>i-seg.start);
+      const candidates=neighbors.candidates.get(seg);
       let first=0;
       while(first<candidates.length){
         let end=first+1;
         while(end<candidates.length&&candidates[end]-candidates[end-1]<=3&&candidates[end]-candidates[first]<128)end++;
         const base=seg.start+candidates[first];
         const last=seg.start+candidates[end-1];
-        const buffered=neighbors?.has(base)&&neighbors.has(last);
+        const buffered=neighbors.rows?.has(base)&&neighbors.rows.has(last);
         const rows=buffered?null:await portion(table,base,last+1-base);
         if(!active())return;
         const offsets=[];
         const begin=total;
         for(;first<end;first++){
-          const i=seg.start+candidates[first],row=buffered?neighbors.get(i):rows[i-base];inspected++;
+          const i=seg.start+candidates[first],row=buffered?neighbors.rows.get(i):rows[i-base];inspected++;
           if(!row)problem('הרשומות השתנו בזמן הקריאה. טענו שוב את הקובץ.');
           if(!test(row,i))continue;
           if(total>=start&&data.length<msg.limit)data.push({s,i,row});
@@ -425,8 +424,10 @@ async function search(msg,token){
     const test=blocked?(row,i)=>isBlocked(blocked,i)?!!rest&&rest(row):check(row):check;
     if(msg.onlyFav){
       const keys=[...fav].filter(v=>v.startsWith(s+':')).map(v=>+v.split(':')[1]).sort((a,b)=>a-b);
-      for(const i of keys){
-        const [r]=await portion(table,i,1);
+      let batch;
+      for(let j=0;j<keys.length;j++){
+        if(j%128===0)batch=table.tree&&await sparseRows(table,keys.slice(j,j+128));
+        const i=keys[j],r=batch?batch[j%128]:(await portion(table,i,1))[0];
         if(!active())return;
         if(r&&test(r,i)){
           if(total>=max){capped=true;break outer}
@@ -442,7 +443,7 @@ async function search(msg,token){
     }
     const projected=projection(msg,m),before=visited;
     const plan=persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
-    const sourceBlocks=plan?indexedBlocks(table,plan):searchBlocks(table,projected,msg,m);
+    const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole} of sourceBlocks){
       if(plan?.lanes)lanes=Math.max(lanes,plan.lanes);
       if(!inspected)path=via||'scan';
@@ -505,7 +506,7 @@ async function search(msg,token){
   send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
-  if(msg.op==='preparePool'){prepareNumberPool(true);return}
+  if(msg.op==='preparePool'){prepareNumberPool(msg.paused);return}
   if(msg.op==='warmWords')return warmWords();
   if(msg.op==='columnSeeds')return columnSeeds(msg);
   if(msg.op==='checkColumns')return checkColumns(msg);

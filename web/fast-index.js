@@ -509,6 +509,10 @@ function indexDirectory(idx,part){
 }
 function keepDirectory(idx,part,ref){
   const {weight}=ref;
+  if(idx.cache.has(part)){
+    idx.used-=idx.cache.get(part).weight;
+    idx.cache.delete(part);
+  }
   const budget=idx.limit??(navigator.deviceMemory>=8?144:72)*1048576;
   while(idx.used+weight>budget&&idx.cache.size){
     const oldest=idx.cache.keys().next().value;
@@ -604,10 +608,36 @@ function nameGroups(meta){
   const [full,first,last]=meta.nameColumns||[];
   return full!=null?[-3]:[...new Set([first,last].filter(i=>i!=null))];
 }
+function fieldMatch(text,exact,edge){
+  if(edge==='missing')return v=>!hasCellValue(v);
+  if(edge==='start')return v=>v.startsWith(text);
+  if(edge==='end')return v=>v.endsWith(text);
+  return exact?v=>v===text:v=>v.includes(text);
+}
+// A phrase in a composed name is either contained in one column or
+// crosses exactly one space between them. Try every possible split.
+// The stored full-name token list has no ordering, so it cannot use this.
+function splitNameTest(meta,text,exact){
+  const [full,first,last]=meta.nameColumns;
+  if(!meta.compact||full!=null||first==null||last==null||first===last||
+     !/^[א-ת0-9]+(?: [א-ת0-9]+){0,3}$/.test(text)||
+     !meta.segments.every(seg=>seg.parts[first]&&seg.parts[last]))return;
+  const field=(group,chars,edge)=>({group,chars,edge,exact,match:fieldMatch(chars,exact,edge)});
+  const any=[[field(first,text)],[field(last,text)]];
+  if(exact){
+    any[0].push(field(last,'','missing'));
+    any[1].push(field(first,'','missing'));
+  }
+  for(let at=text.indexOf(' ');at>=0;at=text.indexOf(' ',at+1)){
+    any.push([field(first,text.slice(0,at),exact?null:'end'),
+              field(last,text.slice(at+1),exact?null:'start')]);
+  }
+  return {any};
+}
 function persistentPlan(t,msg,m,hidden=null){
   if(!t.indexFile||t.indexFile.meta.linksOnly||msg.link||msg.onlyFav||msg.building)return null;
   const {meta}=t.indexFile;
-  const required=[],tests=[],seen=new Set();
+  const required=[],tests=[],phrases=[],seen=new Set();
   let ranges,number;
   const token=(text,alias='')=>{
     required.push({free:true,hidden,raw:text,alias,chars:text,match:key=>key.includes(text)});
@@ -635,7 +665,12 @@ function persistentPlan(t,msg,m,hidden=null){
             tests.push({verify:true});
             for(const part of w.split(/[ /]+/))if(part)token(part);
           }else if(w.includes(' ')||numeric&&((m.phone??null)!==meta.phoneColumn||!phone(w))){
-            tests.push({verify:true});
+            if(/^[א-ת]+(?: [א-ת]+)+$/.test(w)&&meta.ids.length){
+              // Tokens in a shared dictionary lose order and column identity.
+              // A complete field value containing the phrase proves that hit.
+              const groups=meta.ids.filter(id=>id!==m.address);
+              phrases.push({free:true,groups,hidden,chars:w,match:x=>x.includes(w)});
+            }else tests.push({verify:true});
             if(!numeric)for(const part of w.split(' '))token(part);
           }else token(w,numeric?phone(w):'');
         }else if(!fragments(w,numeric))tests.push({verify:true});
@@ -662,6 +697,8 @@ function persistentPlan(t,msg,m,hidden=null){
     }
     if(k==='person'&&meta.nameColumns&&nameMapping(m).every((v,i)=>v===meta.nameColumns[i])){
       const terms=q.split(' ');
+      const split=(msg.exact||terms.length>1)&&splitNameTest(meta,q,!!msg.exact);
+      if(split){tests.push(split);continue}
       // A single name fragment is conclusive. Keep it separate from a
       // free-text query with the same spelling, even after a mapping change.
       const groups=meta.compact?nameGroups(meta):null;
@@ -672,12 +709,20 @@ function persistentPlan(t,msg,m,hidden=null){
     // The compact index already contains normalized phone numbers. A "both"
     // entry is one plain number, so a substring match is conclusive. Verify
     // segments that may have multi-valued cells against their original rows.
-    if(k==='phone'&&id!=null&&meta.compact&&meta.phoneColumn===id&&phone(q)&&!msg.exact){
-      required.push({free:true,groups:[],raw:'',alias:phone(q),phoneOnly:true});
+    if(k==='phone'&&id!=null&&meta.compact&&meta.phoneColumn===id&&phone(q)){
+      required.push({free:true,groups:[],raw:'',alias:phone(q),phoneOnly:true,anchor:msg.exact?'equal':null});
       continue;
     }
-    if(k==='apartment'&&!msg.exact&&/^\d+$/.test(q)&&plainDigitField(meta,id)){
-      required.push(digitField(id,q));
+    if(k==='age'&&m.death==null&&/^(0|[1-9]\d{0,3})$/.test(q)&&plainDigitField(meta,m.born)&&
+       meta.segments.every(seg=>seg.digits.some(p=>p.column===m.born&&p.width===10))){
+      const now=new Date();
+      required.push({...digitField(m.born,q),groups:[],age:{
+        year:now.getFullYear()-Number(q),md:(now.getMonth()+1)*100+now.getDate()
+      }});
+      continue;
+    }
+    if(k==='apartment'&&/^\d+$/.test(q)&&plainDigitField(meta,id)){
+      required.push(digitField(id,q,msg.exact?'equal':null));
       continue;
     }
     const simple=!['age','phone','number','booth','house'].includes(k)&&!(k==='person'&&(m.first!=null||m.last!=null));
@@ -703,10 +748,17 @@ function persistentPlan(t,msg,m,hidden=null){
   }
   for(const c of msg.custom){
     const q=norm(c.v);
-    if(c.op==='contains'&&/^\d+$/.test(q)&&plainDigitField(meta,c.index)){
-      required.push(digitField(c.index,q));
+    if((c.op==='blank'||/^\d+$/.test(q))&&plainDigitField(meta,c.index)&&
+       meta.segments.some(seg=>seg.digits.some(part=>part.column===c.index))){
+      const field=digitField(c.index,c.op==='blank'?'':q,['prefix','equal'].includes(c.op)?c.op:null);
+      field.blank=c.op==='blank';field.invert=c.op==='exclude';
+      required.push(field);
     }else if(meta.ids.includes(c.index)&&c.index!==m.address&&c.index!==meta.home?.[0]){
-      tests.push({group:c.index,match:x=>c.op==='blank'?!x:c.op==='exclude'?!x.includes(q):c.op==='equal'?x===q:c.op==='prefix'?x.startsWith(q):x.includes(q)});
+      // Subtract the positive mask instead of expanding the posting lists
+      // of every *other* value. Cache only the original positive mask.
+      const chars=c.op==='blank'?'':q,exact=c.op==='equal'||c.op==='blank';
+      const edge=c.op==='prefix'?'start':c.op==='blank'?'blank':null;
+      tests.push({group:c.index,chars,exact,edge,invert:c.op==='exclude',match:fieldMatch(chars,exact,edge)});
     }else{
       tests.push({verify:true});if(c.op!=='blank'&&c.op!=='exclude')fragments(q);
     }
@@ -714,10 +766,10 @@ function persistentPlan(t,msg,m,hidden=null){
   if(!ranges&&!required.length&&!tests.some(x=>!x.verify))return null;
   // A field or word can eliminate most segments before a numeric substring
   // needs any decoding. Bounded batches also let a new keystroke cancel it.
-  const numeric=q=>!!(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw));
+  const numeric=q=>!!(q.blank||q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw));
   required.sort((a,b)=>Number(numeric(a))-Number(numeric(b)));
   const digitTerms=required.filter(numeric);
-  return {required,tests,ranges,number,numeric:!!digitTerms.length,digitTerms};
+  return {required,tests,phrases,ranges,number,numeric:!!digitTerms.length,digitTerms};
 }
 // Other unmapped numeric cells are stored by column, but words from mixed
 // cells share group -1. Keep those candidates and check them at the source.
@@ -725,8 +777,8 @@ function plainDigitField(meta,id){
   return id!=null&&meta.compact>=2&&!meta.ids.includes(id)&&id!==meta.numberColumn&&
     id!==meta.phoneColumn&&id!==meta.nameColumns?.[0]&&!Object.values(meta.relations||{}).includes(id);
 }
-function digitField(field,raw){
-  return {free:true,field,raw,groups:[-1],chars:raw,match:text=>text.includes(raw)};
+function digitField(field,raw,anchor=null){
+  return {free:true,field,raw,anchor,groups:[-1],chars:raw,match:text=>text.includes(raw)};
 }
 function verifyPhone(meta,seg){
   if(!seg.digits.some(p=>p.column==='phone'))return false;
@@ -793,11 +845,34 @@ function intersectBatch(idx,segments,plan){
     if(q.phoneOnly)for(const s of items){
       if(verifyPhone(idx.meta,s.seg))s.verify=true;
     }
-    const prepared=!q.free&&items.length===1&&q.prepared?.seg===items[0].seg;
-    const masks=prepared?new Map([[items[0],q.prepared.mask]]):q.free?freeMatches(idx,items,q):null;
-    if(!masks)primeTerms(idx,items.map(state=>state.seg),q);
+    // Keep complete field masks separate from text, prefix and exact
+    // matches. Intersections mutate their left operand, never the cache.
+    const key=!q.free&&q.chars!=null&&typeof wordMaskKey==='function'&&wordMaskKey(q);
+    const masks=q.free?freeMatches(idx,items,q):null;
+    const ready=s=>q.prepared?.seg===s.seg;
+    if(!masks){
+      const cold=items.filter(s=>!ready(s)&&!(key&&idx.cache.has(key+s.seg.start)));
+      if(cold.length)primeTerms(idx,cold.map(s=>s.seg),q);
+    }
     for(const state of items){
-      const next=masks?masks.get(state):readMatching(idx,state.seg,q);
+      const {seg}=state;
+      let next;
+      if(masks)next=masks.get(state);
+      else{
+        const entry=key&&idx.cache.get(key+seg.start);
+        if(entry)next=entry.mask.slice();
+        else{
+          next=ready(state)?q.prepared.mask:readMatching(idx,seg,q);
+          if(key){
+            const mask=next?next.slice():new Uint32Array(Math.ceil(seg.n/32));
+            keepDirectory(idx,key+seg.start,{mask,weight:mask.byteLength+96});
+          }
+        }
+      }
+      if(q.invert){
+        next??=new Uint32Array(Math.ceil(seg.n/32));
+        for(let i=0;i<next.length;i++)next[i]=~next[i];
+      }
       if(!next||masks&&!anyWords(next)){state.none=true;continue}
       if(!state.mask){state.mask=next;continue}
       const mask=state.mask;
@@ -808,6 +883,35 @@ function intersectBatch(idx,segments,plan){
   }
   if(plan.ranges)identityMatches(idx,states,plan);
   for(const q of plan.tests){
+    if(q.any){
+      const active=states.filter(s=>!s.none);
+      const unions=active.map(()=>null);
+      for(const branch of q.any){
+        const parts=active.map(({seg})=>({seg}));
+        for(const condition of branch)filter(parts.filter(s=>!s.none),condition);
+        for(const [i,{none,mask,seg}] of parts.entries()){
+          if(none)continue;
+          // Normalization can turn punctuation into a placeholder. If a
+          // missing companion was used, verify ambiguous alphabets only.
+          const blank=branch.find(c=>c.edge==='missing');
+          if(blank){
+            const chars=idx.meta.lex[seg.parts[blank.group].lex].chars;
+            if(!chars||/[^א-ת0-9 ]/.test(chars))active[i].verify=true;
+          }
+          if(!unions[i])unions[i]=mask;
+          else for(let j=0;j<mask.length;j++)unions[i][j]|=mask[j];
+        }
+      }
+      for(const [i,s] of active.entries()){
+        if(!unions[i])s.none=true;
+        else if(!s.mask)s.mask=unions[i];
+        else{
+          for(let j=0;j<s.mask.length;j++)s.mask[j]&=unions[i][j];
+          if(!anyWords(s.mask))s.none=true;
+        }
+      }
+      continue;
+    }
     const available=[],fallback=[];
     for(const s of states){
       if(s.none)continue;
@@ -837,6 +941,17 @@ function intersectBatch(idx,segments,plan){
       }
       filter(candidates.filter(s=>!s.checkNumber),q);
     }else filter(candidates,q);
+  }
+  for(const phrase of plan.phrases||[]){
+    const pending=states.filter(s=>!s.none&&!s.verify&&s.mask);
+    if(!pending.length)break;
+    const proof=freeMatches(idx,pending,phrase);
+    for(const state of pending){
+      const known=proof.get(state);
+      for(let i=0;i<known.length;i++)if(state.mask[i]&~known[i]){
+        state.verify=true;break;
+      }
+    }
   }
   return states;
 }
@@ -888,7 +1003,7 @@ function directDictionary(part,lex){
   return part.size>=4096&&(!part.vector||lex.chars&&/^[א-ת0-9a-z ._:/@+-]+$/.test(lex.chars));
 }
 function directKeys(part,lex,cond){
-  return cond.scan&&directDictionary(part,lex)&&(!part.vector||!cond.exact&&/^[א-ת0-9a-z]+$/.test(cond.chars));
+  return cond.scan&&(cond.edge!=='missing'||lex.chars&&/^[א-ת0-9 ]+$/.test(lex.chars))&&directDictionary(part,lex)&&(!part.vector||!cond.exact&&/^[א-ת0-9a-z]+$/.test(cond.chars));
 }
 async function prepareKeys(idx,parts,cond,dirs){
   const selected=new Map();
@@ -914,6 +1029,7 @@ function primePages(idx,parts,cond,dirs,prepared){
   const shared=cond.batch?.pages;
   const jobs=[],pages=shared?{get:at=>shared.data.get(at)}:new Map();
   const add=shared?shared.add:rangeCollector(jobs,cond.scan?8*1048576:2097152);
+  pages.mayMatch=false;
   for(const [part,group] of parts){
     let dir=idx.cache.get(part);
     const lex=idx.meta.lex[part.lex];
@@ -921,10 +1037,11 @@ function primePages(idx,parts,cond,dirs,prepared){
     if(!dir&&!idx.lex?.has(lex)&&directKeys(part,lex,cond)){
       selected=cond.cache.get(lex)??prepared?.get(lex)??matchingKeys(lexiconText(idx,lex,dirs),part.size,cond);
       if(selected.length<=256)cond.cache.set(lex,selected);
-      if(part.vector&&selected.length)add(pages,part.at,part.len);
+      if(selected.length)pages.mayMatch=true;
+      if(part.vector&&selected.length&&!idx.packed?.has(part))add(pages,part.at,part.len);
       if(selected.length&&!part.vector){
         const shared=cond.batch?.posting;
-        dir=shared?.get(part);
+        dir=idx.expanded?.get(part)??shared?.get(part);
         if(!dir){
           dir=postingDirectory(idx,part,dirs);
           shared?.set(part,dir);
@@ -939,13 +1056,14 @@ function primePages(idx,parts,cond,dirs,prepared){
       pages.matches.set(part,{dir,selected});
       if(!dir)continue;
     }else if(part.vector){
-      if(!dir){
-        const labels=compactLexicon(idx,part,dirs);
-        if(!cond.warm&&matchingTerms(cond,addressNames(idx,labels)).length)add(pages,part.at,part.len);
+      const labels=dir?.names??compactLexicon(idx,part,dirs);
+      if(!cond.warm&&matchingTerms(cond,addressNames(idx,labels)).length){
+        pages.mayMatch=true;
+        if(!dir&&!idx.packed?.has(part))add(pages,part.at,part.len);
       }
       continue;
     }else if(!dir){
-      if(!dirs.has(part.at))continue;
+      if(!dirs.has(part.at)){pages.mayMatch=true;continue}
       dir=keepDirectory(idx,part,loadCompactDirectory(idx,part,dirs));
     }
     const {names,offsets,physical}=dir;
@@ -958,7 +1076,8 @@ function primePages(idx,parts,cond,dirs,prepared){
       continue;
     }
     selected??=matchingTerms(cond,names);
-    if(group>=0&&selected.length===part.size)continue;
+    if(selected.length)pages.mayMatch=true;
+    if(dir.raw||idx.packed?.has(part)||group>=0&&selected.length===part.size)continue;
     let prev=-1;
     for(const id of selected){
       const last=Math.floor((offsets[id+1]-1)/listPageSize);
@@ -986,7 +1105,7 @@ function logicalRow(omit,pos){
   const i=omittedBefore(omit,pos);
   return omit[i]===pos?-1:pos-i;
 }
-async function* indexedBlocks(t,plan){
+async function* indexedBlocks(t,plan,indices){
   const idx=t.indexFile;
   const {segments,omit=[]}=idx.meta;
   const parallel=plan.numeric&&parallelNumbers(idx,plan);
@@ -1066,14 +1185,14 @@ async function* indexedBlocks(t,plan){
         if(n>32*chosen.length){
           for(let start=0;start<chosen.length;start+=128){
             const group=chosen.slice(start,start+128);
-            const batch=t.tree&&await sparseRows(t,group.map(i=>pos+i));
+            const batch=t.tree&&await sparseRows(t,group.map(i=>pos+i),indices);
             for(let j=0;j<group.length;j++){
               const i=group[j];
-              data[i]=batch?batch[j]:(await portion(t,pos+i,1))[0];
+              data[i]=batch?batch[j]:(await portion(t,pos+i,1,indices))[0];
             }
           }
         }else{
-          const all=await portion(t,pos+start,n);
+          const all=await portion(t,pos+start,n,indices);
           for(const i of chosen)data[i]=all[i-start];
         }
         yield {pos,length,data,via:'diskCheck'};

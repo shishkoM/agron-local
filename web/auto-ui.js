@@ -80,9 +80,9 @@ function nextAutomatic(){
       if(waiting||pending||peopleJob?.worker){warmTimer=setTimeout(warm,350);return}
       post({op:'warmWords'});
     };
-    // Create workers during startup, but leave the drive available for
-    // restoring the merged table and for the first keystrokes.
-    post({op:'preparePool'});
+    // Warm dictionaries while the independent reader restores the merged
+    // view. Searches still pause background work on every lane.
+    post({op:'preparePool',paused:waiting});
     warmTimer=setTimeout(warm,500);
     return;
   }

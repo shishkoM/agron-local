@@ -129,7 +129,12 @@ function decodedColumn(idx,seg,part,raw){
     const rows=count*(width+4)<seg.n*width?new Uint32Array(count):null;
     if(!rows){
       ref=asciiColumn(raw,part.width,null,true);
-      if(ref)return numericCache(idx,part,ref);
+      if(ref){
+        ref.dense=count===seg.n;
+        if(ref.dense&&part.width===10)ref.ages=(date,mask)=>dateMatches(raw,seg.n,1,date,mask);
+        ref.anchored=(q,mask,exact)=>matchAnchored(raw,seg.n,part.width,q,mask,exact);
+        return numericCache(idx,part,ref);
+      }
     }
     const buf=new Uint8Array((rows?count:seg.n)*width);
     for(let i=0,k=0;i<seg.n;i++){
@@ -139,6 +144,9 @@ function decodedColumn(idx,seg,part,raw){
       for(let j=0;j<part.width;j++)buf[dest+j]=raw[j*seg.n+i];
     }
     ref=asciiColumn(buf,width,rows);
+    ref.dense=count===seg.n;
+    if(ref.dense&&part.width===10)ref.ages=(date,mask)=>dateMatches(buf,1,width,date,mask);
+    ref.anchored=(q,mask,exact)=>matchAnchored(buf,rows?.length??seg.n,width,q,mask,exact,rows,true);
   }else{
     const rows=JSON.parse(idxDecoder.decode(raw));
     checkIndex(Array.isArray(rows)&&rows.length<=seg.n);
@@ -146,10 +154,46 @@ function decodedColumn(idx,seg,part,raw){
   }
   return numericCache(idx,part,ref);
 }
-function addColumnMatches(ref,q,mask){
+// Use the date planes only when every value is a complete yyyy-mm-dd,
+// yyyy/mm/dd or yyyy.mm.dd. Any unsupported cell sends the segment back
+// to the regular date parser. No age dependent on today's date is persisted.
+function dateMatches(bytes,step,stride,{year,md},mask){
+  const days=[0,31,28,31,30,31,30,31,31,30,31,30,31];
+  const sep=c=>c===45||c===46||c===47;
+  const digit=c=>c>=48&&c<=57;
+  const n=stride===1?step:bytes.length/stride;
+  for(let i=0,at=0;i<n;i++,at+=stride){
+    const a=bytes[at],b=bytes[at+step],c=bytes[at+step*2],d=bytes[at+step*3],
+      e=bytes[at+step*5],f=bytes[at+step*6],g=bytes[at+step*8],h=bytes[at+step*9];
+    if(!sep(bytes[at+step*4])||!sep(bytes[at+step*7])||!digit(a)||!digit(b)||!digit(c)||
+       !digit(d)||!digit(e)||!digit(f)||!digit(g)||!digit(h))return false;
+    const y=a*1000+b*100+c*10+d-53328,m=e*10+f-528,day=g*10+h-528;
+    if(y<1000||m<1||m>12||day<1||day>days[m]+Number(m===2&&y%4===0&&(y%100!==0||y%400===0)))continue;
+    if(y===year-Number(m*100+day>md))mask[i>>>5]|=1<<(i&31);
+  }
+  return true;
+}
+// Column-major bytes have no separator plane at full width. The compact
+// row-major fallback always has a NUL and may map sparse positions.
+function matchAnchored(raw,n,width,q,mask,exact,positions,flat=false){
+  if(!q.length||q.length>width)return;
+  const step=flat?1:n,stride=flat?width:1;
+  for(let row=0,at=0;row<n;row++,at+=stride){
+    if(raw[at]!==q.charCodeAt(0))continue;
+    if(exact&&q.length<width&&raw[at+q.length*step])continue;
+    let j=1;
+    while(j<q.length&&raw[at+j*step]===q.charCodeAt(j))j++;
+    if(j===q.length){
+      const i=positions?positions[row]:row;
+      mask[i>>>5]|=1<<(i&31);
+    }
+  }
+}
+function addColumnMatches(ref,q,mask,op){
+  if(op&&ref.anchored)return ref.anchored(q,mask,op==='equal');
   if(ref.scan)return ref.scan(q,mask);
   if(ref.rows){
-    ref.rows.forEach((v,i)=>{if(v?.includes(q))mask[i>>>5]|=1<<(i&31)});
+    ref.rows.forEach((v,i)=>{if(v&&(op==='equal'?v===q:op==='prefix'?v.startsWith(q):v.includes(q)))mask[i>>>5]|=1<<(i&31)});
     return;
   }
   const {text,width}=ref;
@@ -247,25 +291,34 @@ function substringRanges(q,width){
 }
 function freeNumbers(idx,states,q,masks,stale){
   const jobs=[],decode=[];
-  let remaining=8*1048576;
+  let remaining=24*1048576;
   for(const state of states){
     const {seg}=state,mask=masks.get(state);
     for(const part of seg.digits){
       if(q.field!=null&&part.column!==q.field)continue;
-      let terms;
+      let terms,op=q.anchor;
       if(q.phoneOnly){
         if(part.column!=='both'&&part.column!=='phone')continue;
         const verify=part.column==='phone'&&(q.checkPhone??verifyPhone(idx.meta,seg));
+        if(verify)op=null;
         terms=[verify?q.alias.replace(/^0+(?=\d)/,''):q.alias];
       }else terms=part.column==='both'&&q.alias!==q.raw?[q.raw,q.alias]:[part.column==='phone'?q.alias:q.raw];
-      const valid=terms.filter(term=>term&&term.length<=part.width&&
+      if(q.age&&part.width!==10)continue;
+      const valid=q.age?[q.raw]:terms.filter(term=>term&&term.length<=part.width&&
         (!part.chars||[...term].every(c=>part.chars.includes(c))));
-      if(!valid.length)continue;
+      // Even a digit absent from this column can prove an empty answer.
+      // Sparse columns must still check the shared token dictionary.
+      if(!valid.length&&q.field==null)continue;
       const add=ref=>{
+        if(q.age){
+          state.denseField=!!ref.ages?.(q.age,mask);
+          return;
+        }
         const hide=q.hidden?.skip.has(part.column);
         const dest=!hide?mask:q.hidden.blocked?new Uint32Array(mask.length):
           (q.hidden.address??=new Uint32Array(mask.length));
-        for(const term of valid)addColumnMatches(ref,term,dest);
+        if(q.field!=null&&ref.dense)state.denseField=true;
+        for(const term of valid)addColumnMatches(ref,term,dest,op);
         if(hide&&q.hidden.blocked)mergeVisible(mask,dest,state.seg,q.hidden.blocked);
       };
       const cached=cachedNumber(idx,part);
@@ -316,8 +369,23 @@ function mergeVisible(mask,found,seg,blocked){
   }
 }
 function wordMaskKey(q){
+  if(!q.free&&q.chars!=null&&q.group!=null){
+    if(!q.exact&&!q.edge&&q.chars)return 'name:'+JSON.stringify([q.chars,[q.group]])+':';
+    return 'field:'+JSON.stringify([q.group,q.chars,!!q.exact,q.edge])+':';
+  }
   if(q.nameTerm)return 'name:'+JSON.stringify([q.nameTerm,q.groups])+':';
   return q.raw&&q.field==null?(q.hidden?'home:':'word:')+JSON.stringify([q.raw,q.alias])+':':null;
+}
+function addNumericMatches(idx,states,q,masks){
+  if(q.parallel){
+    for(const s of states){
+      const mask=masks.get(s),extra=q.parallel.get(s.seg);
+      if(extra){
+        if(q.denseSegment===s.seg)s.denseField=true;
+        for(let i=0;i<mask.length;i++)mask[i]|=extra[i];
+      }else freeNumbers(idx,[s],q,masks);
+    }
+  }else if(q.blank||q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw))freeNumbers(idx,states,q,masks);
 }
 function freeMatches(idx,states,q){
   const masks=new Map(states.map(s=>[s,new Uint32Array(Math.ceil(s.seg.n/32))]));
@@ -333,6 +401,20 @@ function freeMatches(idx,states,q){
       return false;
     });
     if(!states.length)return masks;
+  }
+  if(q.field!=null){
+    // A fully populated numeric column accounts for every cell in this
+    // segment. Unrelated words containing the same digits cannot add hits.
+    for(const s of states)s.denseField=false;
+    addNumericMatches(idx,states,q,masks);
+    states=states.filter(s=>!s.denseField);
+    if(!states.length)return masks;
+    if(q.age||q.blank||q.invert){
+      // A missing number can be a mixed text cell or an empty one.
+      // Keep every candidate for the verifier, also after inversion.
+      for(const s of states){masks.get(s).fill(q.invert?0:-1);s.verify=true}
+      return masks;
+    }
   }
   if(prepared){
     // Worker dictionaries cover text. Numeric terms must still include
@@ -356,13 +438,7 @@ function freeMatches(idx,states,q){
       }
     }
   }
-  if(q.parallel){
-    for(const s of states){
-      const mask=masks.get(s),extra=q.parallel.get(s.seg);
-      if(extra)for(let i=0;i<mask.length;i++)mask[i]|=extra[i];
-      else freeNumbers(idx,[s],q,masks);
-    }
-  }else if(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw))freeNumbers(idx,states,q,masks);
+  if(q.field==null)addNumericMatches(idx,states,q,masks);
   if(key)for(const state of states){
     const {seg}=state;
     const mask=masks.get(state).slice();
@@ -371,7 +447,7 @@ function freeMatches(idx,states,q){
   return masks;
 }
 
-// Prepare frequently used index columns one at a time during idle periods.
+// Prepare frequently used index columns in small batches during idle periods.
 // Keep a global budget across databases, and leave room in each LRU for
 // word dictionaries. No records or extra index files are written to disk.
 let warmCycle=0,lastDigitRequest=-Infinity,warmPaused=false;
@@ -388,7 +464,93 @@ async function warmDictionary(idx,lex,cycle){
   idx.keyBytes.set(lex,bytes);idx.keyRoom-=size;
 }
 function laneBudget(lanes){
-  return (navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576/lanes;
+  // A 20M-row index can have more numeric bytes than compressed disk
+  // bytes. Share this ceiling across all lanes, including their dictionaries.
+  return (navigator.deviceMemory>=8&&lanes>1?2944:navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576/lanes;
+}
+async function warmColumn(idx,seg,part,cycle){
+  const bytes=new Uint8Array(await idx.file.slice(part.at,part.at+part.len).arrayBuffer());
+  const stale=()=>warmPaused||cycle!==warmCycle||cachedNumber(idx,part);
+  if(stale())return;
+  checkIndex(indexCheck(bytes)===part.crc);
+  const raw=part.len===part.plain?bytes:part.plain<=maxWordBytes?
+    await inflateKeys(bytes,part.plain):unpackBytes(bytes,part.plain);
+  if(!stale())decodedColumn(idx,seg,part,raw);
+}
+// A single range request for the dictionaries and headers of a segment
+// avoids a network round trip to the local server per individual field.
+// Reuse the same validated buffers and memory allowance as foreground reads.
+async function warmSegment(idx,seg,seen,cycle){
+  const jobs=[],work=[];
+  const stopped=()=>warmPaused||cycle!==warmCycle;
+  const read=(at,n,apply)=>jobs.push({at,n,apply});
+  for(const part of Object.values(seg.parts)){
+    const lex=idx.meta.lex[part.lex],size=lex.raw||lex.len;
+    if(!directDictionary(part,lex)||size>maxWordBytes||size>idx.keyRoom)continue;
+    if(!seen.has(lex)&&!idx.keyBytes.has(lex)){
+      seen.add(lex);
+      read(lex.at,lex.len,bytes=>work.push(async()=>{
+        if(stopped()||idx.keyBytes.has(lex))return;
+        const data=await dictionaryBytes(bytes,lex);
+        if(!stopped()&&!idx.keyBytes.has(lex)&&size<=idx.keyRoom){
+          idx.keyBytes.set(lex,data);idx.keyRoom-=size;
+        }
+      }));
+    }
+    if(!part.vector&&part.info&&!idx.keyBytes.has(part)){
+      read(part.at,part.info,bytes=>{
+        // As with a synchronous read, postingDirectory checks this header
+        // before any offsets or checksums from it can be used.
+        if(!idx.keyBytes.has(part)&&bytes.length<=idx.keyRoom){
+          idx.keyBytes.set(part,bytes);idx.keyRoom-=bytes.length;
+        }
+      });
+    }
+  }
+  for(const {slices,start,end} of rangeBatches(idx.file,jobs)){
+    const data=new Uint8Array(await idx.file.readRanges(slices));
+    if(stopped())return;
+    applyRanges(jobs,start,end,data);
+  }
+  await Promise.all(work.map(job=>job()));
+}
+// The shared free-text dictionary is touched for nearly every input.
+// Keep its lists decoded where possible, other posting pages compressed.
+// The byte ceiling includes the offsets of all expanded lists.
+function postingWeight(seg,part){
+  return seg.parts[-1]===part&&!part.vector&&part.size>=4096?
+    part.plain+4*(part.size+1):part.len;
+}
+async function warmPostings(idx,seg,cycle){
+  const jobs=[];
+  let left=idx.pageRoom;
+  for(const part of Object.values(seg.parts)){
+    if(!part.len||part.len>left||part.len>2097152||idx.packed.has(part)||idx.expanded?.has(part))continue;
+    const size=postingWeight(seg,part);
+    const header=idx.keyBytes.get(part);
+    const expand=idx.expanded&&header&&size>part.len&&size<=left&&size<=8388608;
+    left-=expand?size:part.len;
+    jobs.push({at:part.at+part.info,n:part.len,apply:bytes=>{
+      if(expand&&size<=idx.pageRoom){
+        const dir=postingDirectory(idx,part,new Map([[part.at,header]]));
+        const raw=new Uint8Array(part.plain);
+        for(let i=0;i<dir.checks.length;i++){
+          const page=bytes.subarray(dir.physical[i],dir.physical[i+1]);
+          const n=Math.min(listPageSize,raw.length-i*listPageSize);
+          checkIndex(indexCheck(page)===dir.checks[i]);
+          raw.set(n===page.length?page:unpackBytes(page,n),i*listPageSize);
+        }
+        idx.expanded.set(part,{raw,offsets:dir.offsets});idx.pageRoom-=size;
+      }else if(bytes.length<=idx.pageRoom&&!idx.packed.has(part)){
+        idx.packed.set(part,bytes);idx.pageRoom-=bytes.length;
+      }
+    }});
+  }
+  for(const {slices,start,end} of rangeBatches(idx.file,jobs)){
+    const data=new Uint8Array(await idx.file.readRanges(slices));
+    if(warmPaused||cycle!==warmCycle)return;
+    applyRanges(jobs,start,end,data);
+  }
 }
 function warmDigits(lanes=1,reserved=0){
   const cycle=++warmCycle,steps=[];
@@ -398,13 +560,18 @@ function warmDigits(lanes=1,reserved=0){
   if(!total)return;
   for(const idx of sources)if(idx.keyRoom&&typeof DecompressionStream==='function'){
     const seen=new Set();
-    for(const seg of idx.meta.segments)for(const part of Object.values(seg.parts)){
-      const lex=idx.meta.lex[part.lex];
-      if(seen.has(lex)||!directDictionary(part,lex))continue;
-      seen.add(lex);
-      steps.push(()=>warmDictionary(idx,lex,cycle));
+    for(const seg of idx.meta.segments){
+      if(idx.file.readRanges)steps.push(()=>warmSegment(idx,seg,seen,cycle));
+      else for(const part of Object.values(seg.parts)){
+        const lex=idx.meta.lex[part.lex];
+        if(seen.has(lex)||!directDictionary(part,lex))continue;
+        seen.add(lex);
+        steps.push(()=>warmDictionary(idx,lex,cycle));
+      }
     }
   }
+  for(const idx of sources)if(idx.pageRoom&&idx.file.readRanges)
+    for(const seg of idx.meta.segments)steps.push(()=>warmPostings(idx,seg,cycle));
   for(const idx of sources){
     idx.resident??=new Map();
     idx.room=Math.floor(budget*idx.meta.total/total);
@@ -415,12 +582,12 @@ function warmDigits(lanes=1,reserved=0){
     for(const seg of idx.meta.segments){
       const include=(size,key,work)=>{
         if(!cachedNumber(idx,key))steps.push(()=>{
-          if(idx.room>=Math.min(size,1048576)&&!cachedNumber(idx,key))work();
+          if(idx.room>=Math.min(size,1048576)&&!cachedNumber(idx,key))return work();
         });
       };
       for(const part of seg.digits){
         if(part.width<=32||part.chars!=null)
-          include((part.width+1)*seg.n,part,()=>digitColumn(idx,seg,part,indexSlice(idx.file,part.at,part.len)));
+          include((part.width+1)*seg.n,part,()=>warmColumn(idx,seg,part,cycle));
       }
       for(const group of [seg,...seg.routes||[]]){
         if(!group.numbers?.length)continue;
@@ -438,7 +605,13 @@ function warmDigits(lanes=1,reserved=0){
     if(cycle!==warmCycle||at===steps.length)return;
     if(warmPaused||performance.now()-lastDigitRequest<100){setTimeout(next,100);return}
     if(!streaming&&!readingLinks&&!writingIndex){
-      try{await steps[at++]()}catch{} // A foreground read will report corrupt pages.
+      // Overlap independent disk and native decoder requests. Never queue
+      // more than two idle operations on a lane ahead of a foreground search.
+      const tasks=[];
+      for(let i=0;i<(lanes>1?2:1)&&at<steps.length;i++){
+        try{tasks.push(steps[at++]())}catch{} // Foreground reads report errors.
+      }
+      await Promise.allSettled(tasks);
     }
     setTimeout(next,streaming||readingLinks||writingIndex?200:4);
   };

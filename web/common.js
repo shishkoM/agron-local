@@ -97,7 +97,10 @@ function displayIdentity(raw){
 }
 function parseDate(s){
   if(!s)return;
-  const t=String(s).trim().split(/[T ]/)[0];
+  // Use the same spelling for numeric dates in the age filter and in
+  // the displayed age, including compatibility digits and Hebrew dashes.
+  const text=String(s).trim();
+  const t=(/^[0-9./ -]+$/.test(text)?text:norm(text)).split(/[Tt ]/)[0];
   let m=t.match(/^(\d{4})[-./](\d\d?)[-./](\d\d?)$/)||t.match(/^(\d{4})(\d\d)(\d\d)$/),y,mo,d;
   if(m)[,y,mo,d]=m;
   else if((m=t.match(/^(\d\d?)[./-](\d\d?)[./-](\d{4})$/)))[,d,mo,y]=m;else return;

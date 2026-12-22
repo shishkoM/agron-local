@@ -195,12 +195,15 @@ function subsetSource(msg){
   if(msg.link||msg.onlyFav||!resultCache.size)return null;
   // Avoid thousands of scattered SQLite seeks when the token index can
   // answer a refinement directly.
-  if(collections.every((t,s)=>!inSourceScope(msg,s)||
-      t.indexFile?.meta.compact&&persistentPlan(t,msg,msg.maps[s])))return null;
+  const indexed=collections.every((t,s)=>!inSourceScope(msg,s)||
+      t.indexFile?.meta.compact&&persistentPlan(t,msg,msg.maps[s]));
+  // A few known matches are cheaper to verify than reopening all the
+  // dictionaries. Numeric aliases can change when typing the fifth digit.
+  const limit=indexed?32:3000;
   let best=null;
   const scope=JSON.stringify([msg.sources||msg.src,msg.custom,msg.exact,msg.compat,msg.maps]);
   for(const [key,cached] of resultCache){
-    if(cached.capped||cached.total>3000||cached.hits.length>120||best&&best.total<=cached.total)continue;
+    if(cached.capped||cached.total>limit||cached.hits.length>120||best&&best.total<=cached.total)continue;
     const [src,qs,custom,exact,compat,maps,link,,day,merged]=JSON.parse(key);
     if(merged!==!!(msg.people&&msg.sheet)||link||day!==new Date().toDateString()||JSON.stringify([src,custom,exact,compat,maps])!==scope)continue;
     if(Object.entries(qs).every(([field,raw])=>{
@@ -211,7 +214,7 @@ function subsetSource(msg){
       if(v===raw)return true;
       if(field==='all'){
         const terms=splitWords(v);
-        return splitWords(raw).every(w=>terms.some(x=>w===x||(!/^\+?[0-9-]{5,}$/.test(w)&&x.includes(w))));
+        return splitWords(raw).every(w=>terms.some(x=>w===x||(!/^\+?[0-9-]{5,}$/.test(x)&&x.includes(w))));
       }
       if(exact||['number','age','phone','house','booth'].includes(field))return false;
       return norm(v).includes(q);

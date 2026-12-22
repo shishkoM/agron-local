@@ -81,7 +81,7 @@ function parallelNumbers(idx,plan){
       terms.forEach((q,i)=>{
         const entry=keys[i]&&idx.cache.get(keys[i]+seg.start);
         if(entry&&entry.scope===q.hidden?.blocked)return;
-        requests.push({i,raw:q.raw,alias:q.alias,field:q.field,phoneOnly:q.phoneOnly,
+        requests.push({i,raw:q.raw,alias:q.alias,field:q.field,phoneOnly:q.phoneOnly,anchor:q.anchor,age:q.age,
           checkPhone:q.phoneOnly&&verifyPhone(idx.meta,seg),skip:q.hidden?.skip});
       });
       if(!requests.length)continue;
@@ -95,10 +95,11 @@ function parallelNumbers(idx,plan){
     for(const q of terms)q.parallel=null;
     if(!result)return;
     requestedBytes+=result.bytes;
-    for(const {i,mask,address} of result.matches||[]){
+    for(const {i,mask,address,dense} of result.matches||[]){
       const q=terms[i];
       if(address)mergeVisible(mask,address,seg,q.hidden.blocked);
       q.parallel=new Map([[seg,mask]]);
+      q.denseSegment=dense?seg:null;
     }
   };
 }
@@ -145,7 +146,20 @@ async function numericMessage(msg){
     const room=Math.min(textBytes,budget/2,Math.max(budget*0.4,budget-digits));
     if(room<textBytes)for(const idx of laneIndexes.values())
       idx.keyRoom=Math.floor(idx.keyRoom*room/textBytes);
-    warmDigits(msg.count,room);
+    // Keep compressed posting lists only with a large memory allowance.
+    // They share the worker ceiling with numbers and dictionary bytes.
+    let pageRoom=0;
+    if(navigator.deviceMemory>=8&&msg.count>1){
+      for(const idx of laneIndexes.values()){
+        const bytes=idx.meta.segments.reduce((n,seg)=>n+Object.values(seg.parts)
+          .reduce((sum,p)=>sum+postingWeight(seg,p),0),0);
+        idx.packed=new Map();
+        idx.expanded=new Map();
+        idx.pageRoom=Math.min(bytes,Math.floor(336*1048576/msg.count)-pageRoom);
+        pageRoom+=idx.pageRoom;
+      }
+    }
+    warmDigits(msg.count,room+pageRoom);
     return;
   }
   if(msg.op==='wordSearch')return wordMessage(msg);
@@ -160,12 +174,13 @@ async function numericMessage(msg){
     const matches=[],stale=()=>ticket<=cancelledThrough;
     for(const q of msg.requests){
       const hidden=q.skip?{skip:q.skip}:null,mask=new Uint32Array(Math.ceil(seg.n/32));
+      state.denseField=false;
       const work=freeNumbers(idx,[state],{...q,hidden},new Map([[state,mask]]),stale);
       if(work)await work;
       if(stale())return;
       buffers.push(mask.buffer);
       if(hidden?.address)buffers.push(hidden.address.buffer);
-      matches.push({i:q.i,mask,address:hidden?.address});
+      matches.push({i:q.i,mask,address:hidden?.address,dense:state.denseField});
     }
     postMessage({ticket,bytes:requestedBytes-before,matches},buffers);
   }catch{
@@ -178,10 +193,11 @@ async function numericMessage(msg){
 // verification, mixed queries and intersection order in the original planner.
 function wordRequest(meta,q){
   if(!meta.compact||q.verify)return;
+  if(q.free&&!q.raw&&q.chars&&q.groups?.length&&!q.nameTerm)return {text:q.chars,groups:q.groups,skip:q.hidden?.skip};
   if(q.nameTerm&&q.groups?.length)return {text:q.nameTerm,groups:q.groups};
   if(!q.free){
-    if(!q.chars||!meta.segments.every(seg=>seg.parts[q.group]))return;
-    return {text:q.chars,exact:q.exact,groups:[q.group]};
+    if(!q.chars&&q.edge!=='missing'&&q.edge!=='blank'||!meta.segments.every(seg=>seg.parts[q.group]))return;
+    return {text:q.chars,exact:q.exact,edge:q.edge,groups:[q.group]};
   }
   if(!q.raw||q.field!=null||q.groups)return;
   return {text:q.raw,skip:q.hidden?.skip};
@@ -270,10 +286,11 @@ function parallelWords(idx,plan){
   const {meta}=idx,segs=meta.segments;
   if(!idx.file.localBase||!meta.compact||segs.length<3||plan.ranges)return;
   const terms=[];
-  for(const q of [...plan.tests,...plan.required]){
+  const fields=plan.tests.flatMap(q=>q.any?q.any.flat():[q]);
+  for(const q of [...fields,...plan.required,...plan.phrases||[]]){
     const request=wordRequest(meta,q);
     if(request)terms.push({q,request,key:wordMaskKey(q)});
-    if(terms.length===4)break;
+    if(terms.length===8)break;
   }
   if(!terms.length)return;
   const seen=new Set(),groups=[-1,-3,...meta.ids,...(meta.home?homeKeys:[])];
@@ -284,7 +301,7 @@ function parallelWords(idx,plan){
     const lex=meta.lex[part.lex];seen.add(part.lex);
     if(!idx.lex?.has(lex))cold+=lex.raw||lex.len;
   }
-  if(cold<4*1048576&&!(meta.total>=750000&&terms.some(t=>t.q.nameTerm)))return;
+  if(cold<(meta.total>=250000?524288:4*1048576)&&!(meta.total>=750000&&terms.some(t=>t.q.nameTerm)))return;
   const pool=prepareNumberPool();
   if(!pool||!pool.owners.has(segs[0]))return;
   plan.lanes=pool.lanes.length;
@@ -296,7 +313,7 @@ function parallelWords(idx,plan){
       term.rest=groups.filter(id=>!names.includes(id));
     }
     // An earlier proof may have read just one of two split name columns.
-    if(names.length===2&&(term.nameKey||term.q.nameTerm)){
+    if(names.length===2&&(term.nameKey||term.q.nameTerm&&term.q.groups.length===2)){
       term.split=names.map(id=>({
         key:wordMaskKey({nameTerm:request.text,groups:[id]}),
         rest:(request.groups||groups).filter(group=>group!==id)
@@ -345,17 +362,44 @@ function parallelWords(idx,plan){
       if(entry&&entry.scope===q.hidden?.blocked)cached.push({i,mask:entry.mask.slice(),complete:true});
       else{
         let prior=nameKey&&idx.cache.get(nameKey+seg.start);
-        if(!prior&&split)for(const field of split){
-          prior=idx.cache.get(field.key+seg.start);
-          if(prior){rest=field.rest;break}
+        if(!prior&&split){
+          const known=split.map(field=>idx.cache.get(field.key+seg.start));
+          if(known[0]&&known[1]){
+            const mask=known[0].mask.slice();
+            for(let j=0;j<mask.length;j++)mask[j]|=known[1].mask[j];
+            prior={mask};
+            if(q.nameTerm){cached.push({i,mask,complete:true});return}
+          }else if(known[0]||known[1]){
+            const j=known[0]?0:1;
+            prior=known[j];rest=split[j].rest;
+          }
         }
         if(prior)partial[i]=prior.mask;
-        queries.push(prior?{i,...request,groups:rest}:{i,...request});
+        // While scanning the whole table keep the raw name-column masks.
+        // They can answer subsequent first/last/full filters independently.
+        const retain=(nameKey||q.nameTerm)&&/^[א-ת]+$/.test(request.text)?names:null;
+        // With a complete, required Hebrew token, an empty dictionary
+        // result rules out the entire segment. A partial name mask or a
+        // numeric alias must never participate in this shortcut.
+        const required=!prior&&terms.every(t=>t.q.free&&t.q.raw&&t.q.field==null)&&
+          /^[א-ת]+$/.test(q.raw)&&!request.groups;
+        queries.push({i,...request,groups:prior?rest:request.groups,retain,required:!!required});
       }
     });
     if(!queries.length)return {matches:cached};
+    if(queries.length>1)queries.sort((a,b)=>Number(b.required)-Number(a.required)||b.text.length-a.text.length);
     return wordTicket(pool,seg,queries).then(result=>{
-      for(const {i,mask} of result?.matches||[]){
+      // The other terms are unknown, not empty. This is a proof about
+      // the intersection alone. Do not populate any individual caches.
+      if(result?.empty){
+        const mask=new Uint32Array(Math.ceil(seg.n/32));
+        return {bytes:result.bytes,matches:terms.map((_,i)=>({i,mask,complete:true}))};
+      }
+      for(const {i,mask,fields} of result?.matches||[]){
+        for(const [group,field] of fields||[]){
+          const key=wordMaskKey({nameTerm:terms[i].request.text,groups:[group]})+seg.start;
+          if(!idx.cache.has(key))keepDirectory(idx,key,{mask:field,weight:field.byteLength+96});
+        }
         const extra=partial[i];
         if(extra)for(let j=0;j<mask.length;j++)mask[j]|=extra[j];
       }
@@ -380,13 +424,13 @@ function parallelWords(idx,plan){
     }
   };
 }
-function wordCondition(idx,{text,exact,groups}){
-  const key=JSON.stringify([text,exact]);
+function wordCondition(idx,{text,exact,groups,edge}){
+  const key=JSON.stringify([text,exact,edge]);
   idx.words??=new Map();
   let cond=idx.words.get(key);
   if(!cond){
-    if(idx.words.size>=4)idx.words.delete(idx.words.keys().next().value);
-    cond={chars:text,exact,cache:new WeakMap(),match:exact?v=>v===text:v=>v.includes(text)};
+    if(idx.words.size>=8)idx.words.delete(idx.words.keys().next().value);
+    cond={chars:text,exact,edge,cache:new WeakMap(),match:fieldMatch(text,exact,edge)};
     idx.words.set(key,cond);
   }
   return {...cond,scan:true,groups:groups||[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])]};
@@ -460,23 +504,32 @@ async function wordMessage({slot,start,ticket,queries,ahead}){
       if(batch&&queries.length>1)batch.pages=pages;
       await primeTerms(idx,[seg],{...cond,stale,batch});
       if(stale())return;
+      if(query.required&&queries.length>1&&idx.readAhead?.mayMatch===false){
+        postMessage({ticket,bytes:requestedBytes-before,empty:true});
+        return;
+      }
       prepared.push({query,cond,readAhead:idx.readAhead});
     }
     if(jobs.length)gatherRanges(idx.file,jobs);
     for(const {query,cond,readAhead} of prepared){
-      const {skip,i}=query;
+      const {skip,i,retain}=query;
       idx.readAhead=readAhead;
+      const fields=[];
       const mask=new Uint32Array(Math.ceil(seg.n/32));
       let home;
       for(const group of cond.groups){
         const found=readMatching(idx,seg,{...cond,group});
+        if(retain?.includes(group)){
+          const field=found||new Uint32Array(mask.length);
+          fields.push([group,field]);buffers.push(field.buffer);
+        }
         if(!found)continue;
         const dest=skip?.has(group)?(home??=new Uint32Array(mask.length)):mask;
         for(let k=0;k<dest.length;k++)dest[k]|=found[k];
       }
       buffers.push(mask.buffer);
       if(home)buffers.push(home.buffer);
-      matches.push({i,mask,home});
+      matches.push({i,mask,home,fields});
     }
     postMessage({ticket,matches,bytes:requestedBytes-before},buffers);
   }catch{
