@@ -905,3 +905,107 @@ test('parallel digit terms keep column and conflict masks separate and reuse sco
   assert.equal(await verify(Uint32Array.of(4)),3);
   assert.equal(sent.length,2);
 });
+
+test('bulk CRC is compatible with saved checksums including unaligned views and tails',()=>{
+  const db=companionContext(),input=Uint8Array.from({length:65550},(_,i)=>(i*157)^(i>>>6));
+  for(const n of [0,1,1023,1024,1025,32770,65539]){
+    const data=input.subarray(3,3+n);
+    let sum=-1;
+    for(const byte of data){
+      sum^=byte;
+      for(let j=0;j<8;j++)sum=(sum>>>1)^((sum&1)?0xedb88320:0);
+    }
+    assert.equal(db.indexCheck(data),(sum^-1)>>>0);
+  }
+});
+
+test('cold dictionary search selects each key once, including escaped and repeated tokens',()=>{
+  const db=companionContext();
+  for(const extra of [[],['a"b','abc\\','a\nיעקב']]){
+    const names=['','יעקב יעקב','יעקב','יוסף יעקב','יעקבי','בן-יעקב','אב','אבב','ב','',...extra];
+    for(const chars of ['יעקב','יעקבי','ב','בן-','אברהם','"','אבב','אב','\\'])for(const exact of [true,false]){
+      const match=v=>exact?v===chars:v.includes(chars);
+      const selected=db.matchingKeys(JSON.stringify(names),names.length,{chars,exact,match});
+      assert.deepEqual([...selected],names.flatMap((s,j)=>match(s)?[j]:[]));
+    }
+  }
+  assert.throws(()=>db.matchingKeys('["a","b"]',1,{chars:'a'}));
+});
+
+test('sparse address access agrees with full decoding for deltas and byte planes',()=>{
+  const db=companionContext();
+  for(const stride of [0,1,2,3]){
+    const values=Uint32Array.from({length:1033},(_,i)=>stride?(i*197)%[0,220,9291,72633][stride]:
+      i<512?(i*199)%900:i<768?0:i-768);
+    let data;
+    if(!stride)data=db.packVector(values);
+    else{
+      data=new Uint8Array(stride*values.length);
+      for(let j=0;j<stride;j++)values.forEach((v,i)=>data[j*values.length+i]=v>>>(8*j));
+    }
+    const idx={file:{size:data.length,bytes:data}},labels=new Array(Math.max(...values)+1).fill('');
+    const part={rows:values.length,at:0,len:data.length,plain:data.length,bytes:stride,crc:db.indexCheck(data)};
+    const dir=db.readAddressVector(idx,part,labels);
+    for(const i of [0,255,256,511,512,721,768,1023,1032])assert.equal(dir.codeAt(i),values[i]);
+    assert.deepEqual([...dir.codes],[...values]);
+    assert.throws(()=>dir.codeAt(values.length));
+    data[0]^=1;
+    assert.throws(()=>db.readAddressVector(idx,part,labels));
+  }
+});
+
+test('cold worker masks preserve exact fields, substrings, address conflicts and cancellation',async()=>{
+  const db=companionContext();
+  vm.runInContext(read('web/parallel.js'),db);
+  const cols=['first_name','last_name','street','notes'],m=db.infer(cols),ids=[0,1,2];
+  const rows=Array.from({length:4700},(_,i)=>['שם'+i,'משפחה'+i,'רחוב'+i,'']);
+  rows[1][0]='יעקב';rows[4][0]='יוסף יעקב';rows[11][1]='יעקבי';rows[33][2]='יעקב';
+  rows[39][2]='יעקב השני';rows[55][3]='יעקב';rows[157][0]='יָעֲקֹב';rows[3001][0]='יעקב';
+  const chunks=[],out={size:0,shared:new Map(),lex:[],write(b){chunks.push(b);this.size+=b.length}};
+  const Segment=vm.runInContext('IndexSegment',db),segments=[];
+  for(let j=0;j<3;j++){
+    const builder=new Segment(rows.length*j,ids,true,null,false,null,m);
+    builder.append(rows,cols.length);segments.push(await builder.store(out));
+  }
+  const file=await companion(new Blob(chunks)),seg=segments[1];
+  const meta={version:3,compact:2,total:3*rows.length,ids,lex:out.lex,segments};
+  const idx={file,meta,used:0,cache:new Map(),byStart:new Map(segments.map(s=>[s.start,s]))};
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  file.localBase='local';
+  const sent=[];
+  db.performance=performance;db.requestedBytes=0;db.idx=idx;db.segs=segments;
+  db.lane={postMessage(request){sent.push(request);if(!db.pauseLane)db.numericMessage(request)}};
+  db.postMessage=d=>db.complete(d);
+  vm.runInContext(`
+    laneIndexes=new Map([[4,idx]]);
+    numberPool={lanes:[lane,lane],pending:new Map(),owners:new Map(segs.map(s=>[s,{slot:4,owner:0}]))};
+    globalThis.complete=d=>{numberPool.pending.get(d.ticket)(d);numberPool.pending.delete(d.ticket)}
+  `,db);
+  const blocked=new Uint32Array(Math.ceil(meta.total/32)),hide=seg.start+33;
+  blocked[hide>>>5]|=1<<(hide&31);
+  const table={indexFile:idx},hidden={skip:new Set([2]),blocked};
+  // The same small test can exercise both sides of the scheduling decision.
+  const plan=(qs,exact=false)=>db.persistentPlan(table,{qs,exact,custom:[]},m,hidden);
+  assert.equal(db.parallelWords(idx,plan({first:'יעקב'})),undefined);
+  const original=out.lex[seg.parts[0].lex],raw=original.raw;
+  const schedule=q=>{
+    original.raw=9*1048576;
+    try{return db.parallelWords(idx,q)}finally{original.raw=raw}
+  };
+  for(const [qs,exact] of [[{all:'יעקב'},false],[{first:'יעקב'},false],[{first:'יעקב'},true]]){
+    const match=db.makeTest({qs,exact,custom:[]},m),matchHidden=db.makeTest({qs,exact,custom:[]},m,hidden.skip);
+    const get=schedule(plan(qs,exact));
+    assert.equal(await get(0),undefined);
+    const result=await get(1);
+    assert.equal(result.verify,false);
+    assert.deepEqual(rows.map((_,i)=>!!(result.mask[i>>>5]&(1<<(i&31)))),rows.map((r,i)=>(i===33?matchHidden:match)(r)));
+    await get(2);
+  }
+  assert.equal(sent.length,6);
+  assert.equal(db.wordRequest(meta,plan({first:'יעקב',last:'כהן'})),undefined);
+  assert.equal(db.wordRequest(meta,plan({all:'1234'})),undefined);
+  db.pauseLane=true;
+  const pending=schedule(plan({first:'ש'}))(1);
+  db.cancelNumbers();
+  assert.equal(await pending,undefined);
+});

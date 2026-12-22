@@ -163,6 +163,7 @@ async function learnCount(s,count){
 let streaming=null,readingLinks=false;
 function indexedHomes(data){
   if(!data?.length)return data;
+  const batches=new Map();
   for(const item of data)for(const member of item.members||[item]){
     if(item.members&&people?.rules?.length)member.addressConflict=isBlocked(people.blocked[member.s],member.i);
     const idx=collections[member.s]?.indexFile;
@@ -176,12 +177,41 @@ function indexedHomes(data){
       if(segments[j].start<=pos)lo=j;else hi=j;
     }
     const seg=segments[lo];
-    const location={address:cleanAddress(member.row[home[0]])};
-    for(const k of homeFields){
-      const {codes,labels}=indexDirectory(idx,seg.parts[homeGroups[k]]);
-      location[k]=labels[codes[pos-seg.start]];
+    if(!batches.has(idx))batches.set(idx,new Map());
+    const batch=batches.get(idx);
+    if(!batch.has(seg))batch.set(seg,[]);
+    batch.get(seg).push({member,i:pos-seg.start});
+    member.home={address:cleanAddress(member.row[home[0]])};
+  }
+  for(const [idx,batch] of batches){
+    const pending=[],jobs=[],prepared=new Map();
+    let bytes=0;
+    function fetch(at,n){
+      if(prepared.has(at))return;
+      bytes+=n;prepared.set(at,null);
+      jobs.push({at,n,apply:b=>prepared.set(at,b)});
     }
-    member.homeMap=home;member.home=location;
+    function flush(){
+      if(jobs.length)gatherRanges(idx.file,jobs);
+      for(const [part,items,k] of pending){
+        let dir=idx.cache.get(part);
+        if(!dir)dir=keepDirectory(idx,part,readAddressVector(idx,part,compactLexicon(idx,part,prepared),prepared));
+        for(const {member,i} of items)member.home[k]=dir.labels[dir.codeAt(i)];
+      }
+      jobs.length=pending.length=bytes=0;prepared.clear();
+    }
+    for(const [seg,items] of batch)for(const k of homeFields){
+      const part=seg.parts[homeGroups[k]];
+      if(!idx.cache.has(part)){
+        const lex=idx.meta.lex[part.lex];
+        if(!idx.lex?.has(lex))fetch(lex.at,lex.len);
+        fetch(part.at,part.len);
+      }
+      pending.push([part,items,k]);
+      if(bytes>=2097152)flush();
+    }
+    flush();
+    for(const entries of batch.values())for(const {member} of entries)member.homeMap=idx.meta.home;
   }
   return data;
 }
@@ -204,12 +234,21 @@ async function search(msg,token){
   const link=msg.link;
   const active=()=>link?token===relatedGeneration:token===generation;
   const startBytes=requestedBytes;
-  let path='scan',inspected=0;
-  const send=d=>{if(active())postMessage({...d,data:indexedHomes(d.data),serial:msg.serial,link,uid:msg.uid,stats:{path,inspected,bytes:requestedBytes-startBytes}})};
+  let path='scan',inspected=0,checked=0,displayMs=0;
+  const queuedMs=msg.sentAt==null?null:Math.max(0,performance.timeOrigin+performance.now()-msg.sentAt);
+  const send=d=>{
+    if(!active())return;
+    const begin=performance.now(),data=indexedHomes(d.data);
+    if(data?.length)displayMs+=performance.now()-begin;
+    const stats={path,inspected,bytes:requestedBytes-startBytes};
+    if(!link&&!free&&path!=='repeat'&&path!=='narrow')Object.assign(stats,{queuedMs,displayMs,checked,indexed});
+    postMessage({...d,data,serial:msg.serial,link,uid:msg.uid,stats});
+  };
   if(!active())return;
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
+  const indexed=sources.filter(s=>collections[s].indexFile).length;
   const size=sources.some(s=>collections[s].count==null)?null:sources.reduce((n,s)=>n+collections[s].count,0);
   const max=msg.deep||link?Infinity:200;
   let visited=0,capped=false,t=performance.now(),total=0;
@@ -298,7 +337,11 @@ async function search(msg,token){
   let previewed=0,previewRows=[],lastPreview=0;
   async function firstRows(list,limit=msg.limit){
     if(link||msg.offset)return page(list,msg.offset||0,msg.limit);
-    if(previewRows.length<limit)previewRows.push(...await page(list,previewRows.length,limit-previewRows.length));
+    if(previewRows.length<limit){
+      const begin=performance.now();
+      previewRows.push(...await page(list,previewRows.length,limit-previewRows.length));
+      displayMs+=performance.now()-begin;
+    }
     return previewRows;
   }
   async function publish(first,total){
@@ -385,7 +428,9 @@ async function search(msg,token){
       }
       if(total+offset.length>max){offset.length=max-total;capped=true}
       for(let j=0;data&&j<data.length;j++){
-        if(data[j]&&test(data[j],pos+j)){
+        if(!data[j])continue;
+        checked++;
+        if(test(data[j],pos+j)){
           if(total+offset.length>=max){capped=true;break}
           offset.push(j);
         }
@@ -494,9 +539,11 @@ async function process(msg,token){
   if(msg.op==='demo'){matrix('נתוני דוגמה',msg.data);ready()}
   if(msg.op==='search'){
     if(msg.link)readingLinks=true;
+    else pauseBackgroundReads(true);
     try{await search(msg,token)}
     finally{
       if(msg.link)readingLinks=false;
+      else pauseBackgroundReads(false);
       if(!msg.link&&streaming?.token===token){
         const last=streaming;
         while(last.pending.length&&last===streaming&&token===generation)await serviceViews(last);
@@ -512,7 +559,8 @@ async function process(msg,token){
 let queue=Promise.resolve();
 onmessage=e=>{
   const msg=e.data;
-  if(msg.op==='digitInit'||msg.op==='digitSearch'){numericMessage(msg);return}
+  if(msg.op==='pauseWarm'){warmPaused=msg.paused;return}
+  if(msg.op==='digitInit'||msg.op==='digitSearch'||msg.op==='wordSearch'){numericMessage(msg);return}
   if(['cancelOrder','order','cancel','append','remove'].includes(msg.op)||msg.op==='search'&&!msg.link)orderGeneration++;
   if(msg.op==='cancelOrder'){if(!msg.keep)activeOrder=null;return}
   if(msg.op==='autoSeed'){provideIndexSource(msg);return}

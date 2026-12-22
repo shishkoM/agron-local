@@ -5,9 +5,22 @@ const idxEncoder=new TextEncoder(),idxDecoder=new TextDecoder('utf-8',{fatal:tru
 const indexMagic='AGLOCAL8',idxVersion=1;
 const idxFields=['first','last','person','city','street','house','booth','place','address','dest'];
 let writingIndex=null;
+// Same CRC-32 as earlier files, four bytes per iteration on large blocks.
+let crcTables;
 function indexCheck(b){
-  let value=-1;
-  for(let i=0;i<b.length;i++)value=crcMap[(value^b[i])&255]^(value>>>8);
+  let value=-1,i=0;
+  if(b.length>=1024){
+    if(!crcTables){
+      crcTables=[crcMap];
+      for(let j=1;j<=3;j++)crcTables.push(crcTables[j-1].map(v=>crcMap[v&255]^(v>>>8)));
+    }
+    const [t0,t1,t2,t3]=crcTables,view=new DataView(b.buffer,b.byteOffset,b.byteLength);
+    for(;i+4<=b.length;i+=4){
+      value^=view.getUint32(i,true);
+      value=t3[value&255]^t2[(value>>>8)&255]^t1[(value>>>16)&255]^t0[value>>>24];
+    }
+  }
+  for(;i<b.length;i++)value=crcMap[(value^b[i])&255]^(value>>>8);
   return (value^-1)>>>0;
 }
 function indexError(){problem('קובץ האינדקס פגום או חלקי. בחרו אינדקס תקין או בנו אותו מחדש.')}
@@ -528,10 +541,11 @@ function includeList(bytes,mask,rows){
   }
 }
 function skipTerms(idx,part,cond){
-  // Address dictionaries retain original spelling rather than normalized keys.
-  if(!cond.chars||part.lex==null||part.vector)return false;
+  // Address dictionaries retain original spelling. Their alphabet is
+  // conclusive only when normalization cannot introduce new characters.
+  if(!cond.chars||part.lex==null)return false;
   const chars=idx.meta.lex[part.lex].chars;
-  if(chars==null)return false;
+  if(chars==null||part.vector&&!/^[א-ת0-9a-z ._:/@+-]+$/.test(chars))return false;
   for(const c of cond.chars)if(!chars.includes(c))return true;
   return false;
 }
@@ -548,6 +562,13 @@ function matchingTerms(cond,names){
 function readMatching(idx,seg,cond){
   const part=seg.parts[cond.group];
   if(!part||skipTerms(idx,part,cond))return null;
+  const fast=idx.readAhead?.matches?.get(part);
+  if(fast){
+    if(!fast.selected.length)return null;
+    const mask=new Uint32Array(Math.ceil(seg.n/32));
+    if(cond.group>=0&&fast.selected.length===part.size){mask.fill(-1);return mask}
+    return readCompactTerms(idx,seg,part,fast.dir,fast.selected,mask);
+  }
   let dir;
   if(part.vector&&!idx.cache.has(part)){
     const labels=compactLexicon(idx,part);
@@ -658,7 +679,7 @@ function persistentPlan(t,msg,m,hidden=null){
         if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(x))return digits(x).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
         return x===q;
       };
-      tests.push({group:id,match:pred,backup:simple?q:null,chars:simple?q:null});
+      tests.push({group:id,match:pred,backup:simple?q:null,chars:simple?q:null,exact:!!msg.exact});
     }else{
       tests.push({verify:true});
       if(simple||k==='person')fragments(q);
@@ -827,11 +848,11 @@ function primeTerms(idx,segments,cond){
     parts.push([part,group]);
     if(idx.cache.has(part))continue;
     const lex=idx.meta.lex[part.lex];
-    if(!idx.lex?.has(lex))add(dirs,lex.at,lex.len);
+    if(!idx.lex?.has(lex)&&!(cond.scan&&!part.vector&&part.size>=4096&&cond.cache.has(lex)))add(dirs,lex.at,lex.len);
     if(!part.vector)add(dirs,part.at,part.info);
   }
   gatherRanges(idx.file,jobs);
-  jobs.length=0;
+  jobs.length=bytes=0;
   for(const [part,group] of parts){
     let dir=idx.cache.get(part);
     if(part.vector){
@@ -841,7 +862,19 @@ function primeTerms(idx,segments,cond){
       }
       continue;
     }
-    if(!dir){
+    let selected;
+    if(cond.scan&&!dir&&part.size>=4096&&!idx.lex?.has(idx.meta.lex[part.lex])){
+      const lex=idx.meta.lex[part.lex];
+      selected=cond.cache.get(lex);
+      if(!selected){
+        selected=matchingKeys(lexiconText(idx,lex,dirs),part.size,cond);
+        if(selected.length<=256)cond.cache.set(lex,selected);
+      }
+      dir=selected.length?postingDirectory(idx,part,dirs):null;
+      pages.matches??=new Map();
+      pages.matches.set(part,{dir,selected});
+      if(!dir)continue;
+    }else if(!dir){
       if(!dirs.has(part.at))continue;
       dir=keepDirectory(idx,part,loadCompactDirectory(idx,part,dirs));
     }
@@ -854,8 +887,8 @@ function primeTerms(idx,segments,cond){
       }
       continue;
     }
-    const selected=matchingTerms(cond,names);
-    if(group>=0&&selected.length===names.length)continue;
+    selected??=matchingTerms(cond,names);
+    if(group>=0&&selected.length===part.size)continue;
     let prev=-1;
     for(const id of selected){
       const last=Math.floor((offsets[id+1]-1)/listPageSize);
@@ -887,7 +920,8 @@ async function* indexedBlocks(t,plan){
   const idx=t.indexFile;
   const {segments,omit=[]}=idx.meta;
   const parallel=plan.numeric&&parallelNumbers(idx,plan);
-  const token=parallel&&generation;
+  const words=!parallel&&typeof parallelWords==='function'&&parallelWords(idx,plan);
+  const token=(parallel||words)&&generation;
   let until=0,batch,base;
   try{
     for(let k=0;k<segments.length;k++){
@@ -897,10 +931,12 @@ async function* indexedBlocks(t,plan){
           await parallel(k);
           if(token!==generation)return;
         }
-        const window=plan.numeric?1:plan.ranges?(plan.number?.prefix&&plan.number.q.length<3?1:32):k?12:1;
+        const ready=words&&await words(k);
+        if(words&&token!==generation)return;
+        const window=words||plan.numeric?1:plan.ranges?(plan.number?.prefix&&plan.number.q.length<3?1:32):k?12:1;
         until=Math.min(segments.length,k+window);
         if(plan.ranges&&segments[k].formatted)until=k+1;
-        batch=intersectBatch(idx,segments.slice(k,until),plan);
+        batch=ready?[ready]:intersectBatch(idx,segments.slice(k,until),plan);
       }
       const {seg,mask,verify,none}=batch[k-base];
       if(none){

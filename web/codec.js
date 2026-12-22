@@ -258,18 +258,53 @@ function packListPages(buf,p,lengths,at){
   return {buf,plain:p,used,bin,info,total:bin.length+used};
 
 }
+function lexiconText(idx,lex,prepared){
+  let bytes=prepared?.get(lex.at)??indexSlice(idx.file,lex.at,lex.len);
+  if(lex.raw)bytes=unpackBytes(bytes,lex.raw);
+  checkIndex(indexCheck(bytes)===lex.crc);
+  return idxDecoder.decode(bytes);
+}
+// Compact field keys are already normalized. For a cold dictionary search
+// the serialized strings in place, keeping only their posting numbers.
+// Quoted, escaped or non-string data takes the ordinary JSON path.
+function matchingKeys(text,size,cond){
+  const q=cond.chars,selected=[];
+  if(text.includes('\\')||q.includes('"')||!text.startsWith('["')){
+    const keys=JSON.parse(text);
+    checkIndex(Array.isArray(keys)&&keys.length===size);
+    return matchingTerms(cond,keys);
+  }
+  let at=text.indexOf(q),start=2;
+  for(let id=0;id<size;id++){
+    const end=text.indexOf('"',start);
+    checkIndex(end>=start);
+    if(at>=0&&at<end){
+      if(!cond.exact||at===start&&at+q.length===end)selected.push(id);
+      at=text.indexOf(q,end+1);
+    }
+    if(id+1<size)checkIndex(text.charCodeAt(end+1)===44&&text.charCodeAt(end+2)===34);
+    else checkIndex(end===text.length-2&&text.charCodeAt(end+1)===93);
+    start=end+3;
+  }
+  return selected;
+}
 function compactLexicon(idx,part,prepared){
   const lex=idx.meta.lex[part.lex];checkIndex(!!lex);
   idx.lex??=new Map();
   let names=idx.lex.get(lex);
   if(!names){
-    let bytes=prepared?.get(lex.at)??indexSlice(idx.file,lex.at,lex.len);
-    if(lex.raw)bytes=unpackBytes(bytes,lex.raw);
-    checkIndex(indexCheck(bytes)===lex.crc);
-    names=JSON.parse(idxDecoder.decode(bytes));
+    names=JSON.parse(lexiconText(idx,lex,prepared));
     checkIndex(Array.isArray(names)&&names.length===part.size);
-    if(idx.lex.size>=48)idx.lex.clear();
-    if(bytes.length<=2000000)idx.lex.set(lex,names);
+    const weight=lex.raw||lex.len;
+    const budget=idx.limit??24*1048576;
+    if(weight<=Math.min(2000000,budget)){
+      idx.lexBytes??=0;
+      while(idx.lex.size&&(idx.lex.size>=48||idx.lexBytes+weight>budget)){
+        const first=idx.lex.keys().next().value;
+        idx.lexBytes-=first.raw||first.len;idx.lex.delete(first);
+      }
+      idx.lex.set(lex,names);idx.lexBytes+=weight;
+    }
   }
   checkIndex(names.length===part.size);
   return names;
@@ -279,16 +314,20 @@ function compactLexicon(idx,part,prepared){
 function addressNames(idx,labels){
   idx.normalized??=new WeakMap();
   let names=idx.normalized.get(labels);
-  if(!names)idx.normalized.set(labels,names=labels.map(norm));
+  if(!names)idx.normalized.set(labels,names=labels.map(s=>
+    /^[א-ת0-9a-z ._:/@+-]+$/.test(s)&&!s.includes('  ')&&s===s.trim()?s:norm(s)));
   return names;
 }
 function loadCompactDirectory(idx,part,prepared){
   const names=compactLexicon(idx,part,prepared);
   if(part.vector)return readAddressVector(idx,part,names,prepared);
+  return {names,...postingDirectory(idx,part,prepared)};
+}
+function postingDirectory(idx,part,prepared){
   let b=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.info);
   if(part.raw)b=unpackBytes(b,part.raw);
   const pages=Math.ceil(part.plain/listPageSize);
-  checkIndex(indexCheck(b)===part.crc&&part.size===names.length&&b.length>=pages*8+part.size);
+  checkIndex(indexCheck(b)===part.crc&&b.length>=pages*8+part.size);
   const offsets=new Uint32Array(part.size+1),checks=new Uint32Array(b.buffer,b.byteOffset+pages*4,pages);
   const sizes=new Uint32Array(b.buffer,b.byteOffset,pages),physical=new Uint32Array(pages+1);
   for(let i=0;i<pages;i++){
@@ -298,13 +337,14 @@ function loadCompactDirectory(idx,part,prepared){
   const cursor={p:pages*8};
   for(let i=0;i<part.size;i++)offsets[i+1]=offsets[i]+getV(b,cursor);
   checkIndex(cursor.p===b.length&&offsets[part.size]===part.plain&&physical[pages]===part.len);
-  return {names,offsets,checks,physical,weight:offsets.byteLength+b.length+part.size*18+physical.byteLength};
+  return {offsets,checks,physical,weight:offsets.byteLength+b.length+part.size*18+physical.byteLength};
 }
 function readCompactTerms(idx,seg,part,dir,selected,mask){
-  if(dir.codes){
+  const codes=dir.codes;
+  if(codes){
     const pick=new Uint8Array(dir.names.length);
     for(const id of selected)pick[id]=1;
-    for(let i=0;i<seg.n;i++)if(pick[dir.codes[i]])mask[i>>>5]|=1<<(i&31);
+    for(let i=0;i<seg.n;i++)if(pick[codes[i]])mask[i>>>5]|=1<<(i&31);
     return mask;
   }
   const {offsets,checks,physical}=dir;
@@ -321,7 +361,7 @@ function readCompactTerms(idx,seg,part,dir,selected,mask){
       idx.warmPages?.delete(at);
       checkIndex(indexCheck(b)===checks[j]);
       page=n===unpacked?b:unpackBytes(b,unpacked);
-      if(idx.pages.size>=640)idx.pages.delete(idx.pages.keys().next().value);
+      if(idx.pages.size>=(idx.limit?Math.max(2,Math.floor(idx.limit/listPageSize)):640))idx.pages.delete(idx.pages.keys().next().value);
     }else idx.pages.delete(at);
     idx.pages.set(at,page);pageNo=j;
     return page;
@@ -424,14 +464,59 @@ function readAddressVector(idx,part,labels,prepared){
   const data=prepared?.get(part.at)??indexSlice(idx.file,part.at,part.len);
   checkIndex(indexCheck(data)===part.crc);
   const raw=part.plain===part.len?data:unpackBytes(data,part.plain);
-  let codes;
-  if(part.bytes){
-    checkIndex(raw.length===part.bytes*n);
-    codes=new Uint32Array(n);
-    for(let j=0;j<part.bytes;j++)for(let i=0;i<n;i++)codes[i]|=raw[j*n+i]<<(j*8);
-  }else codes=unpackVector(raw,n);
-  for(const code of codes)checkIndex(code<labels.length);
-  if(labels.length<=256)codes=Uint8Array.from(codes);
-  else if(labels.length<=65536)codes=Uint16Array.from(codes);
-  return {labels,names:addressNames(idx,labels),codes,weight:codes.byteLength+labels.length*64};
+  // A page of merged people may touch many unrelated segments. Decode
+  // only the requested code for display. Materialize the full vector on
+  // demand for a filter, a sort or the background column probe.
+  let codes,offsets;
+  const stride=part.bytes;
+  if(stride)checkIndex(raw.length===stride*n);
+  function direct(i){
+    let v=raw[i];
+    for(let j=1;j<stride;j++)v|=raw[j*n+i]<<(j*8);
+    return v>>>0;
+  }
+  function codeAt(i){
+    checkIndex(i>=0&&i<n);
+    if(codes)return codes[i];
+    let v;
+    if(stride)v=direct(i);
+    else{
+      if(!offsets){
+        offsets=new Uint32Array(Math.ceil(n/256));
+        let p=0;
+        for(let start=0;start<n;start+=256){
+          offsets[start>>>8]=p;
+          const flag=raw[p++],width=flag&63;
+          checkIndex(flag<128&&width<=32);
+          p+=Math.ceil(width*Math.min(256,n-start)/8);
+        }
+        checkIndex(p===raw.length);
+      }
+      const p=offsets[i>>>8],flag=raw[p],width=flag&63;
+      // Delta blocks depend on previous values. Decode once and cache.
+      if(flag&64)return materialize()[i];
+      v=width?getPacked(raw,p+1,(i&255)*width,width):0;
+    }
+    checkIndex(v<labels.length);
+    return v;
+  }
+  function materialize(){
+    if(codes)return codes;
+    const Type=labels.length<=256?Uint8Array:labels.length<=65536?Uint16Array:Uint32Array;
+    if(stride){
+      const values=new Type(n);
+      for(let i=0;i<n;i++){
+        const v=direct(i);checkIndex(v<labels.length);values[i]=v;
+      }
+      codes=values;
+    }else{
+      const values=unpackVector(raw,n);
+      for(let i=0;i<n;i++)checkIndex(values[i]<labels.length);
+      codes=Type===Uint32Array?values:Type.from(values);
+    }
+    return codes;
+  }
+  const width=labels.length<=256?1:labels.length<=65536?2:4;
+  return {labels,codeAt,get names(){return addressNames(idx,labels)},get codes(){return materialize()},
+    weight:raw.byteLength+width*n+labels.length*64+Math.ceil(n/256)*4};
 }

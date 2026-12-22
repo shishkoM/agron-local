@@ -1,4 +1,4 @@
-// Each numeric segment belongs to exactly one worker. Only masks cross back.
+// Each index segment belongs to exactly one worker. Only masks cross back.
 // Prefetch a bounded window in parallel and consume it in table order so
 // partial results never move around as workers finish at different times.
 let numberPool=null,parallelUnavailable=false,numberTicket=0;
@@ -6,6 +6,11 @@ function cancelNumbers(){
   if(!numberPool)return;
   for(const resolve of numberPool.pending.values())resolve(null);
   numberPool.pending.clear();
+}
+// Idle numeric reads run in separate workers. A text-only query may never
+// dispatch numeric work, so explicitly yield the disk to the active search.
+function pauseBackgroundReads(paused){
+  for(const lane of numberPool?.lanes||[])lane.postMessage({op:'pauseWarm',paused});
 }
 function closeNumberPool(){
   if(!numberPool)return;
@@ -28,12 +33,14 @@ function prepareNumberPool(){
     const groups=Array.from({length:count},()=>[]);
     let next=0;
     for(const idx of indexes){
-      const lanes=groups.map(()=>({file:idx.file,segments:[],total:0}));
+      const {version,compact,ids,home,lex}=idx.meta;
+      const lanes=groups.map(()=>({file:idx.file,segments:[],total:0,
+        text:{version,compact,ids,home,lex}}));
       for(const seg of idx.meta.segments){
         const owner=next++%count,lane=lanes[owner];
         lane.total+=seg.n;
-        const {start,n,digits,numbers,routes}=seg;
-        lane.segments.push({start,n,digits,numbers,routes});
+        const {start,n,digits,numbers,routes,parts}=seg;
+        lane.segments.push({start,n,digits,numbers,routes,parts});
         pool.owners.set(seg,{owner,slot:idx.file.slot});
       }
       lanes.forEach((lane,j)=>{if(lane.total)groups[j].push(lane)});
@@ -49,7 +56,7 @@ function prepareNumberPool(){
         pool.pending.delete(data.ticket);
         done(data);
       };
-      lane.postMessage({op:'digitInit',group,count});
+      lane.postMessage({op:'digitInit',group,count,paused:!!streaming});
     }
     return pool;
   }catch{fail();return null}
@@ -97,13 +104,18 @@ let laneIndexes;
 function numericMessage(msg){
   if(msg.op==='digitInit'){
     laneIndexes=new Map();
-    collections=msg.group.map(({file,segments,total})=>{
-      const idx={file:asFile(file),meta:{compact:true,total,segments},byStart:new Map(segments.map(s=>[s.start,s])),
+    collections=msg.group.map(({file,segments,total,text})=>{
+      const idx={file:asFile(file),meta:{...text,total,segments},byStart:new Map(segments.map(s=>[s.start,s])),
         used:0,limit:Math.floor(24*1048576/msg.count/msg.group.length),cache:new Map()};
       laneIndexes.set(file.slot,idx);
       return {indexFile:idx};
     });
+    warmPaused=msg.paused;
     warmDigits(msg.count);
+    return;
+  }
+  if(msg.op==='wordSearch'){
+    wordMessage(msg);
     return;
   }
   const {ticket,slot,start}=msg;
@@ -126,4 +138,103 @@ function numericMessage(msg){
     // Retry in the main reader so errors use its normal reporting path.
     postMessage({ticket,bytes:requestedBytes-before});
   }finally{lastDigitRequest=performance.now()}
+}
+
+// A plain field or a free word needs only a union of exact posting lists.
+// Offload only complete segments. Phrases, candidates requiring verification
+// and combined predicates continue through the ordinary intersection planner.
+function wordRequest(meta,plan){
+  if(!meta.compact||plan.ranges||plan.numeric||plan.tests.length+plan.required.length!==1)return;
+  const field=plan.tests[0],term=plan.required[0];
+  if(field){
+    if(!field.chars||field.verify||!meta.segments.every(seg=>seg.parts[field.group]))return;
+    return {text:field.chars,exact:field.exact,groups:[field.group]};
+  }
+  if(!term.free||!term.raw||term.alias||term.field!=null)return;
+  return {text:term.raw,skip:term.hidden?.skip};
+}
+function parallelWords(idx,plan){
+  if(!idx.file.localBase||!idx.meta.compact||idx.meta.segments.length<3)return;
+  const query=wordRequest(idx.meta,plan);
+  if(!query)return;
+  const {meta}=idx,segs=meta.segments;
+  const groups=query.groups||[-1,-3,...meta.ids,...(meta.home?homeKeys:[])];
+  // Repeated dictionaries are very cheap on a single reader. Count each
+  // cold dictionary only once, excluding columns ruled out by their alphabet.
+  const seen=new Set();
+  let cold=0;
+  for(const seg of segs)for(const group of groups){
+    const part=seg.parts[group];
+    if(!part||seen.has(part.lex)||idx.cache.has(part)||skipTerms(idx,part,{chars:query.text}))continue;
+    const lex=meta.lex[part.lex];seen.add(part.lex);
+    if(!idx.lex?.has(lex))cold+=lex.raw||lex.len;
+  }
+  if(cold<8*1048576)return;
+  const pool=prepareNumberPool();
+  if(!pool||!pool.owners.has(segs[0]))return;
+  const term=plan.required[0],key=term&&wordMaskKey(term);
+  const future=new Map(),limit=pool.lanes.length+1;
+  // The foreground reader usually has the start of the table already.
+  // Render it immediately while the workers fetch the next segments.
+  let next=1;
+  function start(seg){
+    const entry=key&&idx.cache.get(key+seg.start);
+    if(entry&&entry.scope===term.hidden?.blocked)return {mask:entry.mask.slice()};
+    const {owner,slot}=pool.owners.get(seg);
+    const ticket=++numberTicket;
+    const pending=new Promise(resolve=>pool.pending.set(ticket,resolve));
+    pool.lanes[owner].postMessage({op:'wordSearch',ticket,slot,start:seg.start,query});
+    return pending;
+  }
+  return async k=>{
+    // Consume results in the original source order even if a later disk
+    // read finishes first. Keep the queue short when typing cancels a query.
+    while(pool===numberPool&&next<segs.length&&next<k+limit){
+      const seg=segs[next++];
+      future.set(seg,start(seg));
+    }
+    const seg=segs[k],result=await future.get(seg);
+    future.delete(seg);
+    if(!result?.mask)return;
+    const {mask,home,bytes}=result;
+    if(home)mergeVisible(mask,home,seg,term.hidden.blocked);
+    if(bytes!=null){
+      requestedBytes+=bytes;
+      if(key)keepDirectory(idx,key+seg.start,{weight:mask.byteLength+96,mask:mask.slice(),scope:term.hidden?.blocked});
+    }
+    return {seg,mask,none:!anyWords(mask),verify:false};
+  };
+}
+function wordMessage({slot,start,ticket,query}){
+  const before=requestedBytes;
+  lastDigitRequest=performance.now();
+  const idx=laneIndexes.get(slot);
+  try{
+    const seg=idx.byStart.get(start);
+    const {text,exact,skip}=query;
+    const groups=query.groups||[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])];
+    // The same lexicon may be referenced by many segments. Keep only the
+    // current predicate and let the WeakMap release evicted dictionaries.
+    let cond=idx.wordCondition;
+    if(!cond||cond.chars!==text||cond.exact!==exact){
+      cond=idx.wordCondition={chars:text,exact,cache:new WeakMap(),match:exact?v=>v===text:v=>v.includes(text)};
+    }
+    primeTerms(idx,[seg],{...cond,groups,scan:true});
+    const mask=new Uint32Array(Math.ceil(seg.n/32));
+    let home;
+    for(const group of groups){
+      const found=readMatching(idx,seg,{...cond,group});
+      if(!found)continue;
+      const dest=skip?.has(group)?(home??=new Uint32Array(mask.length)):mask;
+      for(let i=0;i<dest.length;i++)dest[i]|=found[i];
+    }
+    postMessage({ticket,mask,home,bytes:requestedBytes-before},home?[mask.buffer,home.buffer]:[mask.buffer]);
+  }catch{
+    // The caller repeats this segment on the main reader, including the
+    // normal integrity checks, instead of returning an incomplete answer.
+    postMessage({ticket});
+  }finally{
+    if(idx)idx.readAhead=null;
+    lastDigitRequest=performance.now();
+  }
 }

@@ -346,7 +346,7 @@ function freeMatches(idx,states,q){
 // Prepare frequently used index columns one at a time during idle periods.
 // Keep a global budget across databases, and leave room in each LRU for
 // word dictionaries. No records or extra index files are written to disk.
-let warmCycle=0,lastDigitRequest=-Infinity;
+let warmCycle=0,lastDigitRequest=-Infinity,warmPaused=false;
 function warmDigits(lanes=1){
   const cycle=++warmCycle,steps=[];
   const budget=(navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576/lanes;
@@ -384,7 +384,7 @@ function warmDigits(lanes=1){
   let at=0;
   const next=()=>{
     if(cycle!==warmCycle||at===steps.length)return;
-    if(performance.now()-lastDigitRequest<100){setTimeout(next,100);return}
+    if(warmPaused||performance.now()-lastDigitRequest<100){setTimeout(next,100);return}
     if(!streaming&&!readingLinks&&!writingIndex){
       try{steps[at++]()}catch{} // A foreground read will report corrupt pages.
     }

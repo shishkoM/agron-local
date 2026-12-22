@@ -513,13 +513,19 @@ function timingReply(d,final){
 }
 $('speedDetails').onclick=()=>{
   const m=measurement;if(!m||m.end==null)return;
-  const {path,inspected,bytes}=m.stats||{};
+  const {path,inspected,bytes,displayMs,queuedMs,checked,indexed}=m.stats||{};
   const method={diskIndex:'אינדקס קבוע בכונן',diskCheck:'אינדקס קבוע ואימות מול המאגר',hebrew:'סריקה מהירה בעברית',index:'אינדקס זמני בעברית',repeat:'תוצאות שמורות בזיכרון',narrow:'צמצום תוצאות קודמות',memory:'עמודות בזיכרון',mixed:'שילוב שיטות',scan:'סריקה'}[path]||'סריקה';
   const lines=['אגרון מקומי · גרסה 0.1.0',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
     m.first==null?'לא נמצאו התאמות':'תוצאה ראשונה — '+elapsed(m.first),
     'סיום — '+elapsed(m.end)];
+  if(indexed!=null){
+    lines.push('טבלאות עם אינדקס קבוע — '+num(indexed)+' מתוך '+num(m.tables));
+    if(queuedMs!=null)lines.push('המתנה למנוע החיפוש — '+elapsed(queuedMs));
+    lines.push('קריאת הרשומות הראשונות לתצוגה — '+elapsed(displayMs));
+    if(checked)lines.push('רשומות שנבדקו מול המקור — '+num(checked));
+  }
   if(inspected)lines.push('שורות שנבדקו או סוננו יחד — '+num(inspected));
   if(bytes!=null&&m.storage!=='קובץ טבלה')lines.push('נפח קריאה שהתבקש — '+(bytes?sizeLabel(bytes):'0'));
   pop('פרטי ביצועים');
@@ -581,7 +587,7 @@ function searchNow(deep=false,move=false){
   $('results').setAttribute('aria-busy','true');
   count=0;rows=[];empty($('output'));$('counter').textContent='0';tabs();
   if(sheetMode)createSheet(false);
-  post({op:'search',serial,...request});
+  post({op:'search',serial,...request,sentAt:performance.timeOrigin+performance.now()});
   if(source<0&&unfiltered&&sourceCount()==null&&!deep)countRows(countScope(),true);
   if(move&&innerWidth<=760)$('results').scrollIntoView({block:'start'});
 }
