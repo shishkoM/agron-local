@@ -131,6 +131,8 @@ function restorePeople(file,identity,tables){
 function indexedIdentities(t,column){
   if(!t.companion)return;
   const file=asFile(t.companion),meta=readIndex(file);
+  if(t.leadingHeader&&t.beforeHeader&&meta.identity===t.beforeHeader&&meta.total===t.count+1&&meta.compact)
+    trimLeadingHeader(meta,t.identity);
   if(meta.identity!==t.identity||meta.numberColumn!==column||meta.total!==t.count||
      !meta.segments.every(s=>s.numbers&&!s.formatted))return;
   const ids=new Uint32Array(meta.total);

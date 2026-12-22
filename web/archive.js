@@ -228,7 +228,7 @@ async function load(label,file,archive=true){
   if(ext==='json')json(label,s);else vcard(label,s);
 }
 async function signatureFor(file,t,edges){
-  const meta=JSON.stringify([file.name,file.size,file.lastModified,t.label,t.count,t.cols,...(infer(t.cols).number==null?[]:['visible-1'])]);
+  const meta=JSON.stringify([file.name,file.size,file.lastModified,t.label,t.count,t.cols,...(t.leadingHeader?['header-1']:[]),...(infer(t.cols).number==null?[]:['visible-1'])]);
   const id=await crypto.subtle.digest('SHA-256',await new Blob([meta,edges]).arrayBuffer());
   return Array.from(new Uint8Array(id),x=>x.toString(16).padStart(2,'0')).join('');
 }
@@ -240,6 +240,8 @@ async function stamp(file,offset){
     for(const t of collections.slice(offset)){
       if(t.count==null)t.sigEdges=edges;
       t.signature=await signatureFor(file,t,edges);
+      if(t.leadingHeader)t.previousSignature=await signatureFor(file,{...t,leadingHeader:false,
+        count:t.count==null?null:t.count+1},edges);
     }
   }catch{}
 }
@@ -266,5 +268,5 @@ async function importFiles(files){
   ready();
 }
 function ready(){
-  postMessage({tag:'complete',warnings,items:collections.map(t=>({label:t.label,cols:t.cols,count:t.count,sample:t.sample,mode:t.mode||'',primary:!!t.primary,origin:t.origin,slot:t.file?.localBase?t.file.slot:null,saved:t.file?.type==='application/x-agron-local-copy',fileSize:t.file?.size,fileId:t.fileId,signature:t.signature,countFile:t.count==null?t.dbFile:undefined,tableName:t.tableName,from:t.from,keySQL:t.keySQL,accelerated:t.indexFile?describeIndex(t.indexFile):null}))});
+  postMessage({tag:'complete',warnings,items:collections.map(t=>({label:t.label,cols:t.cols,count:t.count,sample:t.sample,mode:t.mode||'',primary:!!t.primary,origin:t.origin,slot:t.file?.localBase?t.file.slot:null,saved:t.file?.type==='application/x-agron-local-copy',fileSize:t.file?.size,fileId:t.fileId,signature:t.signature,previousSignature:t.previousSignature,countFile:t.count==null?t.dbFile:undefined,tableName:t.tableName,from:t.from,keySQL:t.keySQL,accelerated:t.indexFile?describeIndex(t.indexFile):null}))});
 }

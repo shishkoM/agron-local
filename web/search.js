@@ -14,6 +14,11 @@ function matchHouse(row,m,typed){
 let generation=0,relatedGeneration=0,results=[],linkedResults=[],serial=0;
 const waitTick=()=>new Promise(resolve=>setTimeout(resolve,0));
 const splitWords=t=>(t.match(/"[^"]+"|\S+/g)||[]).map(norm).filter(Boolean);
+function matchIdentifier(v,q,prefix){
+  if(prefix&&v.startsWith(q))return true;
+  if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(v))return digits(v).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
+  return v===q;
+}
 function makeTest({qs,custom,exact,compat},m){
   const tests=[];
   const like=(v,q)=>exact?norm(v)===q:norm(v).includes(q);
@@ -32,9 +37,7 @@ function makeTest({qs,custom,exact,compat},m){
     }
     else if(k==='booth'||k==='number')tests.push(row=>{
       const v=norm(value(row,m,k));
-      if(compat&&!exact&&k==='number'&&v.startsWith(q))return true;
-      if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(v))return digits(v).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
-      return v===q;
+      return matchIdentifier(v,q,compat&&!exact&&k==='number');
     });
     else if(k==='person')tests.push(row=>like(displayName(row,m),q));
     else tests.push(row=>like(value(row,m,k),q));
@@ -323,11 +326,17 @@ async function search(msg,token){
     const projected=projection(msg,m),before=visited;
     const plan=persistentPlan(table,msg,m);
     const sourceBlocks=plan?indexedBlocks(table,plan):searchBlocks(table,projected,msg,m);
-    for await(const {pos,data,length,via,chosen} of sourceBlocks){
+    for await(const {pos,data,length,via,chosen,whole} of sourceBlocks){
       if(!inspected)path=via||'scan';
       else if(path!==via&&via)path='mixed';
       inspected+=length??data.length;
       if(!active())return;
+      if(whole){
+        const n=Math.min(max-total,length);
+        if(n)hits.push({s,begin:total,pos,n});
+        total+=n;
+        if(n<length){capped=true;break outer}
+      }
       const offset=chosen||[];
       if(chosen&&total+offset.length>max){offset.length=max-total;capped=true}
       for(let j=0;data&&j<data.length;j++){
@@ -403,6 +412,7 @@ async function process(msg,token){
     return;
   }
   if(msg.op==='indexRemove'){
+    closeNumberPool();
     collections[msg.s].indexFile=null;resultCache.clear();
     postMessage({tag:'indexActive',s:msg.s,accelerated:null});return;
   }
@@ -458,6 +468,7 @@ async function process(msg,token){
 let queue=Promise.resolve();
 onmessage=e=>{
   const msg=e.data;
+  if(msg.op==='digitInit'||msg.op==='digitSearch'){numericMessage(msg);return}
   if(['cancelOrder','order','cancel','append','remove'].includes(msg.op)||msg.op==='search'&&!msg.link)orderGeneration++;
   if(msg.op==='cancelOrder'){if(!msg.keep)activeOrder=null;return}
   if(msg.op==='autoSeed'){provideIndexSource(msg);return}
@@ -480,8 +491,9 @@ onmessage=e=>{
   }
   if(msg.op==='written'){const done=blockWritten;blockWritten=null;done?.();return}
   if(msg.op==='cancelLink'){relatedGeneration++;linkedResults=[];return}
+  if(msg.op==='cancel'||msg.op==='search'&&!msg.link)cancelNumbers();
   if(msg.op==='cancel'){generation++;results=[];return}
-  if(msg.op==='append'||msg.op==='remove'){warmCycle++;generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
+  if(msg.op==='append'||msg.op==='remove'){closeNumberPool();warmCycle++;generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
   const token=msg.op==='order'?orderGeneration:msg.op==='search'?(msg.link?++relatedGeneration:++generation):null;
   queue=queue.then(()=>process(msg,token)).catch(e=>postMessage({tag:'error',link:msg.link,uid:msg.uid,request:msg.request,serial:msg.serial,text:reason(e)}));
 };

@@ -70,6 +70,40 @@ function numericCache(idx,part,ref){
 function cachedNumber(idx,key){
   return idx.resident?.get(key)||idx.cache.get(key);
 }
+// Use an optional WebAssembly SIMD loop for the large, frequently searched
+// ASCII columns. Keep one representation per column, including row remapping.
+let vectorModule;
+function asciiColumn(buf,width,positions){
+  const extra=positions?.byteLength||0;
+  if(buf.length>=262144&&typeof DIGITSB64==='string'&&vectorModule!==null){
+    try{
+      if(!vectorModule){
+        const data=Uint8Array.from(atob(DIGITSB64),c=>c.charCodeAt(0));
+        vectorModule=new WebAssembly.Module(data);
+      }
+      const {memory,match}=new WebAssembly.Instance(vectorModule).exports;
+      const size=buf.length,out=(size+287)&~3,n=Math.ceil(size/width/32);
+      memory.grow(Math.ceil((out+4*n)/65536)-1);
+      const pattern=new Uint8Array(memory.buffer,0,128),bits=new Uint32Array(memory.buffer,out,n);
+      new Uint8Array(memory.buffer,128,buf.length).set(buf);
+      return {weight:memory.buffer.byteLength+extra,scan(q,mask){
+        if(!q.length||q.length>=width)return;
+        for(let i=0;i<q.length;i++)pattern[i]=q.charCodeAt(i);
+        bits.fill(0);
+        match(size,width,q.length,out);
+        if(!positions){
+          for(let w=0;w<n;w++)mask[w]|=bits[w];
+        }else{
+          for(let w=0;w<n;w++)for(let b=bits[w];b;b&=b-1){
+            const i=positions[w*32+31-Math.clz32(b&-b)];
+            mask[i>>>5]|=1<<(i&31);
+          }
+        }
+      }};
+    }catch{vectorModule=null}
+  }
+  return {text:idxDecoder.decode(buf),width,positions,weight:buf.length+extra};
+}
 function digitColumn(idx,seg,part,bytes){
   checkIndex(indexCheck(bytes)===part.crc);
   const raw=part.len===part.plain?bytes:unpackBytes(bytes,part.plain);
@@ -87,7 +121,7 @@ function digitColumn(idx,seg,part,bytes){
       if(rows)rows[k++]=i;
       for(let j=0;j<part.width;j++)buf[dest+j]=raw[j*seg.n+i];
     }
-    ref={text:idxDecoder.decode(buf),width,positions:rows,weight:buf.length+(rows?.byteLength||0)};
+    ref=asciiColumn(buf,width,rows);
   }else{
     const rows=JSON.parse(idxDecoder.decode(raw));
     checkIndex(Array.isArray(rows)&&rows.length<=seg.n);
@@ -96,6 +130,7 @@ function digitColumn(idx,seg,part,bytes){
   return numericCache(idx,part,ref);
 }
 function addColumnMatches(ref,q,mask){
+  if(ref.scan)return ref.scan(q,mask);
   if(ref.rows){
     ref.rows.forEach((v,i)=>{if(v?.includes(q))mask[i>>>5]|=1<<(i&31)});
     return;
@@ -133,8 +168,8 @@ function decodeNumbers(part,bytes){
   }
   return values;
 }
-// Sorted pages are also the source for substring search. Decode into
-// fixed-pitch ASCII once, and let the runtime scan it with String.indexOf.
+// Sorted pages also support substring search. Decode frequently searched
+// columns to fixed-pitch ASCII once and use SIMD or String.indexOf.
 // The NUL separator prevents hits spanning two different records.
 function numericText(idx,seg,group,jobs,add){
   const parts=group.numbers;
@@ -158,12 +193,27 @@ function numericText(idx,seg,group,jobs,add){
         checkIndex(at>=dest*width+prefix.length);
         for(let j=prefix.length-1;j>=0;j--)buf[--at]=prefix.charCodeAt(j);
       }
-      if(!--remaining)add(numericCache(idx,parts,{text:idxDecoder.decode(buf),width,positions,
-        weight:buf.length+(positions?.byteLength||0)}));
+      if(!--remaining)add(numericCache(idx,parts,asciiColumn(buf,width,positions)));
     };
     if(idx.cache.has(part))accept(idx.cache.get(part).values);
     else jobs.push({at:part.at,n:part.len,apply:b=>accept(decodeNumbers(part,b))});
   }
+}
+// A long numeric substring corresponds to a small union of intervals in
+// the existing sorted ID pages. Enumerate only the possible leading digits.
+// The sentinel digit is never included in the pattern, even for leading zeros.
+function substringRanges(q,width){
+  const ranges=[];
+  for(let len=q.length;len<=width;len++){
+    for(let left=0;left<=len-q.length;left++){
+      const count=10**left,scale=10**(len-left-q.length);
+      for(let i=0;i<count;i++){
+        const start=10**len+(i*10**q.length+Number(q))*scale;
+        ranges.push([start,start+scale-1]);
+      }
+    }
+  }
+  return ranges.sort((a,b)=>a[0]-b[0]);
 }
 function freeNumbers(idx,states,q,masks){
   const jobs=[];
@@ -186,10 +236,11 @@ function freeNumbers(idx,states,q,masks){
         ![...q.raw].every(c=>'0123456789'.includes(c)||prefix.includes(c)))continue;
       const digitsOnly=/^\d+$/.test(q.raw),maxWidth=String(group.numbers.at(-1).max).length-1;
       if(digitsOnly&&q.raw.length>maxWidth)continue;
-      if(digitsOnly&&q.raw.length===maxWidth&&!cachedNumber(idx,group.numbers)){
-        const key=Number('1'+q.raw),single={seg,pages:group.numbers};
-        lookupNumbers(idx,[single],[[key,key]]);
-        if(single.mask)for(let i=0;i<mask.length;i++)mask[i]|=single.mask[i];
+      const cached=cachedNumber(idx,group.numbers);
+      if(!cached&&digitsOnly&&maxWidth-q.raw.length<=3){
+        q.ranges??=new Map();
+        if(!q.ranges.has(maxWidth))q.ranges.set(maxWidth,substringRanges(q.raw,maxWidth));
+        lookupNumbers(idx,[{seg,pages:group.numbers,mask}],q.ranges.get(maxWidth));
         continue;
       }
       numericText(idx,seg,group,jobs,ref=>addColumnMatches(ref,q.raw,mask));
@@ -224,7 +275,13 @@ function freeMatches(idx,states,q){
       for(let i=0;i<mask.length;i++)mask[i]|=found[i];
     }
   }
-  if(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw))freeNumbers(idx,states,q,masks);
+  if(q.parallel){
+    for(const s of states){
+      const mask=masks.get(s),extra=q.parallel.get(s.seg);
+      if(extra)for(let i=0;i<mask.length;i++)mask[i]|=extra[i];
+      else freeNumbers(idx,[s],q,masks);
+    }
+  }else if(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw))freeNumbers(idx,states,q,masks);
   if(key)for(const state of states){
     const {seg}=state;
     const mask=masks.get(state).slice();
@@ -237,9 +294,9 @@ function freeMatches(idx,states,q){
 // Keep a global budget across databases, and leave room in each LRU for
 // word dictionaries. No records or extra index files are written to disk.
 let warmCycle=0;
-function warmDigits(){
+function warmDigits(lanes=1){
   const cycle=++warmCycle,steps=[];
-  const budget=(navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576;
+  const budget=(navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576/lanes;
   const sources=collections.map(t=>t.indexFile).filter(i=>i?.meta.compact&&i.file.localBase);
   const total=sources.reduce((sum,idx)=>sum+idx.meta.total,0);
   if(!total)return;
@@ -281,30 +338,49 @@ function warmDigits(){
   };
   if(steps.length)setTimeout(next,8);
 }
-// Warm small dictionaries and postings after the first viewport.
+// Prefetch dictionaries and compressed postings in bounded batches between
+// searches. Keep the decoded page cache separate and charge each lexicon once.
 function warmWords(){
-  warmDigits();
-  let budget=4*1048576;
+  if(!prepareNumberPool())warmDigits();
+  let budget=(navigator.deviceMemory>=8?24:8)*1048576;
+  const jobs=[];
   for(const t of collections){
     const idx=t.indexFile;
-    if(!idx?.meta.compact||!idx.file.localBase||idx.warmed)continue;
-    const segments=[];
+    if(!idx?.meta.compact||!idx.file.localBase)continue;
+    budget-=idx.warmCost||0;
+    if(idx.warmed)continue;
+    const lexicons=new Set();
     for(const seg of idx.meta.segments){
       let bytes=0;
       for(const part of Object.values(seg.parts)){
         const lex=idx.meta.lex[part.lex];
-        bytes+=part.info+(lex.raw||lex.len)+(part.len<=65536?part.len:0);
+        if(!lexicons.has(lex)){
+          lexicons.add(lex);bytes+=lex.raw||lex.len;
+        }
+        bytes+=part.info+(part.len<=262144?part.len:0);
       }
-      if(bytes>budget||segments.length>=6)break;
-      budget-=bytes;segments.push(seg);
+      if(bytes>budget)break;
+      budget-=bytes;
+      idx.warmCost=(idx.warmCost||0)+bytes;
+      jobs.push([t,idx,seg]);
     }
-    if(!segments.length)continue;
     idx.warmed=true;
-    try{
-      primeTerms(idx,segments,{groups:[-1,-3,...idx.meta.ids],warm:true});
-      idx.warmPages=idx.readAhead;
-    }catch{}finally{idx.readAhead=null}
   }
+  let next=0;
+  const tick=()=>{
+    if(next>=jobs.length)return;
+    if(streaming||readingLinks||writingIndex){setTimeout(tick,100);return}
+    const [t,idx,seg]=jobs[next++];
+    if(t.indexFile===idx&&collections.includes(t)){
+      try{
+        primeTerms(idx,[seg],{groups:[-1,-3,...idx.meta.ids],warm:true});
+        idx.warmPages??=new Map();
+        for(const [at,page] of idx.readAhead||[])idx.warmPages.set(at,page);
+      }catch{}finally{idx.readAhead=null}
+    }
+    setTimeout(tick,5);
+  };
+  if(jobs.length)setTimeout(tick,1);
 }
 
 async function storeIdentityPages(desc,values,out){

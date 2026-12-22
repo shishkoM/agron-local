@@ -7,7 +7,7 @@ function fieldArrows(){
   $('fieldsNext').disabled=x>=end-1;
 }
 function sizeSearchFields(){
-  const style=getComputedStyle($('q')),unit=parseFloat(style.fontSize)||16;
+  const style=getComputedStyle($('q')),unit=parseFloat(style.fontSize)||14;
   fieldMeasure.font=style.fontWeight+' '+unit+'px '+style.fontFamily;
   const width=text=>Math.ceil(fieldMeasure.measureText(text).width);
   const minQuick=width($('q').placeholder)+(innerWidth<=920?55:117);

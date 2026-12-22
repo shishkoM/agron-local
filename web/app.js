@@ -72,7 +72,12 @@ try{remember=localStorage.getItem(prefKey+'enabled')==='yes'}catch{}
 function restorePrefs(s){
   if(!remember||demo||!dbs[s]?.signature)return;
   try{
-    const saved=portableMode?viewPrefs.records.get(dbs[s].signature):JSON.parse(localStorage.getItem(prefKey+dbs[s].signature));
+    const read=key=>portableMode?viewPrefs.records.get(key):JSON.parse(localStorage.getItem(prefKey+key));
+    let saved=read(dbs[s].signature);
+    if(!saved&&dbs[s].previousSignature){
+      const old=read(dbs[s].previousSignature);
+      if(Array.isArray(old?.stars))saved={...old,stars:old.stars.filter(i=>i>0).map(i=>i-1)};
+    }
     if(!saved||!Array.isArray(saved.stars))return;
     const m={};
     for(const [field,i] of Object.entries(saved.map||{})){
@@ -496,7 +501,7 @@ $('speedDetails').onclick=()=>{
   const m=measurement;if(!m||m.end==null)return;
   const {path,inspected,bytes}=m.stats||{};
   const method={diskIndex:'אינדקס קבוע בכונן',diskCheck:'אינדקס קבוע ואימות מול המאגר',hebrew:'סריקה מהירה בעברית',index:'אינדקס זמני בעברית',repeat:'תוצאות שמורות בזיכרון',narrow:'צמצום תוצאות קודמות',memory:'עמודות בזיכרון',mixed:'שילוב שיטות',scan:'סריקה'}[path]||'סריקה';
-  const lines=['אגרון מקומי · גרסה 13.1',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
+  const lines=['אגרון מקומי · גרסה 0.1.0',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
     m.first==null?'לא נמצאו התאמות':'תוצאה ראשונה — '+elapsed(m.first),
@@ -516,7 +521,7 @@ function queue(){
   if(counting?.expandAt!=null)stopCounting();
   if(waiting){serial++;runningQuery=null;post({op:'cancel'})}
   const instant=demo||!!sourceCount()&&sourceCount()<=45000||dbs.every((d,i)=>source>=0&&source!==i||d.accelerated);
-  delay=setTimeout(()=>searchNow(false),instant?16:65);
+  delay=setTimeout(()=>searchNow(false),instant?4:65);
 }
 $('searchForm').oninput=queue;
 $('searchForm').onchange=e=>{if(e.target.tagName==='SELECT'||e.target.type==='checkbox')queue()};
@@ -890,7 +895,7 @@ $('mapping').onclick=()=>{
 };
 function theme(dark,size){
   document.documentElement.classList.toggle('dark',!!dark);
-  const px=Math.min(32,Math.max(10,Number(size)||16));
+  const px=Math.min(32,Math.max(10,Number(size)||14));
   document.documentElement.style.fontSize=px+'px';
   document.documentElement.classList.toggle('largeText',px>19);
 }
@@ -908,7 +913,7 @@ $('prefs').onclick=()=>{
   const numeric=el('input');numeric.type='number';numeric.min=10;numeric.max=32;numeric.value=size.value;numeric.setAttribute('aria-label','גודל טקסט במספרים');
   numeric.onchange=()=>{size.value=numeric.value;numeric.value=size.value;update()};
   size.oninput=()=>{numeric.value=size.value;update()};black.onchange=dark.onchange=update;update(false);slabel.append(v, size);const sizing=el('div','sizeRow');sizing.append(slabel,numeric);prefs.append(label,blackLabel,sizing,rememberBox());body.append(prefs,el('p','zipHint','התצוגה ובחירת המאגרים נשמרות אוטומטית. כל הפעלה מתחילה בחיפוש ריק.'));
-  foot.append(btn('סיום','primary',closePop),btn('ברירת מחדל','outlined',()=>{dark.checked=false;black.checked=false;size.value=numeric.value=16;update()},'reset'));
+  foot.append(btn('סיום','primary',closePop),btn('ברירת מחדל','outlined',()=>{dark.checked=false;black.checked=false;size.value=numeric.value=14;update()},'reset'));
 };
 function template(){
   const header=['מזהה רשומה','מזהה הורה ראשון','מזהה הורה שני','מזהה בן או בת זוג','מזהי ילדים','שם פרטי','שם משפחה','עיר','רחוב','מספר בית','טלפון','דוא״ל','תאריך לידה','מספר קלפי','מקום הצבעה','כתובת הקלפי','נגישות','הערות'];

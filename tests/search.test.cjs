@@ -508,3 +508,111 @@ test('portable display preferences select tables by name and exclude search stat
   ui.restoreViewScope();
   assert.equal(ui.source,1);
 });
+
+test('only a repeated first row is metadata, including abbreviated translated headers',()=>{
+  const cols=['id','first_name','last_name','tz','city','street','house_number','former_name','status','entrance'];
+  const header=['1','פרטי','משפחה','זהות','עיר','רחוב','בית','קודם','סטטוס','כניסה'];
+  assert.ok(ctx.repeatedHeader(cols,header));
+  assert.ok(ctx.repeatedHeader(['שם פרטי','שם משפחה','תעודת זהות'],['פרטי','משפחה','זהות']));
+  assert.equal(ctx.repeatedHeader(cols,header.map((v,i)=>i===3?'000000003':v)),false);
+  assert.equal(ctx.repeatedHeader(cols,['1','פרטי','משפחה','','מקום','כיכר','12']),false);
+  assert.equal(ctx.repeatedHeader(cols,['1','פרטי','משפחה']),false);
+  const db=companionContext();
+  const loader=read('web/loader.js');
+  vm.runInContext(loader.slice(loader.indexOf('const clean='),loader.indexOf('function matrix(')),db);
+  db.readRows('duplicate',cols,[header.slice(),['2','A','B','000000123'],header.slice()]);
+  assert.equal(vm.runInContext('collections[0].count',db),2);
+  assert.equal(vm.runInContext('collections[0].sample[3]',db),'000000123');
+  assert.equal(vm.runInContext('collections[0].rows[1][3]',db),'זהות');
+});
+
+test('an old compact index remaps header, banner, sparse fields and contiguous SQLite anchors',()=>{
+  const meta={total:4001,keys:[[0,'2'],[1024,'1026'],[2048,'2050'],[3072,'3074'],[4000,'4002']],
+    omit:[0],populated:[true,true],sparse:{0:[0],1:[0,4000]},segments:[{start:0,n:4002,formatted:true,numbers:[{count:4000}]}]};
+  ctx.trimLeadingHeader(meta,'next');
+  assert.equal(meta.total,4000);
+  assert.deepEqual([...meta.omit],[0,1]);
+  assert.equal(meta.populated[0],false);
+  assert.deepEqual([...meta.sparse[1]],[3999]);
+  assert.equal(new Map(meta.keys).get(1024),'1027');
+  assert.equal(new Map(meta.keys).get(3999),'4002');
+  assert.equal(ctx.logicalRow(meta.omit,2),0);
+  assert.equal(ctx.logicalRow(meta.omit,4001),3999);
+  assert.equal(meta.segments[0].formatted,true);
+});
+
+test('indexed ID matching keeps irregular IDs and uses sorted pages on other segments',async()=>{
+  const db=companionContext(),parts=[],m=db.infer(['tz','city']);
+  const out={size:0,lex:[],shared:new Map(),write(b){parts.push(b);this.size+=b.length}};
+  const rows=['001230','1-230','1230','123000','1230x','NULL','','-1230','12304','123','0001230','1231'].map(v=>[v,'y']);
+  const Segment=vm.runInContext('IndexSegment',db);
+  const segments=[];
+  for(let start=0;start<rows.length;start+=8){
+    const b=new Segment(start,[1],true,null,false,null,m);
+    b.append(rows.slice(start,start+8),2);segments.push(await b.store(out));
+  }
+  const file=await companion(new Blob(parts));
+  db.gatherRanges=(f,jobs)=>{for(const job of jobs)job.apply(f.bytes.slice(job.at,job.at+job.n))};
+  const idx={file,meta:{compact:2,numberColumn:0,ids:[1],segments,lex:out.lex},used:0,cache:new Map()};
+  for(const legacy of [false,true]){
+    if(legacy)delete segments[0].extraNumbers;
+    for(const number of ['1230','001230','1','0','12304','9'])for(const exact of [true,false]){
+      const msg={qs:{number},custom:[],exact,compat:true},test=db.makeTest(msg,m);
+      const plan=db.persistentPlan({indexFile:idx},msg,m);
+      const states=db.intersectBatch(idx,segments,plan);
+      assert.equal(states[1].verify,false);
+      const result=rows.map((row,i)=>{
+        const s=states[i>>3];
+        return !s.none&&!!(s.mask[0]&(1<<(i%8)))&&(!s.verify||test(row));
+      });
+      assert.deepEqual(result,rows.map(test));
+    }
+  }
+});
+
+test('numeric substring intervals preserve leading zeroes, internal matches and cell boundaries',()=>{
+  const db=companionContext();
+  for(const q of ['01','05','00','056','111','999','0100']){
+    const ranges=db.substringRanges(q,4);
+    for(let code=10;code<20000;code++){
+      const text=String(code);
+      if(text[0]!=='1')continue;
+      const expected=text.slice(1).includes(q);
+      assert.equal(ranges.some(([a,b])=>a<=code&&b>=code),expected,text+' / '+q);
+    }
+  }
+});
+
+test('SIMD digit matching agrees with a scalar scan for dense and sparse data',()=>{
+  const db=companionContext();
+  db.DIGITSB64=fs.readFileSync(path.join(__dirname,'../dist/digits.wasm')).toString('base64');
+  db.atob=atob;
+  for(const width of [10,17,129]){
+    const n=27011,buf=new Uint8Array(n*width);
+    const values=Array.from({length:n},(_,i)=>i%13===0?'3'.repeat(width-1):String((i*29371)%987654321));
+    for(let i=0;i<n;i++)buf.set(Buffer.from(values[i]),i*width);
+    for(const sparse of [false,true]){
+      const positions=sparse?Uint32Array.from(values,(_,i)=>2*i+1):null;
+      const ref=db.asciiColumn(buf,width,positions);
+      assert.equal(typeof ref.scan,'function');
+      for(const q of ['3','29','333','3333','3723','97310','1234567890','3'.repeat(width-1),'000']){
+        const actual=new Uint32Array(Math.ceil(n*(sparse?2:1)/32)),expected=actual.slice();
+        db.addColumnMatches(ref,q,actual);
+        for(let j=0;j<n;j++)if(values[j].includes(q)){
+          const i=sparse?positions[j]:j;
+          expected[i>>>5]|=1<<(i&31);
+        }
+        assert.deepEqual(actual,expected);
+      }
+    }
+  }
+});
+
+test('release number matches Windows metadata, application, package and lockfile',()=>{
+  const version=JSON.parse(read('package.json')).version,manifest=JSON.parse(read('desktop/winres/winres.json'));
+  assert.equal(JSON.parse(read('package-lock.json')).version,version);
+  assert.equal(manifest.RT_VERSION['#1']['0000'].fixed.file_version,version+'.0');
+  assert.equal(manifest.RT_MANIFEST['#1']['0409'].identity.version,version+'.0');
+  assert.ok(read('web/app.js').includes('גרסה '+version));
+  assert.ok(read('web/style.css').split('\n').find(l=>l.startsWith(':root{')).includes('font-size:14px'));
+});

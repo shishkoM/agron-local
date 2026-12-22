@@ -8,7 +8,7 @@ const tableIdentity=t=>JSON.stringify([t.origin||'',t.label]);
 function viewSnapshot(){
   const root=document.documentElement;
   return {
-    version:1,size:parseInt(root.style.fontSize)||16,
+    version:1,size:parseInt(root.style.fontSize)||14,
     dark:root.classList.contains('dark'),black:root.classList.contains('black'),
     mode:sheetMode?'sheet':cardView?'grid':'list',expanded:viewPrefs.expanded,
     widths:Object.fromEntries(savedWidths),columns:Object.fromEntries(columnChoices),

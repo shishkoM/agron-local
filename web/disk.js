@@ -328,21 +328,33 @@ async function sqlite(label,file){
         const lower=actual.map(c=>c.toLowerCase());
         const keySQL=/\bWITHOUT\s+ROWID\b/i.test(sql)?null:['rowid','_rowid_','oid'].find(c=>!lower.includes(c));
         const number=infer(cols).number;
-        const from=visibleSource(table,keySQL,actual[number]);
+        let from=visibleSource(table,keySQL,actual[number]);
+        const expr=actual.map(c=>'CASE WHEN typeof('+quote(c)+")='blob' THEN NULL ELSE CAST("+quote(c)+' AS TEXT) END');
+        const first=(await query(db,'SELECT '+(keySQL?keySQL+',':'')+expr.join(',')+from+' LIMIT 1'))[0];
+        const sample=first?first.slice(keySQL?1:0).map(str):[];
+        const leadingHeader=repeatedHeader(cols,sample);
+        if(leadingHeader){
+          // All consumers, including count, bookmarks, keyset paging and
+          // indexing, must see the very same sequence. No writes to SQLite.
+          if(keySQL){
+            const id=first[0];
+            if(!Number.isSafeInteger(id)&&typeof id!=='bigint')throw Error('rowid');
+            from=' FROM (SELECT '+keySQL+' AS '+keySQL+',*'+from+' WHERE '+keySQL+'<>'+id+')';
+          }else from=' FROM (SELECT *'+from+' LIMIT -1 OFFSET 1)';
+        }
         // A quick search displays at most 200 matches. Read one extra row to detect more.
         const large=file.size>4*1024*1024;
         const countQuery=large?'SELECT count(*) FROM (SELECT 1'+from+' LIMIT 201)':'SELECT count(*)'+from;
         const n=Number((await query(db,countQuery))[0][0]);
         const count=large&&n===201?null:n;
-        const expr=actual.map(c=>'CASE WHEN typeof('+quote(c)+")='blob' THEN NULL ELSE CAST("+quote(c)+' AS TEXT) END');
-        const item={db,from,expr,tableName:table,dbFile:file,indices:cols.map((_,i)=>i),label:title,cols,count,mode:'SQLite',primary};
+        const item={db,from,expr,leadingHeader,tableName:table,dbFile:file,indices:cols.map((_,i)=>i),label:title,cols,count,mode:'SQLite',primary};
         item.keySQL=keySQL;
         if(geometry&&keySQL&&rootPage>1&&table===name)item.tree={...geometry,rootPage};
-        if(number==null&&geometry&&item.keySQL&&rootPage>1&&table===name&&info.every(([,,,hidden,d])=>!hidden&&(d==null||/^(?:null|''|""|[-+]?\d+(?:\.\d+)?)$/i.test(String(d).trim())))){
+        if(!leadingHeader&&number==null&&geometry&&item.keySQL&&rootPage>1&&table===name&&info.every(([,,,hidden,d])=>!hidden&&(d==null||/^(?:null|''|""|[-+]?\d+(?:\.\d+)?)$/i.test(String(d).trim())))){
           item.rootPage=rootPage;item.geometry=geometry;
         }
         item.keys=new Map();item.lanes=new Map();item.quoted=actual.map(quote);
-        item.sample=(await dbPage(item,0,1))[0]||[];
+        item.sample=leadingHeader?(await dbPage(item,0,1))[0]||[]:sample;
         collections.push(item);primary=false;
       }catch(e){warnings.push(title+' — '+reason(e))}
     }
@@ -364,7 +376,7 @@ function csvRows(t,part){
 async function csvFile(label,file,ext){
   const format=csvEncoding(file);
   const decoder=new TextDecoder(format);
-  let start=0,pending='',header=null,number,options,parser,n=0,count=0,sample,tick=0;
+  let start=0,pending='',header=null,leadingHeader=false,number,options,parser,n=0,count=0,sample,tick=0;
   const parts=[],unit=512*1024;
   while(start<file.size){
     const end=Math.min(file.size,start+unit),last=end===file.size;
@@ -383,6 +395,9 @@ async function csvFile(label,file,ext){
     let rows=parsed.data;pending=last?'':s.slice(parsed.meta.cursor||0)+tail;
     if(!header&&rows.length){header=rows.shift();n=header.length;number=infer(header).number}
     if(number!=null)rows=rows.filter(row=>!creditRow(row,number));
+    if(!count&&!leadingHeader&&rows.length&&repeatedHeader(header,rows[0])){
+      leadingHeader=true;rows.shift();
+    }
     if(rows.length){
       for(const row of rows){
         if(row.length>n)n=row.length;
@@ -400,7 +415,7 @@ async function csvFile(label,file,ext){
     while(used.has(name))name=v+' ('+(num++)+')';
     used.add(name);return name;
   });
-  collections.push({label,cols,count,sample,parts,mode:'CSV'});
+  collections.push({label,cols,count,sample,parts,leadingHeader,mode:'CSV'});
 }
 async function* chunks(t,indices){
   if(t.db){yield* dbChunks(t,indices?.length?indices:null);return}

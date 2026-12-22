@@ -55,6 +55,32 @@ function creditRow(row,column){
   const text=row[column];
   return typeof text==='string'&&text.length>=creditMarker.length&&text.toLowerCase().includes(creditMarker);
 }
+// An export may start with translated or abbreviated column names. Inspect
+// only the first data row, and never discard a row carrying an actual ID.
+function repeatedHeader(cols,row){
+  if(!row?.length)return false;
+  const mapping=infer(cols);
+  if(mapping.number!=null&&/[0-9]/.test(row[mapping.number]??''))return false;
+  let filled=0;
+  const matches=new Set();
+  for(let i=0;i<row.length;i++){
+    const v=row[i];
+    if(!hasCellValue(v))continue;
+    filled++;
+    const word=slug(v);
+    if(word.length<2||i>=cols.length)continue;
+    const label=slug(labelFor(cols[i],mapping,i));
+    const key=Object.keys(mapping).find(k=>mapping[k]===i);
+    if(word===slug(cols[i])||word===label||key&&fields[key].some(a=>slug(a)===word)||
+      (word.length>=3&&label.endsWith(word)&&/^(שם|מספר|תעודת)$/.test(label.slice(0,-word.length))))
+      matches.add(word);
+  }
+  const id=slug(row[mapping.number]);
+  const core=matches.size>=5&&['זהות','תז','תעודתזהות'].includes(id)&&
+    ['פרטי','שםפרטי'].includes(slug(row[mapping.first]))&&
+    ['משפחה','שםמשפחה'].includes(slug(row[mapping.last]));
+  return core||matches.size>=3&&matches.size*5>=filled*3;
+}
 function hasCellValue(value){
   if(value==null||value==='')return false;
   return !/^[\s\u0000\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069]*(?:null|undefined|n\/a|[-–—]+|\[\s*\]|\{\s*\})?[\s\u0000\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069]*$/i.test(value);

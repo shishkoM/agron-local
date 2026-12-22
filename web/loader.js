@@ -23,15 +23,17 @@ function readRows(label,keys,rows){
     unique.add(h);return h;
   });
   const number=infer(cols).number;
-  let count=0;
+  let count=0,leadingHeader=false;
   for(let r of rows){
     let nonempty=false;
     for(let j=0;j<r.length;j++){r[j]=str(r[j]);if(r[j])nonempty=true}
-    if(nonempty&&!creditRow(r,number))rows[count++]=r;
+    if(!nonempty||creditRow(r,number))continue;
+    if(!count&&!leadingHeader&&repeatedHeader(cols,r)){leadingHeader=true;continue}
+    rows[count++]=r;
   }
   if(!count)problem('לא נמצאו שורות עם נתונים.');
   rows.length=count;
-  collections.push({label,cols,rows,count:rows.length,sample:rows[0]});
+  collections.push({label,cols,rows,leadingHeader,count:rows.length,sample:rows[0]});
 }
 function matrix(label,rows){
   const start=rows.findIndex(r=>Array.isArray(r)&&r.some(v=>clean(v)));

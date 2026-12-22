@@ -14,7 +14,7 @@ function indexError(){problem('קובץ האינדקס פגום או חלקי. �
 function checkIndex(ok){if(!ok)indexError()}
 async function indexIdentity(t,legacy=false){
   const raw=t.dbFile||t.file;
-  const meta=JSON.stringify([idxVersion,...(legacy||infer(t.cols).number==null?[]:["visible-1"]),t.file.name,t.file.size,t.file.lastModified,t.label,t.cols,raw.size]);
+  const meta=JSON.stringify([idxVersion,...(!legacy&&t.leadingHeader?["header-1"]:[]),...(legacy||infer(t.cols).number==null?[]:["visible-1"]),t.file.name,t.file.size,t.file.lastModified,t.label,t.cols,raw.size]);
   const parts=[meta];
   for(let i=0;i<=16;i++){
     const at=Math.floor(Math.max(0,raw.size-8192)*i/16);
@@ -67,16 +67,21 @@ function numberRanges(q,prefix){
       ranges.push([base+q*factor,base+(+q+1)*factor-1]);
     }
   }
-  return ranges;
+  return ranges.sort((a,b)=>a[0]-b[0]);
 }
 function lookupNumbers(idx,states,ranges){
   const jobs=[];
   for(const state of states){
     const {seg}=state;
+    let first=0;
     for(const part of state.pages||seg.numbers){
-      if(!ranges.some(([a,b])=>a<=part.max&&b>=part.min))continue;
+      while(first<ranges.length&&ranges[first][1]<part.min)first++;
+      if(first===ranges.length)break;
+      if(ranges[first][0]>part.max)continue;
+      const begin=first;
       const apply=values=>{
-        for(const [low,high] of ranges){
+        for(let k=begin;k<ranges.length&&ranges[k][0]<=part.max;k++){
+          const [low,high]=ranges[k];
           if(low>part.max||high<part.min)continue;
           let lo=0,hi=values.length;
           while(lo<hi){
@@ -148,7 +153,15 @@ class IndexSegment{
         if(/^\d{1,9}$/.test(text)){
           this.identities.push(Number('1'+text)*idStride+i);
           this.memory+=12;
-        }else if(text)this.formatted=true;
+        }else if(text){
+          this.formatted=true;
+          if(/^[0-9]|^[- ]+[0-9]/.test(text)){
+            if((this.extraCount??=0)<4096&&text.length<=40){
+              (this.extraNumbers??=[]).push([i,text]);
+              this.extraCount++;
+            }else this.extraCount=Infinity;
+          }
+        }
       }
       for(let c=0;c<nCols;c++){
         const j=projection?projection[c]:c;
@@ -168,7 +181,10 @@ class IndexSegment{
     }
     if(this.digits)desc.digits=await storeDigitColumns(this,out);
     if(this.identities){
-      if(this.formatted)desc.formatted=true;
+      if(this.formatted){
+        desc.formatted=true;
+        if(this.extraCount!==Infinity)desc.extraNumbers=this.extraNumbers||[];
+      }
       await storeIdentityPages(desc,Float64Array.from(this.identities).sort(),out);
     }
     if(this.addressFields)desc.addressFields=true;
@@ -318,6 +334,8 @@ function readIndex(file){
       }
     }
     const validDomains=items=>Array.isArray(items)&&items.length<=5&&items.every(id=>Number.isInteger(id)&&id>=1&&id<=4);
+    if(seg.extraNumbers)checkIndex(Array.isArray(seg.extraNumbers)&&seg.extraNumbers.length<=4096&&
+      seg.extraNumbers.every(([i,v])=>Number.isInteger(i)&&i>=0&&i<seg.n&&typeof v==='string'&&v.length<=40));
     if(seg.numberDomains)checkIndex(meta.compact>=2&&seg.numbers&&validDomains(seg.numberDomains));
     if(seg.routes)checkIndex(meta.compact>=2&&Array.isArray(seg.routes)&&seg.routes.length<=5);
     if(seg.addressFields)checkIndex(meta.compact>=2&&hasAddress(meta.relations)&&addressColumns.every(k=>seg.parts[meta.relations[k]]));
@@ -367,13 +385,37 @@ function describeIndex({file,meta,automatic,persistent,profile}){
   return {packed:!!file.packed,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
+// Reuse an existing compact index without moving or rewriting its postings.
+// Older editions may have already omitted a banner before the header.
+function trimLeadingHeader(meta,identity){
+  let header=0;
+  for(const row of meta.omit||[])if(row===header)header++;
+  meta.omit=[...meta.omit||[],header].sort((a,b)=>a-b);
+  meta.identity=identity;
+  meta.total--;
+  const keys=[];
+  for(let j=0;j<meta.keys.length;j++){
+    const [pos,key]=meta.keys[j],next=meta.keys[j+1];
+    if(pos>0)keys.push([pos-1,key]);
+    if(next&&Number.isSafeInteger(+key)&&Number.isSafeInteger(+next[1])&&+next[1]-key===next[0]-pos&&next[0]-pos>1)
+      keys.push([pos,String(+key+1)]);
+  }
+  meta.keys=keys;
+  for(const [col,rows] of Object.entries(meta.sparse||{})){
+    meta.sparse[col]=rows.filter(i=>i>0).map(i=>i-1);
+    if(!meta.sparse[col].length&&meta.populated)meta.populated[col]=false;
+  }
+  const seg=meta.segments.find(s=>s.start<=header&&header<s.start+s.n);
+  // Only the header was missing from the numeric directory in this case.
+  if(seg?.formatted&&seg.numbers?.reduce((n,p)=>n+p.count,0)===seg.n-1)delete seg.formatted;
+}
 async function attachIndex(file,only=-1,extra={},identities=null){
   file=asFile(file);
   const meta=readIndex(file);
   for(let i=0;i<collections.length;i++){
     if(only>=0&&i!==only)continue;
     const t=collections[i];
-    if(!t.file||t.count!=null&&t.count!==meta.total)continue;
+    if(!t.file||t.count!=null&&t.count!==meta.total&&!(t.leadingHeader&&meta.total===t.count+1))continue;
     if(identities&&t.indexFile&&extra.automatic){
       const current=t.indexFile.meta;
       if(!((meta.compact||0)>(current.compact||0))&&current.populated&&(t.indexFile.automatic||!hasFamily(meta.relations||{})||hasFamily(current.relations||{}))||!meta.populated)continue;
@@ -383,7 +425,13 @@ async function attachIndex(file,only=-1,extra={},identities=null){
       identity=await indexIdentity(t);
       identities?.set(t,identity);
     }
-    if(identity!==meta.identity)continue;
+    if(identity!==meta.identity){
+      if(!t.leadingHeader||!meta.compact||!meta.total||t.count!=null&&t.count+1!==meta.total)continue;
+      t.beforeHeader??=await indexIdentity({...t,leadingHeader:false});
+      if(t.beforeHeader!==meta.identity)continue;
+      trimLeadingHeader(meta,identity);
+    }
+    if(t.count!=null&&t.count!==meta.total)continue;
     if(meta.populated!=null)checkIndex(Array.isArray(meta.populated)&&meta.populated.length===t.cols.length&&meta.populated.every(b=>typeof b==='boolean'));
     const keys=new Map();
     for(const [pos,k] of meta.keys){
@@ -391,6 +439,7 @@ async function attachIndex(file,only=-1,extra={},identities=null){
       keys.set(pos,Number.isSafeInteger(+k)?+k:BigInt(k));
     }
     if(t.keys)for(const [pos,key] of keys)t.keys.set(pos,key);
+    closeNumberPool();
     t.indexFile={file,meta,cache:new Map(),used:0,...extra};
     await learnCount(i,meta.total);
     resultCache.clear();
@@ -416,7 +465,7 @@ function indexDirectory(idx,part){
 }
 function keepDirectory(idx,part,ref){
   const {weight}=ref;
-  const budget=(navigator.deviceMemory>=8?144:72)*1048576;
+  const budget=idx.limit??(navigator.deviceMemory>=8?144:72)*1048576;
   while(idx.used+weight>budget&&idx.cache.size){
     const oldest=idx.cache.keys().next().value;
     idx.used-=idx.cache.get(oldest).weight;idx.cache.delete(oldest);
@@ -492,7 +541,7 @@ function persistentPlan(t,msg,m){
   if(!t.indexFile||t.indexFile.meta.linksOnly||msg.link||msg.onlyFav||msg.building)return null;
   const {meta}=t.indexFile;
   const required=[],tests=[],seen=new Set();
-  let ranges;
+  let ranges,number;
   const token=(text,alias='')=>{
     required.push({free:true,raw:text,alias,chars:text,match:key=>key.includes(text)});
   };
@@ -524,8 +573,9 @@ function persistentPlan(t,msg,m){
       continue;
     }
     const id=m[k];
-    if(k==='number'&&id!=null&&id===meta.numberColumn&&/^\d{1,9}$/.test(q)&&meta.segments.every(seg=>seg.numbers&&!seg.formatted)){
-      ranges=numberRanges(q,msg.compat&&!msg.exact);continue;
+    if(k==='number'&&id!=null&&id===meta.numberColumn&&/^\d{1,9}$/.test(q)&&meta.segments.some(seg=>seg.numbers)){
+      const prefix=msg.compat&&!msg.exact;
+      number={q,prefix};ranges=numberRanges(q,prefix);continue;
     }
     if(k==='person'&&meta.nameColumns&&nameMapping(m).every((v,i)=>v===meta.nameColumns[i])){
       const terms=q.split(' ');
@@ -568,7 +618,54 @@ function persistentPlan(t,msg,m){
   // needs any decoding. Bounded batches also let a new keystroke cancel it.
   const numeric=q=>!!(q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw));
   required.sort((a,b)=>Number(numeric(a))-Number(numeric(b)));
-  return {required,tests,ranges,numeric:required.some(numeric)};
+  return {required,tests,ranges,number,numeric:required.some(numeric)};
+}
+// Mixed ID columns must not force the entire table through SQLite. Older
+// compact indexes have no exception directory. Recover the unindexed positions
+// once per segment, then verify only candidate rows against the source.
+function identityMatches(idx,states,plan){
+  const indexed=states.filter(s=>s.seg.numbers);
+  lookupNumbers(idx,indexed,plan.ranges);
+  for(const s of states){
+    const {seg}=s;
+    if(!seg.numbers){s.verify=true;continue}
+    if(!seg.formatted)continue;
+    if(seg.extraNumbers){
+      const {q,prefix}=plan.number;
+      for(const [i,text] of seg.extraNumbers){
+        if(!matchIdentifier(text,q,prefix))continue;
+        s.mask??=new Uint32Array(Math.ceil(seg.n/32));
+        s.mask[i>>>5]|=1<<(i&31);s.none=false;
+      }
+      continue;
+    }
+    const key='missing:'+seg.start;
+    let missing=idx.cache.get(key)?.mask;
+    if(!missing){
+      missing=new Uint32Array(Math.ceil(seg.n/32)).fill(-1);
+      const jobs=[];
+      for(const part of seg.numbers){
+        const clear=values=>{
+          for(let i=0;i<values.length;i++){
+            const row=values[i]%idStride;
+            checkIndex(Number.isInteger(row)&&row>=0&&row<seg.n);
+            missing[row>>>5]&=~(1<<(row&31));
+          }
+        };
+        if(idx.cache.has(part))clear(idx.cache.get(part).values);
+        else jobs.push({at:part.at,n:part.len,apply:b=>clear(decodeNumbers(part,b))});
+      }
+      gatherRanges(idx.file,jobs);
+      keepDirectory(idx,key,{mask:missing,weight:missing.byteLength+96});
+    }
+    s.mask??=new Uint32Array(missing.length);
+    for(let i=0;i<missing.length;i++)s.mask[i]|=missing[i];
+    s.none=false;s.verify=true;
+  }
+}
+function anyWords(mask){
+  for(let i=0;i<mask.length;i++)if(mask[i])return true;
+  return false;
 }
 function intersectBatch(idx,segments,plan){
   const states=segments.map(seg=>({seg,verify:false,mask:null,none:false}));
@@ -578,7 +675,7 @@ function intersectBatch(idx,segments,plan){
     if(!masks)primeTerms(idx,items.map(state=>state.seg),q);
     for(const state of items){
       const next=masks?masks.get(state):readMatching(idx,state.seg,q);
-      if(!next||masks&&!next.some(Boolean)){state.none=true;continue}
+      if(!next||masks&&!anyWords(next)){state.none=true;continue}
       if(!state.mask){state.mask=next;continue}
       const mask=state.mask;
       let any=0;
@@ -586,7 +683,7 @@ function intersectBatch(idx,segments,plan){
       if(!any)state.none=true;
     }
   }
-  if(plan.ranges)lookupNumbers(idx,states,plan.ranges);
+  if(plan.ranges)identityMatches(idx,states,plan);
   for(const q of plan.tests){
     const available=[],fallback=[];
     for(const s of states){
@@ -653,9 +750,9 @@ function primeTerms(idx,segments,cond){
     const {names,offsets,physical}=dir;
     if(cond.warm){
       // Keep only small postings in the initial read budget.
-      if(part.len<=65536)for(let j=0;j<physical.length-1;j++){
+      if(part.len<=262144)for(let j=0;j<physical.length-1;j++){
         const at=part.at+part.info+physical[j];
-        if(!idx.pages?.has(at))add(pages,at,physical[j+1]-physical[j]);
+        if(!idx.pages?.has(at)&&!idx.warmPages?.has(at))add(pages,at,physical[j+1]-physical[j]);
       }
       continue;
     }
@@ -691,12 +788,20 @@ function logicalRow(omit,pos){
 async function* indexedBlocks(t,plan){
   const idx=t.indexFile;
   const {segments,omit=[]}=idx.meta;
+  const parallel=plan.numeric&&parallelNumbers(idx,plan);
+  const token=parallel&&generation;
   let until=0,batch,base;
   try{
     for(let k=0;k<segments.length;k++){
       if(k===until){
         base=k;
-        until=Math.min(segments.length,k+(plan.numeric?1:plan.ranges?32:k?12:1));
+        if(parallel){
+          await parallel(k);
+          if(token!==generation)return;
+        }
+        const window=plan.numeric?1:plan.ranges?(plan.number?.prefix&&plan.number.q.length<3?1:32):k?12:1;
+        until=Math.min(segments.length,k+window);
+        if(plan.ranges&&segments[k].formatted)until=k+1;
         batch=intersectBatch(idx,segments.slice(k,until),plan);
       }
       const {seg,mask,verify,none}=batch[k-base];
@@ -709,6 +814,13 @@ async function* indexedBlocks(t,plan){
       const stride=verify?batchSize:8192;
       for(let from=0;from<seg.n;from+=stride){
         let pos=seg.start+from,length=Math.min(stride,seg.n-from);
+        const shift=omit.length?omittedBefore(omit,pos):0;
+        const end=omit.length?omittedBefore(omit,pos+length):0;
+        if(!verify&&end===shift&&mask){
+          let full=true;
+          for(let w=0;w*32<length;w++)if(mask[(from>>>5)+w]!==4294967295){full=false;break}
+          if(full){yield {pos:pos-shift,length,whole:true,data:null,via:'diskIndex'};continue}
+        }
         const chosen=[];
         if(mask){
           for(let w=0;w*32<length;w++){
@@ -721,7 +833,6 @@ async function* indexedBlocks(t,plan){
           }
         }else for(let i=0;i<length;i++)chosen.push(i);
         if(omit.length){
-          const shift=omittedBefore(omit,pos),end=omittedBefore(omit,pos+length);
           if(end>shift){
             let n=0;
             for(const bit of chosen){

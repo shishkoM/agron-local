@@ -195,7 +195,8 @@ function subsetSource(msg){
   if(msg.link||msg.onlyFav||!resultCache.size)return null;
   // Avoid thousands of scattered SQLite seeks when the token index can
   // answer a refinement directly.
-  if(msg.qs.all&&collections.every((t,s)=>msg.src>=0&&msg.src!==s||t.indexFile?.meta.compact))return null;
+  if(collections.every((t,s)=>!inSourceScope(msg,s)||
+      t.indexFile?.meta.compact&&persistentPlan(t,msg,msg.maps[s])))return null;
   let best=null;
   const scope=JSON.stringify([msg.sources||msg.src,msg.custom,msg.exact,msg.compat,msg.maps]);
   for(const [key,cached] of resultCache){

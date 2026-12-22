@@ -79,9 +79,19 @@ async function convertTable(t,file,m,identity){
     return !stored.includes(i)&&old.populated?.[i]!==false;
   });
   // Read the physical SQLite order of the old edition, including any banner.
-  if(!t.db&&t.count!==old.total)problem('מספר השורות השתנה מאז בניית האינדקס.');
+  if(!t.db&&t.count+Number(!!t.leadingHeader)!==old.total)problem('מספר השורות השתנה מאז בניית האינדקס.');
   const raw=t.db?{...t,count:old.total,keys:new Map(),from:visibleSource(t.tableName,t.keySQL,null)}:t;
-  const blocks=missing.length?searchBlocks(raw,missing,{qs:{},custom:[],building:true},{},true):null;
+  async function* physicalBlocks(){
+    // The text loader has already removed its leading header. Restore an
+    // empty slot for the legacy posting positions, then omit it below.
+    const shift=!t.db&&t.leadingHeader?1:0;
+    if(shift)yield {pos:0,data:[[]]};
+    for await(const {pos,data} of searchBlocks(raw,missing,{qs:{},custom:[],building:true},{},true))
+      yield {pos:pos+shift,data};
+  }
+  const blocks=missing.length?physicalBlocks():null;
+  let headerPending=t.leadingHeader;
+  if(headerPending&&!blocks)omit.push(0);
   let rows=[],p=0,pos=0,last=0;
   const unseen=new Set(missing);
   for(const seg of old.segments){
@@ -100,6 +110,7 @@ async function convertTable(t,file,m,identity){
       for(let n=0;n<count;n++){
         const row=slice[n],projected=[];
         if(creditRow(row,m.number))omit.push(pos+n);
+        else if(headerPending){omit.push(pos+n);headerPending=false}
         else for(const i of missing)projected[i]=row[i];
         slice[n]=projected;
       }
