@@ -29,7 +29,7 @@ function expandSheet(on){
 function discardSheet(){
   const old=sheet;
   if(!old)return;
-  sheet=null;
+  stopColumnCheck(old);sheet=null;
   if(old.raf)cancelAnimationFrame(old.raf);
   if(old.direct&&counting?.autoTable)stopCounting();
   if($('results').classList.contains('expandedSheet'))expandSheet(false);
@@ -37,7 +37,7 @@ function discardSheet(){
   $('sheetRow').value='';$('sheetState').textContent='';
 }
 function startBrowsing(){
-  if(sheet?.direct&&sheet.serial===serial&&sheet.src===source&&sheet.meta===dbs&&!sheet.failed){
+  if(sheet?.direct&&sheet.serial===serial&&sheet.src===source&&sheet.meta===dbs&&sheet.people===sheetPeople()&&!sheet.failed){
     sheet.jump=null;sheet.active=-1;setSheetTop(sheet,0);sheetFrame.scrollLeft=0;
     if(!sheet.complete&&!counting)resumeTableCount();
     return;
@@ -61,22 +61,28 @@ function resumeTableCount(){
 function sheetSources(){return source<0?dbs.map((_,s)=>s):[source]}
 function getSheetColumns(){
   const fields=[],names=new Map();
-  if(source<0)fields.push({label:'מקור',raw:'מקור הנתונים',src:true});
+  if(source<0)fields.push({key:'source',label:'מקור',raw:'מקור הנתונים',src:true});
   for(const s of sheetSources()){
     const seen=new Set();
+    // Older saved mappings predate the explicit gender field.
+    dbs[s].genderColumn=dbs[s].cols.findIndex(c=>['gender','sex','מין','מגדר'].includes(slug(c)));
     dbs[s].cols.forEach((raw,i)=>{
-      const mapped=Object.keys(maps[s]).find(k=>maps[s][k]===i);
-      let key=mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
-
+      const m=maps[s];
+      const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
+      const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
+      let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
       while(seen.has(key))key+=' ';
       seen.add(key);
       let field=names.get(key);
       if(!field){
-        field={label:labelFor(raw,maps[s],i),mapped,raw,idx:new Map()};
+        field={key,internal,label:labelFor(raw,maps[s],i),mapped,raw,idx:new Map()};
         fields.push(field);names.set(key,field);
       }
       field.idx.set(s,i);
     });
+  }
+  if(!names.has('field:person')&&sheetSources().some(s=>maps[s].first!=null||maps[s].last!=null)){
+    fields.push({key:'field:person',mapped:'person',raw:'שם מלא',label:'שם מלא',idx:new Map()});
   }
   const labels=new Map();
   for(const f of fields)labels.set(f.label,(labels.get(f.label)||0)+1);
@@ -88,10 +94,10 @@ function createSheet(direct){
   empty($('output'));$('pagination').hidden=true;$('sheet').hidden=false;
   $('sheet').classList.remove('emptySheet');
   sheetFrame.scrollTop=0;sheetFrame.scrollLeft=0;
-  const v=sheet={direct,serial,src:source,meta:dbs,n:direct?0:count,columns:getSheetColumns(),cache:new Map(),
+  const v=sheet={direct,people:sheetPeople(),serial,src:source,meta:dbs,n:direct?0:count,allColumns:getSheetColumns(),columns:[],present:new Set(),cache:new Map(),
     seed:direct?[]:rows.slice(),active:-1,top:0,native:0,raf:0,logical:0,physical:0,
     busy:0,nodes:new Map(),jump:null,complete:!direct,axis:'',rebuild:true,failed:false};
-  $('sheetSurface').setAttribute('aria-colcount',v.columns.length+1);
+  $('sheetSurface').setAttribute('aria-colcount','1');
   measureSheet(v);
   updateExtent();
 }
@@ -104,11 +110,12 @@ function updateExtent(){
     for(const s of sheetSources()){
       const t=dbs[s];
       if(t.count==null){n+=Math.max(201,t.reached||0);complete=false;break}
-      n+=t.count;
+      n+=t.count-(v.people?.removed[s]||0);
     }
     v.n=n;v.complete=complete;count=n;
     $('counter').textContent=(complete?'':'+')+num(n);
   }
+  noteColumns(v,v.seed);
   $('sheetResume').hidden=!v.direct||v.complete||!!counting;
   $('sheetSurface').setAttribute('aria-rowcount',v.complete?v.n+1:-1);
   if(v.jump!=null&&(v.complete||v.jump<v.n)){
@@ -122,9 +129,9 @@ function updateExtent(){
 function measureSheet(v){
   const size=parseFloat(getComputedStyle(sheetFrame).fontSize);
   const oldStep=v.step;
-  v.step=Math.max(32,Math.round(size*2.23));
+  v.step=Math.max(32,Math.round(size*2.23),Math.ceil(size*(1.26*(v.people?.lines||1)+.4)));
   if(oldStep)v.top=v.top/oldStep*v.step;
-  v.head=Math.max(v.step,40);
+  v.head=Math.max(Math.round(size*2.23),40);
   v.pin=Math.max(90,Math.ceil(size*6.1));
   v.space=Math.max(v.step,sheetFrame.clientHeight-v.head);
   let width=v.pin;
@@ -184,9 +191,13 @@ function tableCell(parent,f,i,value,heading){
   c.style.insetInlineStart=f.offset+'px';c.style.width=f.width+'px';
   c.setAttribute('role',heading?'columnheader':'cell');
   c.setAttribute('aria-colindex',i+2);
-  const inner=el('bdi',null,value.length>320?value.slice(0,320)+'…':value);
-  inner.dir='auto';c.append(inner);
-  c.title=heading&&f.raw!==value?value+' · '+f.raw:inner.textContent;
+  if(heading)value=[{text:value,title:f.raw!==value?value+' · '+f.raw:value}];
+  if(value.length>1)c.classList.add('stacked');
+  for(const {text,title} of value){
+    const inner=el('bdi',null,text.length>320?text.slice(0,320)+'…':text);
+    inner.dir='auto';inner.title=title;c.append(inner);
+    if(value.length===1)c.title=title;
+  }
   if(!i&&sheetFrame.clientWidth>620&&f.width<sheetFrame.clientWidth*.45)c.classList.add('anchorCell');
   if(heading){
     const grip=el('span','resizeColumn');
@@ -195,7 +206,27 @@ function tableCell(parent,f,i,value,heading){
     grip.ondblclick=()=>{savedWidths.delete(f.raw);measureSheet(sheet)};
     c.append(grip);
   }
-  parent.append(c);
+  parent.append(c);return c;
+}
+function markName(cell,item){
+  const marks=new Map();
+  for(const {row,s} of item.members||[item]){
+    const column=maps[s].gender??dbs[s].genderColumn;
+    const letter=genderLetter(row[column]);
+    if(!letter)continue;
+    if(!marks.has(letter))marks.set(letter,[]);
+    marks.get(letter).push(dbs[s].label);
+  }
+  if(!marks.size)return;
+  cell.classList.add('markedName');
+  const badge=el('small','nameMark');
+  for(const [letter,sources] of marks){
+    const mark=el('span',null,letter);
+    const full=letter==='ז'?'זכר':'נקבה';
+    mark.title=full+' · '+sources.join(', ');mark.setAttribute('aria-label',full);
+    badge.append(mark);
+  }
+  cell.append(badge);
 }
 function sheetPin(parent,heading){
   const pin=el('div','stPin');
@@ -221,10 +252,10 @@ function rowNode(v,n,item){
     const fav=favButton(item);fav.tabIndex=-1;
     pin.append(fav);
     for(let i=0;i<v.lastCol;i++){
-    if(i&&i<v.firstCol)continue;
-      const f=v.columns[i],idx=f.idx?.get(item.s);
-      const value=f.src?dbs[item.s].label:idx!=null?item.row[idx]??'':f.mapped==='person'?displayName(item.row,maps[item.s]):'';
-      tableCell(line,f,i,value,false);
+      if(i&&i<v.firstCol)continue;
+      const f=v.columns[i];
+      const cell=tableCell(line,f,i,sheetValues(f,item),false);
+      if(f.mapped==='person')markName(cell,item);
     }
     line.onclick=()=>sheetDetails(v,n);
   }else{
@@ -262,6 +293,7 @@ function paintSheet(v){
   const range=last===first+1?'שורה '+num(last):'שורות \u2066'+num(first+1)+'–'+num(last)+'\u2069';
   $('sheetRange').textContent=!v.n?(waiting?'מחפש…':'אין התאמות'):range+(v.complete?' מתוך '+num(v.n):'');
   $('sheetRow').placeholder=num(first+1);
+  $('peopleState').hidden=source>=0||!peopleJob?.worker;
   $('sheetState').textContent=v.failed?'שגיאה בקריאה':v.jump!=null?(v.direct?'ממתין לסיום הספירה…':'ממתין לתוצאות נוספות…'):
     !v.direct&&!v.complete?num(v.n)+' נמצאו עד כה':
     !v.complete?(counting?'בספירה · '+num(v.n)+' זמינות':'הספירה הופסקה'):
@@ -287,7 +319,7 @@ function paintSheet(v){
     v.busy=++requestSeq;v.expected=Math.min(windowSize,v.n-start);
     const skip=!start&& !v.direct?Math.min(v.expected,v.seed.length):0;
     v.skip=skip;
-    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,direct:v.direct});
+    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,direct:v.direct,people:!!v.people});
     break;
   }
 }
@@ -298,6 +330,7 @@ function receiveWindow(d){
   if(d.tag==='error'||d.data.length+v.skip!==v.expected){
     v.failed=true;warning(d.text||'לא ניתן לקרוא את השורות. בדקו שהקובץ מחובר וזמין.');
   }else{
+    noteColumns(v,d.data);
     v.cache.set(d.start-v.skip,v.skip?v.seed.slice(0,v.skip).concat(d.data):d.data);
     if(v.cache.size>Math.max(6,Math.ceil(v.space/v.step/windowSize)+4)){
       let far=-1,key=null;

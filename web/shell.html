@@ -43,7 +43,11 @@
       <button class="outlined" type="button" id="mobileFilters" data-i="sliders" aria-expanded="false"><span>מסננים</span></button>
       <button type="button" class="link" id="clear" data-i="reset">איפוס</button>
       <div id="filterBody">
-        <div id="dynamic"></div>
+        <div id="fieldStrip">
+          <button type="button" id="fieldsBack" data-i="right" aria-label="גלילה לשדות הקודמים" title="שדות קודמים"></button>
+          <div id="dynamic" role="group" aria-label="שדות חיפוש"></div>
+          <button type="button" id="fieldsNext" data-i="left" aria-label="גלילה לשדות הבאים" title="שדות נוספים"></button>
+        </div>
         <div id="custom"></div>
         <button type="button" class="link add" id="add" data-i="plus">הוספת שדה חיפוש</button>
         <label class="check"><input id="exact" type="checkbox">התאמה מדויקת בשדות</label>
@@ -71,8 +75,9 @@
       <div id="output"></div>
       <section id="sheet" aria-label="טבלת רשומות" hidden>
         <div id="sheetBar">
-          <div class="sheetInfo"><span id="sheetRange"></span><span id="sheetState"></span><button id="sheetResume" type="button" class="link" hidden>המשך ספירה</button></div>
+          <div class="sheetInfo"><span id="sheetRange"></span><span id="sheetState"></span><span id="peopleState" hidden>מאחד רשומות לפי תעודת זהות…</span><button id="sheetResume" type="button" class="link" hidden>המשך ספירה</button></div>
           <div class="sheetTools">
+            <button type="button" id="sheetColumns" data-i="columns" title="הצגה והסתרה של עמודות">עמודות</button>
             <button type="button" id="sheetStart" title="לשורה הראשונה" aria-label="לשורה הראשונה" data-i="toTop"></button>
             <form id="sheetJump">
               <label for="sheetRow">לשורה</label>

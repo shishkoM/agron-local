@@ -76,3 +76,10 @@ body.tableExpanded{overflow:hidden}
   .largeText #sheetBar .sheetTools{font-size:min(1rem,16px)}
   .largeText #sheetJump{font-size:min(1rem,16px)}
 }
+.stCell.stacked{flex-direction:column;justify-content:center;align-items:flex-start;line-height:1.25}
+.stCell.stacked bdi{flex:none}
+#peopleState{font-size:.92em;color:var(--muted)}
+.sourcePicker{margin-bottom:14px}
+#sheetBody .stCell.markedName{padding-inline-end:2em}
+.nameMark{position:absolute;left:.65em;top:50%;transform:translateY(-50%);font-size:.78em;font-weight:700;color:var(--muted);line-height:1.5;text-align:center}
+.nameMark span{display:block}

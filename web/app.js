@@ -177,7 +177,7 @@ function listSources(){
 }
 function amend(msg){
   if(editing)return;
-  stopCounting();clearTimeout(delay);serial++;editing=msg;
+  stopPeople();stopCounting();clearTimeout(delay);serial++;editing=msg;
   warning('');pop(msg.op==='append'?'הוספת קבצים':'סגירת הטבלה');
   $('mclose').hidden=true;
   const info=el('div','row');info.append(el('div','spinner'),el('span',null,'מעדכן את רשימת המקורות…'));body.append(info);
@@ -190,7 +190,7 @@ function doneAmend(){
 function amendResult(d){
   const msg=editing;
   if(d.tag==='progress'){body.firstElementChild.lastChild.textContent='קורא את '+d.name+'…';return}
-  if(d.tag==='error'){doneAmend();warning(d.text);searchNow();return}
+  if(d.tag==='error'){doneAmend();preparePeople();warning(d.text);searchNow();return}
   if(d.tag!=='complete')return;
   doneAmend();
   const prev=dbs.length;
@@ -205,7 +205,7 @@ function amendResult(d){
     favorites=f;
 
   }else{
-    if(d.items.length<=prev){warning(d.warnings.join(' • ')||'לא נמצאו נתונים חדשים.');searchNow();return}
+    if(d.items.length<=prev){preparePeople();warning(d.warnings.join(' • ')||'לא נמצאו נתונים חדשים.');searchNow();return}
     for(const table of d.items.slice(prev))maps.push(infer(table.cols));
   }
   dbs=d.items;source=dbs.length>1?-1:0;onlyFav=false;
@@ -290,7 +290,7 @@ function countScope(){
 function showSize(){
   const n=sourceCount(),amount=$('srcCount'),action=$('totalRows');
   amount.hidden=n==null;
-  amount.textContent=n==null?'':n===1?'רשומה אחת':num(n)+' רשומות';
+  amount.textContent=n==null?'':n===1?'רשומה אחת':num(n)+(source<0?' רשומות מקור':' רשומות');
   action.hidden=n!=null&&!counting;
   action.textContent=counting?'ביטול ספירה':'ספירת רשומות';
   action.classList.toggle('running',!!counting);
@@ -387,7 +387,7 @@ function choices(){
   return maps[source];
 }
 function setup(){
-  queueAutomatic();refreshIndexButton();stopCounting();showSize();
+  preparePeople();queueAutomatic();refreshIndexButton();stopCounting();showSize();
   $('run').lastChild.textContent=sheetMode?'סינון הטבלה':source<0?'חיפוש בכל המאגרים':'חיפוש עד 200 תוצאות';
   $('deep').hidden=sheetMode||source<0;
   $('diskNote').hidden=demo||!dbs.some(t=>!t.saved&&t.mode==='SQLite');
@@ -406,20 +406,13 @@ function setup(){
   if(!fieldsToShow.length&&source>=0){
     for(const c of dbs[source].cols.slice(0,4))addCustom(dbs[source].cols.indexOf(c));
   }
-  let col=0;
-  for(const [p,k] of fieldsToShow.entries()){
-    const full=['number','person','address','email','place'].includes(k);
-    const nextFull=['number','person','address','email','place'].includes(fieldsToShow[p+1]);
-    const wide=full||(!col&&(p===fieldsToShow.length-1||nextFull));
-    col=wide?0:1-col;
-    const line=el('label',wide?'wide':'',fields[k][0]),input=el('input');
-    input.name=k;input.dataset.key=k;input.maxLength=150;input.autocomplete='off';input.placeholder={first:'שם פרטי',last:'שם משפחה',number:'מספר לחיפוש',person:'שם לחיפוש',age:'בשנים',house:'מספר',city:'עיר או יישוב',street:'שם הרחוב',booth:'מספר',place:'שם מקום ההצבעה',email:'כתובת דוא״ל',phone:'מספר טלפון',address:'כתובת לחיפוש'}[k]||'';
+  for(const k of fieldsToShow){
+    const line=el('label'),input=el('input');
+    input.name=k;input.dataset.key=k;input.maxLength=150;input.autocomplete='off';
+    input.placeholder=fields[k][0];
     if(['age','number','phone'].includes(k))input.inputMode=k==='phone'?'tel':'numeric';
-    const shortcut=['first','last','city'].includes(k)||(k==='person'&&!has('first'));
-    if(shortcut)line.classList.add('shortcut');
-    line.replaceChildren(el('span',null,fields[k][0]),input);
+    line.append(el('span',null,fields[k][0]),input);
     input.setAttribute('aria-label',fields[k][0]);
-    if(shortcut)input.placeholder=fields[k][0];
     root.append(line);
   }
   reset();
@@ -437,6 +430,7 @@ function reset(){
   for(const a of $('dynamic').querySelectorAll('input'))a.value='';
   if($('dynamic').children.length)empty($('custom'));
   else $('custom').querySelectorAll('.more').forEach(w=>{w.querySelector('input').value='';w.querySelector('input').hidden=false;w.querySelectorAll('select')[1].value='contains'});
+  $('dynamic').scrollLeft=0;
   onlyFav=false;searchNow(false);
 }
 $('clear').onclick=reset;
@@ -503,6 +497,7 @@ $('searchForm').onsubmit=e=>{e.preventDefault();searchNow(false,true)};
 $('deep').onclick=()=>searchNow(true,true);
 function searchNow(deep=false,move=false){
   if(!executor||editing)return;
+  sizeSearchFields();
   clearTimeout(delay);
   const qs={all:$('q').value.trim()},custom=[];
   for(const a of $('dynamic').querySelectorAll('input'))if(a.value.trim())qs[a.name]=a.value.trim();
@@ -527,7 +522,7 @@ function searchNow(deep=false,move=false){
     return;
   }
   if(counting?.expandAt!=null)stopCounting();
-  const request={src:source,maps,qs,custom,compat:$('compat').checked,exact:$('exact').checked,onlyFav,favs:onlyFav?[...favorites]:[],sheet:sheetMode,limit:sheetMode?20:pageSize,deep};
+  const request={src:source,maps,qs,custom,compat:$('compat').checked,exact:$('exact').checked,onlyFav,favs:onlyFav?[...favorites]:[],sheet:sheetMode,people:sheetMode&&!!sheetPeople(),limit:sheetMode?20:pageSize,deep};
   const key=JSON.stringify(request);
   if(waiting&&runningQuery?.worker===executor&&runningQuery.serial===serial&&runningQuery.key===key){
     if(move&&innerWidth<=760)$('results').scrollIntoView({block:'start'});
@@ -588,6 +583,7 @@ function received({data:d}){
   }
   stopBusy();
   if(d.tag==='found'){
+    mergeShortSearch(d);
     count=d.total;
     $('counter').textContent=(d.capped?'+':'')+num(count);
     $('live').textContent=count===1?'נמצאה תוצאה אחת':'נמצאו '+num(count)+' תוצאות';
@@ -621,11 +617,14 @@ function changePage(delta){
 $('next').onclick=()=>changePage(1);$('prev').onclick=()=>changePage(-1);
 function keyOf(item){return item.s+':'+item.i}
 function favButton(item){
-  const key=keyOf(item),on=favorites.has(key);
+  const members=item.members||[item],on=members.some(m=>favorites.has(keyOf(m)));
   const b=btn('','square fav'+(on?' checked':''),e=>{
     e.stopPropagation();
-    if(favorites.has(key))favorites.delete(key);else favorites.add(key);
-    storePrefs(item.s);
+    if(on){
+      for(const member of members)if(favorites.delete(keyOf(member)))storePrefs(member.s);
+    }else{
+      favorites.add(keyOf(members[0]));storePrefs(members[0].s);
+    }
     if(onlyFav)searchNow(true);else render();
     if(modal.open){const f=favButton(item);b.replaceWith(f);f.focus()}
     else if(sheet&& !onlyFav)sheetFrame.focus({preventScroll:true});
@@ -787,14 +786,21 @@ async function copyText(t){
     if(document.execCommand('copy')){a.remove();toast('הועתק ללוח')}else toast('אפשר להעתיק את הטקסט המסומן');
   }
 }
-function details(pos,selected=null,goBack=null,view=null){
-  const item=selected||rows[pos];if(!item)return;
+function details(pos,selected=null,goBack=null,view=null,member=0){
+  const group=selected||rows[pos];if(!group)return;
+  const item=group.members?.[member]||group;
   stopLinks();
-  const reopen=()=>details(pos,item,goBack,view);
+  const reopen=()=>details(pos,group,goBack,view,member);
   const r=item.row,m=maps[item.s],v=k=>value(r,m,k),meta=dbs[item.s];
   pop('פרטי רשומה');
+  if(group.members){
+    const label=el('label','sourcePicker','הצגת הפרטים לפי מקור');
+    const picker=select(group.members.map((m,i)=>[i,dbs[m.s].label]),member,'מקור הרשומה');
+    picker.onchange=()=>details(pos,group,goBack,view,Number(picker.value));
+    label.append(picker);body.append(label);
+  }
   const title=displayName(r,m)||v('place')||home(r,m)||r.find(Boolean)||'רשומה';
-  const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(item));body.append(top);
+  const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
   addLinks(item,reopen);
   if(v('booth')||v('place')||v('dest')){
     const spot=el('div','spot'),pin=el('i'),main=el('div');pin.append(icon('pin'));
@@ -896,9 +902,12 @@ function help(){
   section('תיקייה ניידת','שמרו את התוכנה, המאגרים וקובצי האינדקס יחד באותה תיקייה. התוכנה מזהה אותם בפתיחה. להעברה למחשב אחר סגרו את החלון והעתיקו את כל התיקייה.');
   section('פורמטים נתמכים','מסד SQLite רגיל בכל סיומת או ללא סיומת, חוברות Excel מסוג XLSX ו־XLS, קובצי CSV או TSV עם כותרות בשורה הראשונה, JSON של רשומות ו־vCard. הקבצים צריכים להיות ללא סיסמה. אין תקרת גודל קבועה בכלי. פתיחה של Excel,‏ JSON ו־vCard דורשת מספיק זיכרון עבור התוכן המלא.');
   section('טבלה בגלילה רציפה','הקלדה בשורה העליונה מסננת את הטבלה בכל המאגרים. אפשר לשלב בין חיפוש חופשי לכמה שדות, ולהרחיב את ״מסננים״ לשדות נוספים. איפוס מחזיר את כל הרשומות. לחצו Ctrl+F למעבר לחיפוש, ו־Esc לניקוי החיפוש החופשי.');
+  section('שדות החיפוש','אפשר לגלול בין השדות באמצעות החצים, גלגלת העכבר או משטח המגע. שדות שמכילים טקסט מתרחבים ונשארים גלויים בקצה. לחיצה על ״מסננים״ מציגה את כל השדות יחד.');
+  section('עמודות','הכפתור ״עמודות״ בתחתית הטבלה מאפשר להציג ולהסתיר טורים בחלון הנוכחי. המזהה הפנימי מוסתר כברירת מחדל. היישום מציג רק עמודות עם נתונים בתוצאות ומוסיף עמודות כשהוא מוצא בהן ערכים ברקע. בצד שמאל של השם המלא מופיע הסימון ז או נ לפי שדה המין, כשיש ערך מזוהה.');
+  section('איחוד לפי תעודת זהות','בתצוגת טבלה של כל המאגרים, רשומות ממקורות שונים עם אותה תעודת זהות יוצגו בשורה אחת לאחר סיום ההשוואה ברקע. ערכים שונים מוצגים זה מתחת לזה. בריחוף על ערך אפשר לראות מהיכן הגיע. לחצו על השורה ובחרו מקור לצפייה בפרטים המקוריים.');
   section('ניווט בטבלה','גללו למטה בין הרשומות ולצדדים בין העמודות. אפשר לגרור את קצה כותרת העמודה לשינוי רוחב, וללחוץ עליה פעמיים בקצה לאיפוס הרוחב. השתמשו בחצים וב־Enter לפתיחת רשומה או הקלידו מספר שורה למטה. Home ו־End מעבירים להתחלה ולסוף.');
   section('קבצים גדולים','מומלץ לפתוח קובץ DB ישירות ולהשאיר את הכונן מחובר. הכלי קורא אותו במקטעים בלי לשנות את המקור. גם קובצי CSV ו־ZIP נקראים בהדרגה. גודל הקבצים הניתן לעיבוד בפועל תלוי בזיכרון ובשטח הזמני הזמין.');
-  section('קרובים ושכנים','בכרטיס הרשומה בחרו סוג קשר. החיפוש מתבצע בטבלה של הרשומה בלבד. לקשרי משפחה נדרשים מזהה ייחודי ומזהי קשר תואמים באותה שיטת מספור. שמות זהים אינם יוצרים קשר. לשכנים נדרשת התאמה ביישוב, ברחוב ובמספר בית יחיד. אין בכך אישור שאנשים מתגוררים שם כיום.');
+  section('קרובים ושכנים','בכרטיס הרשומה בחרו סוג קשר. גללו ברשימה ברצף עד ההתאמה האחרונה. אחרי פתיחת פרטים, ״חזרה לרשימה״ מחזירה למיקום הקודם. החיפוש מתבצע בטבלה של הרשומה בלבד. לקשרי משפחה נדרשים מזהה ייחודי ומזהי קשר תואמים באותה שיטת מספור. שמות זהים אינם יוצרים קשר. לשכנים נדרשת התאמה ביישוב, ברחוב ובמספר בית יחיד. אין בכך אישור שאנשים מתגוררים שם כיום.');
   section('האצת קרובים ושכנים','קשרי משפחה וכתובות נכללים באינדקס אוטומטית כאשר העמודות קיימות. אם שיניתם את שיוך העמודות הכלי יתאים את האינדקס האוטומטי. כל התאמה נבדקת מול הרשומה המקורית.');
   section('שיוך עמודות','הכלי מזהה כותרות בעברית ובאנגלית. אם חסר שדה בחרו טבלה יחידה ולחצו על ״שיוך עמודות״. אפשר לסנן כל עמודה נוספת דרך ״הוספת שדה חיפוש״. לחיפוש לפי טווחי בתים משייכים את עמודות ״מבית״, ״עד בית״ ו״זוגיות״.');
   section('אינדקס אוטומטי','האינדקס נבנה לכל טבלה ברקע, ואפשר לחפש בזמן ההכנה. בגרסה הניידת קובצי ‎.agidx נשמרים בתיקיית המאגרים. האינדקס מכיל ערכי שדות ואינו מוצפן. שמרו עליו כמו על קובצי הנתונים. אם אין הרשאת כתיבה יופעל אינדקס זמני.');
@@ -950,87 +959,6 @@ function recordTitle(item){
   const m=maps[item.s];
   return displayName(item.row,m)||value(item.row,m,'place')||home(item.row,m)||'רשומה '+num(item.i+1);
 }
-function openLinks(item,kind,back,start=0){
-  stopLinks();
-  const uid=++linkToken;
-  linkState={kind,item,back,uid,start,total:0,started:performance.now()};
-  pop(relNames[kind]);
-  const note=el('div','relContext');
-  note.append(avatar(recordTitle(item),item.i));
-  const right=el('div');
-  right.append(textLine('b',recordTitle(item)),el('small',null,relNotes[kind]));
-  note.append(right);body.append(note);
-  const progress=el('div','row relstatus'),txt=el('span',null,'מחפש בטבלה הנוכחית…');
-  txt.id='relProgress';txt.setAttribute('role','status');progress.append(el('div','spinner'),txt);
-  const list=el('div','linkedList');list.id='linkList';
-  list.append(progress);body.append(list);
-  foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
-  post({op:'search',link:kind,uid,item,src:item.s,maps,deep:true,limit:8,offset:start});
-}
-function linkReply(d){
-  const state=linkState;
-  if(!state||d.uid!==state.uid||!modal.open)return;
-  const {kind,item,back,uid}=state;
-  if(d.tag==='status'){
-    const t=$('relProgress');
-    if(t)t.textContent=progressText(d);
-    return;
-  }
-  const list=$('linkList');
-  if(!list)return;
-  empty(list);
-  foot.replaceChildren(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'));
-  if(d.tag==='error'){list.append(el('p',null,d.text));return}
-  const pending=d.tag==='relPreview';
-  if(d.tag==='found'||pending){
-    state.total=d.total;
-    state.first??=d.total?performance.now()-state.started:null;
-    if(!pending){
-      const via=d.stats?.path;
-      state.method=via==='relations'?'אינדקס קשרים':via==='repeat'?'חיפוש חוזר':'סריקת הטבלה';
-      state.inspected=via==='relations'?d.stats.inspected:null;
-      state.took=performance.now()-state.started;
-    }
-  }else if(d.tag==='page')state.start=d.start;
-  if(pending){
-    const p=el('div','row kinProgress'),text=el('span',null,'החיפוש ממשיך…');
-    text.id='relProgress';text.setAttribute('role','status');
-    p.append(el('div','spinner'),text);list.append(p);
-    foot.append(btn('ביטול חיפוש','link',back));
-  }else if(state.method){
-    const label=el('small','kinTime',state.method+' · '+elapsed(state.took)+(state.inspected==null?'':' · נבדקו '+num(state.inspected)+' רשומות'));
-    if(state.first!=null)label.title='תוצאה ראשונה תוך '+elapsed(state.first);
-    list.append(label);
-  }
-  const {total,start}=state;
-  if(!total){
-    const box=el('div','notfound');
-    box.append(el('strong',null,'לא נמצאו רשומות תואמות בטבלה'),el('p',null,'הבדיקה תלויה בפרטים שתועדו בקובץ ובעמודות ששויכו.'));
-    list.append(box);
-    return;
-  }
-  const context=el('div','relmeta');
-  context.append(el('span',null,(total===1?'התאמה אחת':num(total)+' התאמות')+(pending?' בינתיים':'')),textLine('small',dbs[item.s].label));list.append(context);
-  for(const entry of d.data){
-    const m=maps[entry.s],t=recordTitle(entry);
-    const b=btn('','relcard',()=>details(-1,entry,()=>openLinks(item,kind,back,start)));
-    const info=el('div','relName');info.append(textLine('b',t));
-    const sub=home(entry.row,m);
-    if(sub&&sub!==t)info.append(textLine('small',sub));
-    b.append(avatar(t,entry.i),info,el('div','grow'),icon('left'));list.append(b);
-  }
-  if(total>8&&!pending){
-    const move=n=>{
-      if(n<0||n>=total)return;
-      post({op:'page',link:kind,uid,start:n,limit:8});
-    };
-    const prev=btn('','square outlined',()=>move(start-8),'right','קודם'),next=btn('','square outlined',()=>move(start+8),'left','הבא');
-    prev.disabled=start===0;next.disabled=start+8>=total;
-    foot.append(prev,el('span','relPage',num(start+1)+'–'+num(start+d.data.length)),next);
-  }
-  body.scrollTop=0;
-}
-
 // Backwards compatible access to copies made in older releases.
 let shelfDB,libraryToken=0;
 function openShelf(){

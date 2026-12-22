@@ -34,7 +34,7 @@ main.wrap{padding:14px 18px 0;display:flex;flex:1;min-height:0;flex-direction:co
 #layout{display:flex;flex:1;min-height:0;flex-direction:column;gap:12px;align-items:stretch}
 #filters{padding:11px 13px;flex:none;max-height:42dvh;overflow:auto}
 #searchForm{display:flex;align-items:center;flex-wrap:wrap;gap:9px}
-#quick{flex:2.8 1 230px;min-width:168px}
+#quick{flex:0 1 var(--quick-width,17rem);min-width:min(15rem,100%);max-width:100%}
 #quick .ic{color:var(--accent)}
 #q,#dynamic input{background:var(--card);border-radius:7px;height:39px;font-size:1rem;font-weight:520}
 #q{padding-inline:41px 64px}
@@ -47,14 +47,24 @@ main.wrap{padding:14px 18px 0;display:flex;flex:1;min-height:0;flex-direction:co
 #filters .actions{margin:0;order:3;display:flex;gap:6px}
 #filters .actions button{min-height:39px}
 #filters.tableFilters .actions{display:none}
-#filters:not(.show) #filterBody,#filters:not(.show) #dynamic{display:contents}
-#filters:not(.show) #filterBody>:not(#dynamic),#filters:not(.show) #dynamic>label:not(.shortcut),#filters:not(.show) .shortcut>span{display:none}
-#filters:not(.show) .shortcut{flex:1 1 105px;order:1;max-width:220px}
+#filters:not(.show) #filterBody{display:contents}
+#filters:not(.show) #filterBody>:not(#fieldStrip),#fieldStrip:has(#dynamic:empty){display:none}
+#fieldStrip{order:1;flex:1 1 240px;min-width:0;display:flex;align-items:center;gap:3px}
+#filters #fieldStrip button{padding:0;min-width:25px;height:36px;color:var(--accent)}
+#fieldStrip button:disabled{opacity:.32;cursor:default;background:transparent}
+#fieldStrip #dynamic{display:flex;flex:1;min-width:0;margin:0;gap:7px;padding:4px;overflow-x:auto;scrollbar-width:none;overscroll-behavior-x:contain}
+#dynamic label{flex:none;position:relative;width:min(100%,var(--field-width,7.5rem));background:var(--card)}
+#dynamic label>span{display:none}
+#dynamic label.filled{position:sticky;inset-inline-start:var(--before);inset-inline-end:var(--after);z-index:1;box-shadow:0 0 0 6px var(--card)}
+#dynamic .filled>span{display:block;position:absolute;inset-inline:10px;top:1px;font-size:.72rem;line-height:1.2;color:var(--accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
+#filters #dynamic .filled input{padding-block:12px 0;border-color:var(--focus)}
+#filters #dynamic label.filled:focus-within{z-index:2}
 #filters.show #filterBody{order:5;flex:1 1 100%;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;border-top:1px solid var(--line);padding-top:9px}
-#filters.show #dynamic{width:100%;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));margin:0;gap:8px 10px}
-#filters.show #dynamic .wide{grid-column:auto}
-#filters.show #dynamic label{font-size:.88rem;color:var(--muted)}
-#filters.show #dynamic input{height:35px;color:var(--ink)}
+#filters.show #fieldStrip{order:0;flex-basis:100%}
+#filters.show #dynamic,#dynamic.crowded{flex-wrap:wrap;overflow:visible}
+#filters.show #dynamic label,#dynamic.crowded label{position:relative;inset:auto}
+#dynamic.crowded label.filled{order:-1}
+#filters.show #fieldStrip button,#fieldStrip:has(.crowded) button,#fieldStrip.fits button{display:none}
 #custom:not(:empty){flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
 #filters.show #compatRow small{display:none}
 #filters.show .check{margin-top:4px;font-size:.92rem}
@@ -105,21 +115,17 @@ footer{min-height:36px;justify-content:flex-start;gap:15px;margin:0 2px;font-siz
   #files #mapping svg{width:18px;height:18px}
   .top #manage span,#diskNote:not([hidden]){display:none}
   #files{gap:5px}
-  #filters:not(.tableFilters):not(.show) .shortcut{display:none}
 }
 @media(max-width:920px){
   #files #idxManage span,#speedTime,.top #open span,#files .srcico{display:none}
-  #filters:not(.show) .shortcut:has([name=city]){display:none}
   .top button{padding:6px 7px}
-  #filters:not(.show) .shortcut{flex-basis:80px}
-  #quick{flex-basis:170px}
+  #quick{min-width:min(12rem,100%)}
   #quick kbd{display:none}
   #q{padding-inline-end:8px}
 }
 @media(max-width:790px){
   main.wrap{padding:8px 9px 0}
   header{padding:0 9px}
-  #filters:not(.show) .shortcut{display:none}
   #sheetBar{gap:4px}
   .top .brand{font-size:1.07rem;gap:5px;margin-inline-end:5px}
   .brand svg{width:29px;height:29px}
@@ -143,7 +149,20 @@ footer{min-height:36px;justify-content:flex-start;gap:15px;margin:0 2px;font-siz
   footer{min-height:25px}
 }
 .largeText #files{flex-wrap:wrap}
-.largeText #filters:not(.show) .shortcut{display:none}
 .largeText .top{height:auto;min-height:0;flex-wrap:wrap}
 .largeText #sheetBar{max-height:20vh;overflow:auto}
 .largeText #autoStatus,.largeText #diskNote{white-space:normal}
+
+@media(max-width:760px){
+  #filters #fieldStrip{order:5;flex-basis:100%}
+  #filters #quick{flex:1 1 180px}
+}
+#sheetBar #sheetColumns{padding-inline:9px;color:var(--accent);font-size:.94rem;margin-inline-end:6px}
+.columnChoices{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:6px 12px}
+#mbody .columnChoices label{display:flex;gap:8px;align-items:center;min-height:36px;cursor:pointer}
+.columnChoices input{flex:none}
+.columnChoices small{color:var(--muted);font-weight:500;font-size:.78em}
+.relationRows{position:relative;overflow:clip;overflow-anchor:none}
+.relationRow{position:absolute;left:0;right:0}
+.relationRow .relcard{height:100%;padding-block:6px}
+.relationRow .relName b,.relationRow .relName small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

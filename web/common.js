@@ -11,6 +11,7 @@ const fields={
   email:['אימייל','email','דואל','דואר אלקטרוני','כתובת אימייל','כתובת דואל','מייל','mail','e-mail address','email 1 value'],
   born:['תאריך לידה','birth_date','birthday','יום הולדת','dob','date of birth','ת לידה'],
   age:['גיל','age'],
+  gender:['מין','gender','sex','מגדר'],
   death:['תאריך פטירה','death_date','date of death'],
   booth:['מספר קלפי','קלפי','מס קלפי','מספר הקלפי','סמל קלפי','קלפי מספר','kalpi','kalpi number','ballot','ballot_number','ballot_box_number','polling station number','station number','booth','polling_station_id','kalpi_no','מספר קלפי ביישוב'],
   place:['מקום הצבעה','שם הקלפי','מקום קלפי','מקום הקלפי','שם מקום הקלפי','מקום ההצבעה','מיקום הצבעה','מיקום הקלפי','שם מקום הצבעה','מיקום קלפי','אתר הקלפי','אתר קלפי','שם אתר','מקום הקלפי שם המקום','שם מבנה','שם מוסד','מקום','polling_station','voting_place','station_name','ballot_location','kalpi_name','ballot_name','polling_place','polling_station_name'],
@@ -38,6 +39,19 @@ function infer(cols){
   return m;
 }
 function value(r,m,k){const v=r[m[k]];return v==null||/^null$/i.test(v)?'':v}
+const digits=v=>String(v||'').replace(/\D/g,'');
+// Only a mapped identity column may link people across independent tables.
+function identityNumber(raw){
+  if(!raw)return 0;
+  const text=String(raw).trim();
+  if(/^\d{1,9}$/.test(text))return Number(text);
+  if(!/^\d+(?:[\s-]+\d+)+$/.test(text))return 0;
+  const number=digits(text);
+  return number.length<=9?Number(number):0;
+}
+function hasCellValue(value){
+  return value!=null&&!/^\s*(?:null)?\s*$/i.test(value);
+}
 function parseDate(s){
   if(!s)return;
   const t=String(s).trim().split(/[T ]/)[0];
@@ -54,6 +68,12 @@ function ageOf(birth,ref=new Date()){
 function displayName(row,m){
   const get=k=>value(row,m,k);
   return get('person')||[get('first'),get('last')].filter(Boolean).join(' ');
+}
+function genderLetter(raw){
+  const v=norm(raw);
+  if(['ז','זכר','m','male'].includes(v))return 'ז';
+  if(['נ','נקבה','f','female'].includes(v))return 'נ';
+  return '';
 }
 function home(row,m){
   const v=k=>displayField(k,value(row,m,k));

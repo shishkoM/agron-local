@@ -41,22 +41,30 @@ function provideIndexSource(msg){
     if(!t||msg.id!==t.fileId||msg.label!==t.label)throw Error();
     const seed={};
     for(const key of ['file','dbFile','label','cols','count','tableName','from','expr','indices','quoted','keySQL','parts','rows'])seed[key]=t[key];
+    if(msg.probe){
+      seed.selection=msg.selection;
+      if(msg.selection)seed.anchors=t.keys;
+    }
     msg.port.postMessage(seed);
   }catch{msg.port.postMessage(null)}
   finally{msg.port.close()}
 }
-async function prepareAutomatic(msg){
+async function readSeed(port){
   const t=await new Promise((resolve,reject)=>{
-    msg.port.onmessage=e=>resolve(e.data);
-    msg.port.onmessageerror=reject;
+    port.onmessage=e=>resolve(e.data);
+    port.onmessageerror=reject;
   });
-  msg.port.close();
+  port.close();
   if(!t)problem('מקור הנתונים נסגר.');
   t.file=asFile(t.file);
   if(t.dbFile){
     t.dbFile=asFile(t.dbFile);
-    t.db=await openSQLite(t.dbFile);t.keys=new Map();t.lanes=new Map();
+    t.db=await openSQLite(t.dbFile);t.keys=t.anchors||new Map();t.lanes=new Map();
   }
+  return t;
+}
+async function prepareAutomatic(msg){
+  const t=await readSeed(msg.port);
   collections=[t];
   await buildPersistent({s:0,mapping:msg.mapping,relations:true,numeric:true});
 }

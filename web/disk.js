@@ -359,10 +359,18 @@ async function browseWindow(msg){
   for(let s=0;s<collections.length&&data.length<msg.limit;s++){
     if(msg.src>=0&&msg.src!==s)continue;
     const t=collections[s];
-    if(t.count!=null&&skip>=t.count){skip-=t.count;continue}
+    const index=msg.people&&msg.src<0?people:null;
+    const count=t.count==null?null:t.count-(index?.removed[s]||0);
+    if(count!=null&&skip>=count){skip-=count;continue}
     const length=msg.limit-data.length;
-    const rows=await portion(t,skip,t.count==null?length:Math.min(length,t.count-skip));
-    for(let i=0;i<rows.length;i++)data.push({s,i:skip+i,row:rows[i]});
+    if(index?.direct[s]){
+      data.push(...await page(index.direct[s],skip,length));
+    }else{
+      const rows=await portion(t,skip,count==null?length:Math.min(length,count-skip));
+      const items=rows.map((row,i)=>({s,i:skip+i,row}));
+      if(index)await expandPeople(items,index);
+      data.push(...items);
+    }
     if(t.count==null)break;
     skip=0;
   }

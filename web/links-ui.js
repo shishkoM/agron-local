@@ -1,0 +1,119 @@
+// One scrollbar for the entire result. Only materialize the surrounding
+// cards, including when the thumb moves straight to the last relative.
+const linkBatch=32;
+function openLinks(item,kind,back,restore=0){
+  stopLinks();
+  const uid=++linkToken;
+  linkState={kind,item,back,uid,restore,total:0,started:performance.now(),cache:new Map(),nodes:new Map()};
+  pop(relNames[kind]);
+  const note=el('div','relContext');
+  note.append(avatar(recordTitle(item),item.i));
+  const right=el('div');
+  right.append(textLine('b',recordTitle(item)),el('small',null,relNotes[kind]));
+  note.append(right);body.append(note);
+  const progress=el('div','row relstatus'),txt=el('span',null,'מחפש בטבלה הנוכחית…');
+  txt.id='relProgress';txt.setAttribute('role','status');progress.append(el('div','spinner'),txt);
+  const list=el('div','linkedList');list.id='linkList';
+  list.append(progress);body.append(list);
+  foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
+  post({op:'search',link:kind,uid,item,src:item.s,maps,deep:true,limit:linkBatch,offset:0});
+}
+function linkReply(d){
+  const state=linkState,list=$('linkList');
+  if(!state||d.uid!==state.uid||!modal.open||!list)return;
+  const {item,back}=state;
+  if(d.tag==='status'){
+    const t=$('relProgress');if(t)t.textContent=progressText(d);
+    return;
+  }
+  if(d.tag==='page'){
+    if(d.start!==state.request)return;
+    state.request=null;
+    if(!d.data.length){state.failed=true;toast('לא ניתן לקרוא את הרשומות.');return}
+    state.cache.set(d.start,d.data);
+    if(state.cache.size>6)state.cache.delete(state.cache.keys().next().value);
+    paintLinks(state);return;
+  }
+  empty(list);
+  foot.replaceChildren(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'));
+  if(d.tag==='error'){state.failed=true;list.append(el('p',null,d.text));return}
+  const pending=d.tag==='relPreview';
+  if(d.total)state.first??=performance.now()-state.started;
+  if(pending){
+    const p=el('div','row kinProgress'),text=el('span',null,'החיפוש ממשיך…');
+    text.id='relProgress';text.setAttribute('role','status');
+    p.append(el('div','spinner'),text);list.append(p);
+    foot.append(btn('ביטול חיפוש','link',back));
+  }else{
+    const via=d.stats?.path;
+    const method=via==='relations'?'אינדקס קשרים':via==='repeat'?'חיפוש חוזר':'סריקת הטבלה';
+    const label=el('small','kinTime',method+' · '+elapsed(performance.now()-state.started)+
+      (via==='relations'?' · נבדקו '+num(d.stats.inspected)+' רשומות':''));
+    if(state.first!=null)label.title='תוצאה ראשונה תוך '+elapsed(state.first);
+    list.append(label);
+  }
+  if(!d.total){
+    const box=el('div','notfound');
+    box.append(el('strong',null,'לא נמצאו רשומות תואמות בטבלה'),el('p',null,'הבדיקה תלויה בפרטים שתועדו בקובץ ובעמודות ששויכו.'));
+    list.append(box);return;
+  }
+  const context=el('div','relmeta');
+  context.append(el('span',null,(d.total===1?'התאמה אחת':num(d.total)+' התאמות')+(pending?' בינתיים':'')),textLine('small',dbs[item.s].label));
+  state.total=pending?d.data.length:d.total;
+  state.cache.set(0,d.data);state.nodes.clear();
+  const cards=state.cards=el('div','relationRows');
+  cards.setAttribute('role','list');cards.setAttribute('aria-label',relNames[state.kind]);
+  list.append(context,cards);
+  state.step=Math.max(62,Math.ceil(parseFloat(getComputedStyle(body).fontSize)*4.6));
+  state.height=Math.min(physicalLimit,state.step*state.total);
+  cards.style.height=state.height+'px';
+  if(!pending&&state.restore)body.scrollTop=state.restore;
+  paintLinks(state);
+}
+function relationCard(state,entry,n){
+  const box=el('div','relationRow');
+  box.setAttribute('role','listitem');box.setAttribute('aria-posinset',n+1);
+  box.setAttribute('aria-setsize',state.total);box.style.height=state.step+'px';
+  if(!entry){box.classList.add('pendingRow');box.setAttribute('aria-busy','true');return box}
+  const m=maps[entry.s],t=recordTitle(entry);
+  const b=btn('','relcard',()=>{
+    const restore=body.scrollTop;
+    details(-1,entry,()=>openLinks(state.item,state.kind,state.back,restore));
+  });
+  const info=el('div','relName');info.append(textLine('b',t));
+  const sub=home(entry.row,m);
+  if(sub&&sub!==t)info.append(textLine('small',sub));
+  b.title=[t,sub].filter(Boolean).join(' · ');
+  b.append(avatar(t,entry.i),info,el('div','grow'),icon('left'));box.append(b);
+  return box;
+}
+function paintLinks(state){
+  if(!state?.cards||linkState!==state||state.failed)return;
+  const {cards,step,total,height,nodes,cache}=state;
+  const physical=Math.max(0,body.getBoundingClientRect().top-cards.getBoundingClientRect().top);
+  const range=Math.max(1,height-body.clientHeight);
+  const top=physical+Math.min(1,physical/range)*(total*step-height);
+  const first=Math.max(0,Math.floor(top/step)-4),end=Math.min(total,Math.ceil((top+body.clientHeight)/step)+5);
+  for(const [n,r] of nodes)if(n<first||n>=end){r.node.remove();nodes.delete(n)}
+  let next=null;
+  for(let n=end-1;n>=first;n--){
+    const start=n-n%linkBatch,entry=cache.get(start)?.[n-start];
+    let r=nodes.get(n);
+    if(!r||r.entry!==entry){
+      r?.node.remove();
+      const node=relationCard(state,entry,n);
+      cards.insertBefore(node,next);r={node,entry};nodes.set(n,r);
+    }
+    r.node.style.top=Math.round(n*step-top+physical)+'px';
+    next=r.node;
+  }
+  if(state.request!=null)return;
+  for(let start=first-first%linkBatch;start<end;start+=linkBatch){
+    if(cache.has(start))continue;
+    state.request=start;
+    post({op:'page',link:state.kind,uid:state.uid,start,limit:linkBatch});
+    break;
+  }
+}
+body.addEventListener('scroll',()=>paintLinks(linkState),{passive:true});
+new ResizeObserver(()=>paintLinks(linkState)).observe(body);

@@ -60,3 +60,144 @@ test('desktop entrypoint, local bundle and virtual table',()=>{
   assert.equal(exe.readUInt16LE(pe+4),0x8664);
   assert.equal(exe.readUInt16LE(pe+24+68),2);
 });
+
+function peopleFixture(tables){
+  const messages=[];
+  const db=vm.createContext({TextDecoder,TextEncoder,performance,setTimeout,clearTimeout,
+    navigator:{deviceMemory:4},FileReaderSync:class{},VFS:{Base:class{}},
+    postMessage:d=>messages.push(d),collections:tables.map(t=>({...t,count:t.rows.length}))});
+  vm.runInContext(['common','disk','speed','relations','fast-index','people','columns','search','people-ui'].map(name=>read('web/'+name+'.js')).join('\n'),db);
+  db.dbs=tables;
+  db.maps=tables.map(t=>db.infer(t.cols));
+  const ids=[],starts=[],columns=db.maps.map(m=>m.number),counts=[];
+  tables.forEach(({rows},s)=>{
+    starts.push(ids.length);
+    if(columns[s]==null)return;
+    counts[s]=rows.length;
+    for(const row of rows)ids.push(db.identityNumber(row[columns[s]]));
+  });
+  const index={...db.linkPeople(Uint32Array.from(ids),starts),columns,counts};
+  db.installPeople(index);
+  const search=async (qs,options={})=>{
+    await db.search({src:-1,people:true,sheet:true,deep:true,limit:20,custom:[],maps:db.maps,qs,...options},0);
+    const found=messages.at(-1);
+    assert.equal(found.tag,'found');
+    return found;
+  };
+  return {db,index,search};
+}
+test('only mapped numeric identities link, never a name, a row key or a placeholder',async()=>{
+  for(const bad of ['',null,'000-00','-1','?','not known','0123456789','3.14'])assert.equal(ctx.identityNumber(bad),0);
+  assert.equal(ctx.identityNumber(' 012-345 678 '),12345678);
+  const {db,index}=peopleFixture([
+    {cols:['id','tz','name'],rows:[['1','12345678','Demo'],['2','','Demo'],['3','0','Demo'],['4','12345678','Demo']]},
+    {cols:['id','name'],rows:[['12345678','Demo']]},
+    {cols:['id','תעודת זהות','name'],rows:[['9','012345678','Example'],['2','','Demo'],['3','000','Demo'],['4','99999999','Demo']]}
+  ]);
+  assert.deepEqual(index.removed,[0,0,1]);
+  const items=await db.browseWindow({src:-1,people:true,start:0,limit:12});
+  assert.equal(items.length,8);
+  assert.deepEqual(Array.from(items[0].members,m=>[m.s,m.i]),[[0,0],[2,0]]);
+  assert.ok(items.slice(1).every(r=>!r.members));
+  assert.equal((await db.browseWindow({src:2,start:0,limit:12})).length,4);
+});
+test('identical and missing values collapse, distinct values and source details stay ordered',async()=>{
+  const tables=[
+    {label:'one',cols:['tz','city','phone'],rows:[['12345678','North','']]},
+    {label:'two',cols:['עיר','תז','phone'],rows:[['South','012345678','555']]},
+    {label:'three',cols:['tz','city','phone'],rows:[['012-345-678','North','555']]}
+  ];
+  const {db,search}=peopleFixture(tables);
+  const {total,data}=await search({city:'South'});
+  assert.equal(total,1);
+  const item=data[0];
+  assert.deepEqual(Array.from(item.members,m=>m.s),[0,1,2]);
+  const values=mapped=>Array.from(db.sheetValues({mapped,idx:new Map(db.maps.map((m,s)=>[s,m[mapped]]))},item),v=>v.text);
+  assert.deepEqual(values('city'),['North','South']);
+  assert.deepEqual(values('phone'),['555']);
+  assert.deepEqual(values('number'),['012345678']);
+  assert.deepEqual(Array.from(db.sheetValues({src:true},item),x=>x.text),['one','two','three']);
+  assert.equal(tables[0].rows[0][0],'12345678');
+  const fav=await search({},{onlyFav:true,favs:['0:0','1:0']});
+  assert.equal(fav.total,1);
+  assert.equal(fav.data[0].members.length,3);
+  assert.equal((await search({city:'South'},{onlyFav:true,favs:['0:0']})).total,1);
+});
+test('non-adjacent matches stay merged across windows, repeat and narrowed searches',async()=>{
+  const n=8231;
+  const table=offset=>({cols:['tz','city'],rows:Array.from({length:n},(_,j)=>[String(23000000+(offset?n-j:j)),offset?'North East':'North'])});
+  const {db,search}=peopleFixture([table(0),table(1)]);
+  const direct=await db.browseWindow({src:-1,people:true,start:n-2,limit:64});
+  assert.deepEqual(Array.from(direct,r=>[r.s,r.i,r.members?.[1].i]),[[0,n-2,2],[0,n-1,1],[1,0,undefined]]);
+  const result=await search({city:'North'});
+  assert.equal(result.total,n+1);
+  assert.equal(result.capped,false);
+  assert.equal(result.data[1].members[1].i,n-1);
+  const window=await vm.runInContext('page(results,8190,5)',db);
+  assert.deepEqual(Array.from(window,r=>r.members[1].i),[41,40,39,38,37]);
+  assert.equal((await search({city:'North'})).total,n+1);
+  assert.equal((await search({city:'North'},{sheet:false})).total,n*2);
+  assert.equal((await search({city:'North'},{src:1})).total,n);
+  const small=peopleFixture([{cols:['tz','city'],rows:[['123','North']]},{cols:['tz','city'],rows:[['0123','North East']]}]);
+  assert.equal((await small.search({city:'North'})).total,1);
+  const narrowed=await small.search({city:'North East'});
+  assert.equal(narrowed.stats.path,'narrow');
+  assert.equal(narrowed.total,1);
+  assert.equal(narrowed.data[0].members.length,2);
+});
+test('a short complete result is merged before the background reader finishes',()=>{
+  const ui=vm.createContext({sheet:{cache:new Map()},source:-1,measureSheet:()=>{},
+    dbs:[{label:'one'},{label:'two'}],maps:[{number:0},{number:1}]});
+  vm.runInContext(read('web/common.js')+'\n'+read('web/people-ui.js')+'\npeopleJob={worker:true}',ui);
+  const data=[{s:0,i:1,row:['12345678']},{s:1,i:3,row:['9','012345678']}];
+  const incomplete={data,total:30};
+  ui.mergeShortSearch(incomplete);
+  assert.equal(incomplete.total,30);
+  assert.equal(data[0].members,undefined);
+  const complete={data,total:2};
+  ui.mergeShortSearch(complete);
+  assert.equal(complete.total,1);
+  assert.equal(ui.sheet.people.lines,2);
+  const field={mapped:'number',idx:new Map([[0,0],[1,1]])};
+  assert.equal(ui.sheetValues(field,complete.data[0])[0].text,'012345678');
+});
+test('column detection includes late linked values, excludes non-matches, and treats zero as data',async()=>{
+  assert.ok(ctx.hasCellValue('0'));
+  assert.ok(ctx.hasCellValue(0));
+  for(const v of [null,undefined,'','  ',' NULL '])assert.equal(ctx.hasCellValue(v),false);
+  const a={cols:['tz','city'],rows:[['76543210','North'],['77777777','South']]};
+  const b={cols:['tz','notes'],rows:Array.from({length:5000},(_,i)=>[String(80000000+i),''])};
+  b.rows[0]=['77777777','irrelevant'];b.rows[4999]=['076543210','only at the end'];
+  const {db,search}=peopleFixture([a,b]);
+  await search({city:'North'});
+  const selection=vm.runInContext('columnSelection(results,[{s:1}]).get(1)',db);
+  const values=[];
+  for await(const {data} of db.selectedBlocks({...b,selection},[1]))values.push(...data.map(row=>row[1]));
+  assert.deepEqual(values,['only at the end']);
+});
+test('name markers use explicit gender values and omit unknown data',()=>{
+  for(const [key,letter] of [['זכר','ז'],['נקבה','נ'],['M','ז'],['Female','נ'],['',''],['unknown',''],['2','']])
+    assert.equal(ctx.genderLetter(key),letter);
+  assert.equal(ctx.infer(['first_name','מין']).gender,1);
+});
+test('the continuous relationship list can seek to the final record and back',()=>{
+  const sent=[];
+  const ui=vm.createContext({body:{clientHeight:400,addEventListener(){},getBoundingClientRect:()=>({top:0})},
+    ResizeObserver:class{observe(){}},post:d=>sent.push(d)});
+  vm.runInContext(read('web/links-ui.js'),ui);
+  ui.relationCard=()=>({style:{},remove(){}});
+  let top=0;
+  const state=ui.linkState={kind:'kids',uid:5,total:243,step:70,height:243*70,nodes:new Map(),
+    cards:{getBoundingClientRect:()=>({top:-top}),insertBefore(){}},cache:new Map([[0,Array.from({length:32},(_,i)=>({i}))]])};
+  ui.paintLinks(state);
+  assert.equal(state.nodes.get(0).entry.i,0);
+  top=state.height-ui.body.clientHeight;ui.paintLinks(state);
+  const request=sent.at(-1);
+  assert.equal(request.start,224);
+  state.cache.set(request.start,Array.from({length:19},(_,i)=>({i:i+request.start})));
+  state.request=null;ui.paintLinks(state);
+  assert.equal(state.nodes.get(242).entry.i,242);
+  assert.ok(state.nodes.size<32);
+  top=0;ui.paintLinks(state);
+  assert.equal(state.nodes.get(0).entry.i,0);
+});

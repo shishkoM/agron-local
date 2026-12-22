@@ -1,4 +1,3 @@
-const digits=v=>String(v||'').replace(/\D/g,'');
 const phone=v=>digits(v).replace(/^(?:00972|972)0?(?=\d{8,9}$)/,'0');
 function matchHouse(row,m,typed){
   const v=k=>norm(value(row,m,k)),p=v('parity'),q=norm(typed).replace(/\s/g,''),n=parseInt(q,10);
@@ -116,7 +115,7 @@ async function page(hits,offset,count){
       }
     }
   }
-  return out;
+  return hits.people?expandPeople(out,hits.people):out;
 }
 async function learnCount(s,count){
   const t=collections[s];if(!t||t.count!=null)return;
@@ -161,12 +160,16 @@ async function search(msg,token){
   let visited=0,capped=false,t=performance.now(),total=0;
   const free=!link&&!msg.custom.length&&!msg.onlyFav&&!Object.values(msg.qs).some(q=>q.trim());
   const key=free?null:queryKey(msg);
+  const grouped=msg.people&&people&&msg.sheet&&msg.src<0&&!link?personHits(people):null;
+  if(grouped&&msg.onlyFav)includeLinkedFavorites(fav,people);
+  const visible=grouped?.list||hits;
+  const visibleCount=n=>grouped?grouped.sync(hits):n;
   const cached=key&&resultCache.get(key);
   if(cached&&(!msg.deep||!cached.capped)&&(!cached.capped||!link)){
-    path='repeat';const list=cached.hits;
+    path='repeat';const list=grouped?.list||cached.hits;
     if(link)linkedResults=list;else results=list;
-    const total=Math.min(max,cached.total);
-    send({tag:'found',total,data:!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):await page(list,msg.offset||0,msg.limit),capped:cached.capped||total<cached.total});
+    const total=grouped?grouped.sync(cached.hits):Math.min(max,cached.total);
+    send({tag:'found',total,data:!grouped&&!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):await page(list,msg.offset||0,msg.limit),capped:cached.capped||!grouped&&total<cached.total});
     return;
   }
   if(canUseRelations(msg)){
@@ -219,7 +222,7 @@ async function search(msg,token){
     keepResult(key,hits,total,false,start?null:data);
     send({tag:'found',total,data,capped:false});return;
   }
-  const stream=link?null:(streaming={serial:msg.serial,token,hits,pending:[]});
+  const stream=link?null:(streaming={serial:msg.serial,token,hits:visible,pending:[]});
   let previewed=0,previewRows=[],lastPreview=0;
   async function firstRows(list,limit=msg.limit){
     if(link||msg.offset)return page(list,msg.offset||0,msg.limit);
@@ -238,15 +241,17 @@ async function search(msg,token){
   if(prior){
     path='narrow';
     const narrowed=await refine(prior,msg,max,active,hits,async n=>{
-      await publish(hits,n);
+      n=visibleCount(n);
+      await publish(visible,n);
       send({tag:'status',n:inspected,size:prior.total,hits:n,narrow:true});
       await serviceViews(stream);
     });
     if(!narrowed||!active())return;
-    results=narrowed.hits;path='narrow';inspected=prior.total;
+    const shown=visibleCount(narrowed.total);
+    results=visible;path='narrow';inspected=prior.total;
     const data=await firstRows(results);
-    keepResult(key,results,narrowed.total,narrowed.capped,data);
-    send({tag:'found',total:narrowed.total,capped:narrowed.capped,data});
+    keepResult(key,hits,narrowed.total,narrowed.capped,grouped?null:data);
+    send({tag:'found',total:shown,capped:narrowed.capped,data});
     return;
   }
   outer:for(const s of sources){
@@ -269,10 +274,11 @@ async function search(msg,token){
         if(r&&test(r,i)){
           if(total>=max){capped=true;break outer}
           hits.push({s,begin:total++,pos:i,n:1});
-          if(previewed<msg.limit)await publish(hits,total);
+          const shown=visibleCount(total);
+          if(previewed<msg.limit)await publish(visible,shown);
         }
         if(performance.now()-t>45){
-          send({tag:'status',n:total,hits:total,fav:true});await waitTick();await serviceViews(stream);t=performance.now();
+          send({tag:'status',n:total,hits:visibleCount(total),fav:true});await waitTick();await serviceViews(stream);t=performance.now();
         }
       }
       continue;
@@ -299,27 +305,41 @@ async function search(msg,token){
       }
       if(capped)break outer;
       visited+=length??data.length;
-      if(stream&&previewed<msg.limit&&total>previewed)await publish(hits,total);
+      const shown=visibleCount(total);
+      if(stream&&previewed<msg.limit&&shown>previewed)await publish(visible,shown);
       if(link&&!msg.offset&&previewed<msg.limit&&total>previewed){
         previewed=Math.min(total,msg.limit);
         send({tag:'relPreview',total,data:await page(hits,0,msg.limit)});
       }
       if(stream?.pending.length)await serviceViews(stream);
       if(performance.now()-t>45){
-        send({tag:'status',n:visited,size,hits:total});
+        send({tag:'status',n:visited,size,hits:shown});
         await waitTick();if(!active())return;await serviceViews(stream);t=performance.now();
       }
     }
     if(active()&&!capped&&table.count==null)await learnCount(s,visited-before);
   }
   if(!active())return;
-  const data=await firstRows(hits);
+  const shown=visibleCount(total);
+  const data=await firstRows(visible);
   if(!active())return;
-  if(link)linkedResults=hits;else results=hits;
-  keepResult(key,hits,total,capped,msg.offset?null:data);
-  send({tag:'found',total,data,capped});
+  if(link)linkedResults=hits;else results=visible;
+  keepResult(key,hits,total,capped,msg.offset||grouped?null:data);
+  send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
+  if(msg.op==='columnSeeds')return columnSeeds(msg);
+  if(msg.op==='checkColumns')return checkColumns(msg);
+  if(msg.op==='buildPeople')return buildPeople(msg);
+  if(msg.op==='installPeople'){
+    installPeople(msg.index);
+    if(people)for(const [s,n] of people.counts.entries()){
+      if(n==null)continue;
+      if(msg.anchors?.[s])for(const [pos,key] of msg.anchors[s])collections[s].keys.set(pos,key);
+      await learnCount(s,n);
+    }
+    return;
+  }
   if(msg.op==='autoBuild')return prepareAutomatic(msg);
   if(msg.op==='autoAttach'){
     const {token,s,profile,persistent}=msg;
@@ -358,6 +378,7 @@ async function process(msg,token){
   if(msg.op==='inspect')return inspectArchives(msg.files);
   if(msg.op==='streamDB')return streamDB(msg.file,msg.entry,msg.compare);
   if(msg.op==='open')await importFiles(msg.files);
+  if(msg.op==='append'||msg.op==='remove')installPeople(null);
   if(msg.op==='append'){warnings=[];results=[];linkedResults=[];await importFiles(msg.files)}
   if(msg.op==='remove'){
     results=[];linkedResults=[];csvCache=null;
