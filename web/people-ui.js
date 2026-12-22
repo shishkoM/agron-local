@@ -1,6 +1,27 @@
 // Keep browsing and filtering available while a separate reader matches IDs.
 // The UI keeps counts only. Transfer the linked positions to the search worker.
-let peopleJob=null;
+let peopleJob=null,peopleFiles=[];
+function peopleStatus(){
+  if(!peopleJob)return '';
+  if(peopleJob.worker)return 'בודק איחוד רשומות';
+  if(peopleJob.fromSaved)return 'איחוד הרשומות נטען מהאינדקס';
+  if(peopleJob.persistent==null)return 'שומר את אינדקס האיחוד';
+  return peopleJob.persistent?'אינדקס האיחוד נשמר':'איחוד זמני. לא ניתן לשמור את אינדקס האיחוד בתיקייה או בדפדפן.';
+}
+async function savePositions(job,file,files){
+  try{
+    if(!file)throw Error();
+    if(job.slot!=null){
+      const res=await fetch(localBase+'save?i='+job.slot,{method:'POST',headers:{'X-Index':'agron-v10'},body:file});
+      if(!res.ok)throw Error();
+      const saved=await res.json();
+      if(saved.size!==file.size)throw Error();
+      files.unshift({...saved,localBase});
+    }else await indexStorage(job.storage,'put',file);
+    job.persistent=true;
+  }catch{job.persistent=false}
+
+}
 function sheetPeople(){return source<0?peopleJob?.summary:null}
 function stopPeople(){
   peopleJob?.worker?.terminate();
@@ -12,7 +33,10 @@ function preparePeople(){
   if(peopleJob?.summary)post({op:'installPeople',index:null});
   stopPeople();
   if(columns.filter(c=>c!=null).length<2)return;
-  const job=peopleJob={tables:dbs,key};
+  const sources=dbs.filter((t,s)=>columns[s]!=null);
+  const slot=sources.every(t=>t.slot!=null)?sources[0].slot:null;
+  const storage=JSON.stringify(['people',columns,sources.map(t=>[t.label,t.fileSize])]);
+  const job=peopleJob={tables:dbs,key,slot,storage};
   const fail=()=>{
     if(job!==peopleJob)return;
     stopPeople();schedulePaint(sheet);
@@ -26,8 +50,11 @@ function preparePeople(){
       if(d.tag==='error')return fail();
       if(d.tag!=='peopleReady')return;
       worker.terminate();job.worker=null;
+      if(d.fromSaved)job.fromSaved=job.persistent=true;
+      else savePositions(job,d.file,peopleFiles).then(()=>{if(job===peopleJob)refreshIndexButton()});
+      refreshIndexButton();
       const {lines,removed}=d.index;
-      if(lines===1){schedulePaint(sheet);return}
+      if(lines===1){if(sheet)resumeOrder(sheet);schedulePaint(sheet);return}
       executor.postMessage({op:'installPeople',anchors:d.anchors,index:{...d.index,columns,counts:d.counts}},[d.index.next.buffer]);
       job.summary={lines,removed};
       if(!sheet||source>=0)return;
@@ -44,7 +71,11 @@ function preparePeople(){
       executor.postMessage({op:'autoSeed',s,id:t.fileId,label:t.label,port:port2},[port2]);
       return port1;
     });
-    worker.postMessage({op:'buildPeople',ports,columns},ports.filter(Boolean));
+    const start=files=>{
+      if(job===peopleJob)worker.postMessage({op:'buildPeople',ports,columns,files},ports.filter(Boolean));
+    };
+    if(slot!=null)start(peopleFiles);
+    else indexStorage(storage).then(f=>start(f?[f]:[]),()=>start([]));
   }catch{fail()}
 }
 // A complete short search can be folded immediately, even before the

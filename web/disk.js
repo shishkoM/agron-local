@@ -141,10 +141,11 @@ async function dbPage(t,pos,n){
   // With unique integer rowids, this boundary difference proves that the
   // entire interval is gap-free. Otherwise retain the explicit offset.
   if(t.keySQL&&key!=null&&pos>start&&pos<start+batchSize){
-    const next=t.keys.get(start+batchSize);
-    if(Number.isSafeInteger(next)&&Number.isSafeInteger(key)&&next-key===batchSize){
+    const end=Math.min(start+batchSize,t.count==null?Infinity:t.count-1);
+    const next=t.keys.get(end);
+    if(Number.isSafeInteger(next)&&Number.isSafeInteger(key)&&next-key===end-start){
       key+=pos-start;start=pos;
-    }else if(typeof key==='bigint'&&typeof next==='bigint'&&next-key===BigInt(batchSize)){
+    }else if(typeof key==='bigint'&&typeof next==='bigint'&&next-key===BigInt(end-start)){
       key+=BigInt(pos-start);start=pos;
     }
   }

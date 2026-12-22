@@ -295,6 +295,7 @@ function showSize(){
   action.textContent=counting?'ביטול ספירה':'ספירת רשומות';
   action.classList.toggle('running',!!counting);
   if(sheet?.direct)updateExtent();
+  else if(sheet)resumeOrder(sheet);
   action.title=counting?'סופר רשומות ברקע. לחיצה תבטל את הספירה.':'ספירת כל השורות בלי לשנות את מסנני החיפוש';
 }
 function stopCounting(){
@@ -489,7 +490,7 @@ function queue(){
   if(counting?.expandAt!=null)stopCounting();
   if(waiting){serial++;runningQuery=null;post({op:'cancel'})}
   const instant=demo||!!sourceCount()&&sourceCount()<=45000||dbs.every((d,i)=>source>=0&&source!==i||d.accelerated);
-  delay=setTimeout(()=>searchNow(false),instant?32:82);
+  delay=setTimeout(()=>searchNow(false),instant?16:65);
 }
 $('searchForm').oninput=queue;
 $('searchForm').onchange=e=>{if(e.target.tagName==='SELECT'||e.target.type==='checkbox')queue()};
@@ -545,6 +546,7 @@ $('cancel').onclick=()=>{
   $('live').textContent='החיפוש בוטל';noRows('החיפוש בוטל','אפשר לשנות את שדות החיפוש או להפעיל שוב.',false);
 };
 function received({data:d}){
+  if(d.tag?.startsWith('order')){orderReply(d);return}
   if(d.tag==='autoReady'){automaticReply(d);return}
   if(d.tag?.startsWith('index')){receiveIndex(d);return}
   if(d.tag==='exactCount'){if(!editing)learnTotal(d);return}
@@ -700,7 +702,7 @@ function render(preview=false){
   if(sheetMode&&(sheet||rows.length)){
     if(!sheet)createSheet(false);
     else if(!sheet.direct){
-      if(!index)sheet.seed=rows.slice();
+      if(!index&&!sheet.sorted)sheet.seed=rows.slice();
       updateExtent();
       if(!preview)repaintSheet();
     }else repaintSheet();

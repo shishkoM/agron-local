@@ -248,7 +248,7 @@ async function importFiles(files){
   const side=[];
   for(const input of files){
     const file=asFile(input);
-    if(/\.agidx$/i.test(file.name)){side.push(file);continue}
+    if(/\.agidx$/i.test(file.name)){if(!/^agron-(?:people|order)-/i.test(file.name))side.push(file);continue}
     progress(file.name);
     const offset=collections.length;
     try{await load(file.name,file);await stamp(file,offset)}

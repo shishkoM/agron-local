@@ -40,10 +40,17 @@ function checkColumns(v){
     for(const f of missing){
       const i=f.idx.get(s);
       const ids=f.mapped==='person'?[i,maps[s].first,maps[s].last]:[i];
-      for(const id of ids)if(id!=null&&!t.emptyColumns?.has(id))fields.push([id,f.key]);
+      for(const id of ids){
+        if(id==null||t.emptyColumns?.has(id))continue;
+        const populated=t.accelerated?.populated?.[id];
+        if(populated===false)continue;
+        if(v.direct&&populated)v.present.add(f.key);
+        else fields.push([id,f.key]);
+      }
     }
     if(fields.length)sources.push({s,fields,id:t.fileId,label:t.label});
   }
+  refreshColumns(v);
   if(!sources.length)return;
   const fail=()=>{
     stopColumnCheck(v);

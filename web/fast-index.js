@@ -52,13 +52,59 @@ class PostingGroup{
     return storeCompact(this,out,n);
   }
 }
+// Keep a leading 1 before the original digits. This preserves the difference
+// between a typed prefix and numeric equality with optional leading zeros.
+const idStride=524288,idPageSize=4096;
+function numberRanges(q,prefix){
+  const ranges=[];
+  for(let length=1,base=10;length<=9;length++,base*=10){
+    if(+q<base)ranges.push([base+(+q),base+(+q)]);
+    if(prefix&&q.length<=length){
+      const factor=10**(length-q.length);
+      ranges.push([base+q*factor,base+(+q+1)*factor-1]);
+    }
+  }
+  return ranges;
+}
+function lookupNumbers(idx,states,ranges){
+  const jobs=[];
+  for(const state of states){
+    const {seg}=state;
+    for(const part of seg.numbers){
+      if(!ranges.some(([a,b])=>a<=part.max&&b>=part.min))continue;
+      const apply=values=>{
+        for(const v of values){
+          const key=Math.floor(v/idStride);
+          if(!ranges.some(([a,b])=>key>=a&&key<=b))continue;
+          const row=v%idStride;
+          checkIndex(Number.isInteger(row)&&row>=0&&row<seg.n);
+          state.mask??=new Uint32Array(Math.ceil(seg.n/32));
+          state.mask[row>>>5]|=1<<(row&31);
+        }
+      };
+      if(idx.cache.has(part))apply(idx.cache.get(part).values);
+      else jobs.push({at:part.at,n:part.len,apply:bytes=>{
+        checkIndex(indexCheck(bytes)===part.crc);
+        const values=new Float64Array(bytes.buffer);
+        keepDirectory(idx,part,{values,weight:bytes.length});apply(values);
+      }});
+    }
+  }
+  gatherRanges(idx.file,jobs);
+  for(const state of states)if(!state.mask)state.none=true;
+}
 class IndexSegment{
-  constructor(start,ids,numeric,relations,linksOnly,phoneColumn){
+  constructor(start,ids,numeric,relations,linksOnly,phoneColumn,mapping){
     this.phoneColumn=phoneColumn;
     this.links=relations?new RelationBuilder(relations):null;
     this.linksOnly=linksOnly;
     this.start=start;this.n=0;this.memory=0;this.groups=new Map();
     if(linksOnly)return;
+    this.mapping=mapping;
+    if(mapping.number!=null)this.identities=[];
+    if(nameMapping(mapping).some(i=>i!=null)){
+      this.names=new PostingGroup(-3,this);this.groups.set(-3,this.names);
+    }
     this.words=new PostingGroup(-1,this);this.groups.set(-1,this.words);
     if(numeric){this.numbers=new PostingGroup(-2,this);this.groups.set(-2,this.numbers)}
     this.fields=[];
@@ -85,6 +131,17 @@ class IndexSegment{
       const i=this.n++;
       if(this.links)this.links.addRow(row,i);
       if(this.linksOnly)continue;
+      if(this.names){
+        const name=norm(displayName(row,this.mapping));
+        if(name)for(const token of name.split(' '))this.names.add(token,i);
+      }
+      if(this.identities){
+        const text=norm(value(row,this.mapping,'number'));
+        if(/^\d{1,9}$/.test(text)){
+          this.identities.push(Number('1'+text)*idStride+i);
+          this.memory+=12;
+        }else if(text)this.identities=null; // Keep the generic verifier for formatted IDs.
+      }
       for(let j=0;j<nCols;j++){
         const raw=row[j]||'',v=indexNormalize(raw);
         this.fields[j]?.add(v,i);
@@ -104,6 +161,16 @@ class IndexSegment{
       const part=await g.store(out,this.n);
       if(part)desc.parts[tag]=part;
     }
+    if(this.identities){
+      const values=Float64Array.from(this.identities).sort(),bytes=new Uint8Array(values.buffer);
+      desc.numbers=[];
+      for(let i=0;i<values.length;i+=idPageSize){
+        const end=Math.min(values.length,i+idPageSize),p=bytes.subarray(i*8,end*8);
+        desc.numbers.push({at:out.size+i*8,len:p.length,crc:indexCheck(p),
+          min:Math.floor(values[i]/idStride),max:Math.floor(values[end-1]/idStride)});
+      }
+      if(bytes.length)await out.write(bytes);
+    }
     if(this.links)desc.links=await this.links.store(out);
     return desc;
   }
@@ -115,7 +182,7 @@ async function buildPersistent(msg){
   const t=collections[msg.s],job=writingIndex={cancelled:false,ack:null};
   let total=0,segment,stamp=0;
   const begin=performance.now();
-  const out={size:0,lex:[],shared:new Map(),async write(data){
+  const out={size:0,lex:[],linkDirs:[],shared:new Map(),async write(data){
     checkBuild(job);this.size+=data.byteLength;
     await new Promise(resolve=>{
       job.ack=resolve;
@@ -137,13 +204,20 @@ async function buildPersistent(msg){
     const relations=msg.relations===false?null:linkMapping(msg.mapping);
     const linksOnly=!!msg.linksOnly&&!!relations;
     const meta={version:2,identity,total:0,segments:[],keys:[],numeric:!!msg.numeric&&!linksOnly,ids:linksOnly?[]:ids,lex:out.lex,relations,linksOnly,phoneColumn:msg.mapping.phone??null};
+    meta.nameColumns=nameMapping(msg.mapping);
+    meta.numberColumn=msg.mapping.number??null;
+    meta.populated=t.cols.map(()=>false);
+    const unseen=new Set(t.cols.keys());
     await out.write(idxEncoder.encode(indexMagic));
     let last=0;
     const raw={qs:{},custom:[],building:true};
     for await(const {data,pos} of searchBlocks(t,null,raw,{},true)){
       checkBuild(job);
       if(!data||pos!==total)problem('הקריאה נקטעה לפני סיום הטבלה.');
-      if(!segment)segment=new IndexSegment(pos,meta.ids,meta.numeric,relations,linksOnly,meta.phoneColumn);
+      for(const col of unseen)if(data.some(row=>hasCellValue(row[col]))){
+        meta.populated[col]=true;unseen.delete(col);
+      }
+      if(!segment)segment=new IndexSegment(pos,meta.ids,meta.numeric,relations,linksOnly,meta.phoneColumn,msg.mapping);
       segment.append(data,t.cols.length);total+=data.length;
       if(segment.n>=524288||segment.memory+(segment.links?.total||0)*8>121*1048576){
         meta.segments.push(await segment.store(out));segment=null;
@@ -151,9 +225,15 @@ async function buildPersistent(msg){
       if(performance.now()-last>75){report();await waitTick();last=performance.now()}
     }
     if(segment)meta.segments.push(await segment.store(out));
+    meta.linkDirs=await storeLinkDirs(out);
     if(t.count!=null&&total!==t.count||await indexIdentity(t)!==identity)problem('הקובץ השתנה במהלך ההכנה. פתחו אותו מחדש.');
     meta.total=total;
     if(t.keys)for(const [pos,id] of t.keys)if(pos%batchSize===0&&pos<total)meta.keys.push([pos,String(id)]);
+    // A final anchor also proves whether the last partial block has gaps.
+    if(t.keySQL&&total&&(total-1)%batchSize){
+      const [[lastKey]]=await query(t.db,'SELECT '+t.keySQL+t.from+' ORDER BY '+t.keySQL+' DESC LIMIT 1');
+      meta.keys.push([total-1,String(lastKey)]);
+    }
     const doc=idxEncoder.encode(JSON.stringify(meta)),tail=new Uint8Array(16);
     const dv=new DataView(tail.buffer);dv.setUint32(0,doc.length,true);dv.setUint32(4,indexCheck(doc),true);
     tail.set(idxEncoder.encode(indexMagic),8);
@@ -172,7 +252,7 @@ function indexSlice(file,start,n){
   checkIndex(Number.isSafeInteger(start)&&Number.isSafeInteger(n)&&n>=0&&start>=0&&start+n<=file.size);
   const b=readBytes(file,start,start+n);checkIndex(b.byteLength===n);return b;
 }
-function readIndex(file){
+function indexHeader(file){
   checkIndex(file.size>=24);
   const tail=indexSlice(file,file.size-16,16),dv=new DataView(tail.buffer);
   checkIndex(idxDecoder.decode(tail.subarray(8))===indexMagic&&idxDecoder.decode(indexSlice(file,0,8))===indexMagic);
@@ -180,7 +260,10 @@ function readIndex(file){
   checkIndex(n>0&&n<128*1048576);
   const doc=indexSlice(file,end,n);
   checkIndex(indexCheck(doc)===dv.getUint32(4,true));
-  const meta=JSON.parse(idxDecoder.decode(doc));
+  return {meta:JSON.parse(idxDecoder.decode(doc)),end};
+}
+function readIndex(file){
+  const {meta,end}=indexHeader(file);
   checkIndex((meta.version===idxVersion||meta.version===2)&&Array.isArray(meta.segments)&&Array.isArray(meta.ids)&&Array.isArray(meta.keys));
   const blocks=[];
   if(meta.version===2){
@@ -190,7 +273,13 @@ function readIndex(file){
       blocks.push(lex);
     }
   }
-  let pos=0,at=8;
+  if(meta.linkDirs){
+    const p=meta.linkDirs;
+    checkIndex(!p.info&&Number.isInteger(p.count)&&p.count>0&&p.count<=meta.segments.length&&
+      p.len===8192/linkWidth*p.count*linkStride*4&&Array.isArray(p.crc)&&p.crc.length===8192/linkWidth);
+    blocks.push(p);
+  }
+  let pos=0,at=8,dirs=0;
   for(const seg of meta.segments){
     checkIndex(seg.start===pos&&Number.isSafeInteger(seg.n)&&seg.n>0&&seg.n<=524288);
     pos+=seg.n;
@@ -200,8 +289,17 @@ function readIndex(file){
       else checkIndex(p.lex==null&&p.info>p.size*8);
       blocks.push(p);
     }
+    if(seg.numbers){
+      checkIndex(Array.isArray(seg.numbers));
+      for(const p of seg.numbers){
+        checkIndex(!p.info&&p.len%8===0&&p.len<=8*idPageSize&&Number.isInteger(p.min)&&Number.isInteger(p.max)&&p.min<=p.max);
+        blocks.push(p);
+      }
+    }
     if(seg.links){
-      checkIndex(meta.version===2&&meta.relations&&Number.isInteger(seg.links.info)&&seg.links.info>0);
+      checkIndex(meta.version===2&&meta.relations&&Number.isInteger(seg.links.info));
+      if(seg.links.dir!=null)checkIndex(seg.links.info===0&&seg.links.dir===dirs++);
+      else checkIndex(seg.links.info>0);
       blocks.push(seg.links);
     }
   }
@@ -209,18 +307,19 @@ function readIndex(file){
     checkIndex(part.at===at&&Number.isSafeInteger(part.len)&&part.len>0);
     at+=part.len+(part.info||0);
   }
-  checkIndex(at===end&&pos===meta.total);
+  checkIndex(at===end&&pos===meta.total&&dirs===(meta.linkDirs?.count||0));
   return meta;
 }
 function describeIndex({file,meta,automatic,persistent,profile}){
-  let relationsSize=0,numericSize=0;
+  let relationsSize=meta.linkDirs?.len||0,numericSize=0;
   for(const segment of meta.segments){
     const numeric=segment.parts[-2],links=segment.links;
     if(links)relationsSize+=links.info+links.len;
     if(numeric)numericSize+=numeric.info+numeric.len;
+    for(const part of segment.numbers||[])numericSize+=part.len;
   }
   return {size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
-    linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
+    nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
 async function attachIndex(file,only=-1,extra={},identities=null){
   file=asFile(file);
@@ -229,13 +328,17 @@ async function attachIndex(file,only=-1,extra={},identities=null){
     if(only>=0&&i!==only)continue;
     const t=collections[i];
     if(!t.file||t.count!=null&&t.count!==meta.total)continue;
-    if(identities&&t.indexFile&&extra.automatic)continue;
+    if(identities&&t.indexFile&&extra.automatic){
+      const current=t.indexFile.meta;
+      if(current.populated&&(t.indexFile.automatic||!hasFamily(meta.relations||{})||hasFamily(current.relations||{}))||!meta.populated)continue;
+    }
     let identity=identities?.get(t);
     if(!identity){
       identity=await indexIdentity(t);
       identities?.set(t,identity);
     }
     if(identity!==meta.identity)continue;
+    if(meta.populated!=null)checkIndex(Array.isArray(meta.populated)&&meta.populated.length===t.cols.length&&meta.populated.every(b=>typeof b==='boolean'));
     const keys=new Map();
     for(const [pos,k] of meta.keys){
       checkIndex(Number.isSafeInteger(pos)&&pos>=0&&pos<meta.total&&/^-?\d{1,20}$/.test(k));
@@ -336,6 +439,7 @@ function persistentPlan(t,msg,m){
   if(!t.indexFile||t.indexFile.meta.linksOnly||msg.link||msg.onlyFav||msg.building)return null;
   const {meta}=t.indexFile;
   const required=[],tests=[],seen=new Set();
+  let ranges;
   const fragments=(q,telephone=false)=>{
     const words=q.match(idxWordPattern)||[];
     for(const w of words)if(!seen.has(w)){
@@ -359,6 +463,15 @@ function persistentPlan(t,msg,m){
       continue;
     }
     const id=m[k];
+    if(k==='number'&&id!=null&&id===meta.numberColumn&&/^\d{1,9}$/.test(q)&&meta.segments.every(seg=>seg.numbers)){
+      ranges=numberRanges(q,msg.compat&&!msg.exact);continue;
+    }
+    if(k==='person'&&meta.nameColumns&&nameMapping(m).every((v,i)=>v===meta.nameColumns[i])){
+      const terms=q.split(' ');
+      for(const term of new Set(terms))required.push({group:-3,match:token=>token.includes(term)});
+      if(msg.exact||terms.length>1)tests.push({verify:true});
+      continue;
+    }
     const simple=!['age','phone','number','booth','house'].includes(k)&&!(k==='person'&&(m.first!=null||m.last!=null));
     const regularHouse=k==='house'&&m.parity==null&&m.min==null&&m.max==null;
     if(meta.ids.includes(id)&&(simple||regularHouse||k==='booth')&&!'null'.includes(q)){
@@ -371,7 +484,7 @@ function persistentPlan(t,msg,m){
       tests.push({group:id,match:pred,backup:simple?q:null});
     }else{
       tests.push({verify:true});
-      if(simple)fragments(q);
+      if(simple||k==='person')fragments(q);
       else if(k==='phone'&&phone(q))fragments(digits(q),true);
       else if(k==='number'||k==='booth')fragments(q.replace(/^0+/,''));
     }
@@ -384,8 +497,8 @@ function persistentPlan(t,msg,m){
       tests.push({verify:true});if(c.op!=='blank'&&c.op!=='exclude')fragments(q);
     }
   }
-  if(!required.length&&!tests.some(x=>!x.verify))return null;
-  return {required,tests};
+  if(!ranges&&!required.length&&!tests.some(x=>!x.verify))return null;
+  return {required,tests,ranges};
 }
 function intersectBatch(idx,segments,plan){
   const states=segments.map(seg=>({seg,verify:false,mask:null,none:false}));
@@ -402,6 +515,7 @@ function intersectBatch(idx,segments,plan){
       if(!any)state.none=true;
     }
   }
+  if(plan.ranges)lookupNumbers(idx,states,plan.ranges);
   for(const q of plan.required)filter(states.filter(s=>!s.none),q);
   for(const q of plan.tests){
     const available=[],fallback=[];
@@ -472,7 +586,7 @@ async function* indexedBlocks(t,plan){
     for(let k=0;k<segments.length;k++){
       if(k===until){
         base=k;
-        until=Math.min(segments.length,k+(k?12:1));
+        until=Math.min(segments.length,k+(plan.ranges?32:k?12:1));
         batch=intersectBatch(idx,segments.slice(k,until),plan);
       }
       const {seg,mask,verify,none}=batch[k-base];

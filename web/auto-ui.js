@@ -30,10 +30,11 @@ async function indexStorage(key,op='get',value){
 function mappedFields(m){
   return [...new Set(['first','last','person','city','street','house','booth','place','address','dest'].map(k=>m[k]).filter(k=>k!=null))].sort((a,b)=>a-b);
 }
-const mapProfile=m=>JSON.stringify([mappedFields(m),linkMapping(m),m.phone??null]);
+const mapProfile=m=>JSON.stringify([mappedFields(m),linkMapping(m),m.phone??null,
+  m.number??null,nameMapping(m)]);
 function matchesProfile(a,m){
-  return a?.version===2&&a.numeric&&!a.linksOnly&&
-    JSON.stringify([a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null])===mapProfile(m);
+  return a?.version===2&&a.populated&&a.numeric&&!a.linksOnly&&
+    JSON.stringify([a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null,a.numberColumn??null,a.nameColumns])===mapProfile(m);
 }
 function autoKey(t){return JSON.stringify([t.fileId,t.label,t.signature])}
 function stopAutomatic(clear=false){
@@ -60,11 +61,16 @@ function nextAutomatic(){
     if(autoJob.pendingFile)attachAutomatic(autoJob);
     return;
   }
-  const s=dbs.findIndex((t,i)=>{
+  const pending=(t,i)=>{
     const key=autoKey(t),a=t.accelerated;
     if(manualOnly.has(key)||autoFailures.has(key))return false;
-    return !a||((a.automatic||a.version===1)&&!matchesProfile(a,maps[i]));
-  });
+    if(!a)return true;
+    const missingFamily=hasFamily(maps[i])&&!sameLinkMap(a.relations,maps[i],false);
+    return (!a.populated||a.automatic||missingFamily)&&!matchesProfile(a,maps[i]);
+  };
+  // Prepare tables with missing family links before upgrading other indexes.
+  let s=dbs.findIndex((t,i)=>hasFamily(maps[i])&&!sameLinkMap(t.accelerated?.relations,maps[i],false)&&pending(t,i));
+  if(s<0)s=dbs.findIndex(pending);
   if(s<0){refreshIndexButton();return}
   const t=dbs[s],j=autoJob={owner:executor,key:autoKey(t),profile:mapProfile(maps[s]),token:++autoToken,
     label:t.label,id:t.fileId,slot:t.slot,signature:t.signature,total:0,phase:'lookup',pieces:[]};
@@ -128,12 +134,21 @@ async function finishAutomatic(j,d){
 function attachAutomatic(j){
   if(editing||!validAuto(j)||!j.pendingFile||j.phase==='attach')return;
   j.phase='attach';refreshIndexButton();
+  if(linkState&&!linkState.indexed&&!linkState.done&&!linkState.failed&&linkState.item.s===autoSource(j)){
+    // A scan can otherwise keep the newly built index queued behind it.
+    j.interrupted=linkState;post({op:'cancelLink'});
+  }
   post({op:'autoAttach',s:autoSource(j),id:j.id,label:j.label,file:j.pendingFile,
     profile:j.profile,persistent:j.persistent,token:j.token});
 }
 function automaticReply(d){
   const j=autoJob;
   if(!j||j.token!==d.token||!validAuto(j))return;
+  if(j.interrupted&&linkState===j.interrupted&&modal.open){
+    const {item,kind,back,restore}=linkState;
+    if(!d.failed)dbs[item.s].accelerated=d.accelerated;
+    openLinks(item,kind,back,restore);
+  }
   if(d.failed){
     if(j.fromSaved){buildAutomatic(j);return}
     autoFailed(j);return;
@@ -152,7 +167,7 @@ function automaticMessage(){
   const done=items.filter(t=>t.accelerated).length;
   if(autoJob&&(source<0||source===autoSource(autoJob))){
     const j=autoJob,s=autoSource(j);
-    const suffix=items.length>1?' · '+num(done+1)+' מתוך '+num(items.length):'';
+    const suffix=items.length>1?' · '+num(Math.min(items.length,done+1))+' מתוך '+num(items.length):'';
     const detail=j.phase==='build'&&j.total?' · '+num(j.total)+' רשומות':'';
     const step=j.phase==='lookup'?'בודק אינדקס':j.phase==='build'?'מכין אינדקס ברקע':j.phase==='save'?'שומר אינדקס':'מפעיל אינדקס';
     return step+suffix+' · '+(dbs[s]?.label||j.label)+detail+' · אפשר לחפש כעת';
@@ -160,14 +175,17 @@ function automaticMessage(){
   if(items.some(t=>autoFailures.has(autoKey(t))))return 'הכנת חלק מהאינדקסים נכשלה. החיפוש במקורות אלה ימשיך בסריקה.';
   if(items.some(t=>t.accelerated?.automatic&&!t.accelerated.persistent))return 'אינדקס זמני פעיל. השמירה לא הצליחה ולכן האינדקס ייבנה שוב בפתיחה הבאה.';
   if(!items.some(t=>t.accelerated?.automatic))return '';
-  if(items.some(t=>t.slot!=null))return 'האינדקסים המקומיים מוכנים. להעברה למחשב אחר העתיקו את כל התיקייה, כולל קובצי ‎.agidx.';
+  if(items.some(t=>t.slot!=null))return 'האינדקסים המקומיים מוכנים. להעברה למחשב אחר העתיקו את כל התיקייה, כולל תיקיית Indexes.';
   return 'האינדקס הדחוס זמין בחלון זה. לשימוש חוזר אוטומטי הניחו את המאגר ליד התוכנה לפני הפעלתה.';
 }
 async function openLocalFolder(){
   try{
     const r=await fetch(localBase+'files',{cache:'no-store'});
     if(!r.ok)throw Error();
-    const files=(await r.json()).map(f=>({...f,localBase}));
+    const items=(await r.json()).map(f=>({...f,localBase}));
+    peopleFiles=items.filter(f=>/^agron-people-.*\.agidx$/i.test(f.name)).sort((a,b)=>b.lastModified-a.lastModified);
+    orderFiles=items.filter(f=>/^agron-order-.*\.agidx$/i.test(f.name)).sort((a,b)=>b.lastModified-a.lastModified);
+    const files=items.filter(f=>!/^agron-(?:people|order)-.*\.agidx$/i.test(f.name));
     if(files.some(f=>!f.name.toLowerCase().endsWith('.agidx'))){
       load(files);return;
     }

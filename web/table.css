@@ -83,3 +83,9 @@ body.tableExpanded{overflow:hidden}
 #sheetBody .stCell.markedName{padding-inline-end:2em}
 .nameMark{position:absolute;left:.65em;top:50%;transform:translateY(-50%);font-size:.78em;font-weight:700;color:var(--muted);line-height:1.5;text-align:center}
 .nameMark span{display:block}
+
+#sheetHead [aria-sort]{cursor:pointer;user-select:none}
+#sheetHead [aria-sort]:hover,#sheetHead [aria-sort]:focus-visible,
+#sheetHead [aria-sort=ascending],#sheetHead [aria-sort=descending]{color:var(--accent);background:var(--accentbg)}
+#sheetHead [aria-sort]:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+#sheetHead .sortDirection{flex:none;padding-inline-start:.35em;font-size:1.15em;line-height:1}

@@ -10,10 +10,11 @@ function queryKey(msg){
   if(msg.onlyFav)return null;
   return JSON.stringify([msg.src,msg.qs,msg.custom,msg.exact,msg.compat,msg.maps,msg.link,msg.item?.i,new Date().toDateString()]);
 }
-function keepResult(key,hits,total,capped,first){
+function keepResult(key,hits,total,capped,first,group=null){
   if(!key)return;
   // Reuse completed full searches too. Bound the retained offsets by bytes, not match count.
-  const weight=hits.reduce((size,b)=>size+192+(b.offsets?.byteLength||0),256);
+  const bytes=list=>list.reduce((size,b)=>size+192+(b.offsets?.byteLength||0),256);
+  const weight=bytes(hits)+(group?bytes(group.list):0);
   const budget=(navigator.deviceMemory>=8?24:12)*1048576;
   if(weight>budget)return;
   resultCache.delete(key);
@@ -26,7 +27,8 @@ function keepResult(key,hits,total,capped,first){
   }
   // Keep the displayed page as well as the offsets. This prevents another drive seek on repeats.
   if(first&&first.reduce((n,x)=>n+x.row.reduce((m,v)=>m+v.length,0),0)>65536)first=null;
-  resultCache.set(key,{hits,total,capped,first,weight});
+  if(group?.first&&group.first.reduce((n,x)=>n+(x.members||[x]).reduce((m,v)=>m+v.row.reduce((len,s)=>len+s.length,0),0),0)>65536)group.first=null;
+  resultCache.set(key,{hits,total,capped,first,weight,group});
 }
 function rememberBlock(t,index,key,page){
   if(page.raw.length>batchSize*90)return;
@@ -57,7 +59,26 @@ function mightMatch(b,q){
   return h.includes(q)||b.simple&&/[a-z]/.test(q)&&h.toLowerCase().includes(q);
 }
 function prefilter(msg,m){
-  if(msg.link)return ()=>true;
+  if(msg.link){
+    const a=getLinks(msg.item.row,m);
+    if(msg.link==='building'||msg.link==='parents'&&m.kids!=null)return ()=>true;
+    const probes=[];
+    const add=(column,values)=>{
+      if(column!=null&&values.length)probes.push(cols=>{
+        const b=cols[column];
+        // If a block contains direction marks or non-numeric IDs, defer
+        // to the row verifier. Leading zeroes do not affect containment.
+        return !b||values.some(v=>b.raw.includes(v))||/[^\d\s\x1f]/.test(b.raw);
+      });
+    };
+    if(msg.link==='kids'||msg.link==='siblings'){
+      const parents=msg.link==='kids'?[a.id]:a.parents;
+      add(m.parent1,parents);add(m.parent2,parents);
+      if(msg.link==='kids')add(m.key,a.kids);
+    }else if(msg.link==='parents')add(m.key,a.parents);
+    else if(msg.link==='spouses'){add(m.key,[a.partner]);add(m.spouse,[a.id])}
+    return cols=>probes.some(test=>test(cols));
+  }
   const conditions=[];
   const match=(id,q)=>{
     if(id!=null&&q)conditions.push(cols=>!cols[id]||mightMatch(cols[id],q));

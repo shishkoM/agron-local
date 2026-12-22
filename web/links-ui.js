@@ -4,26 +4,35 @@ const linkBatch=32;
 function openLinks(item,kind,back,restore=0){
   stopLinks();
   const uid=++linkToken;
-  linkState={kind,item,back,uid,restore,total:0,started:performance.now(),cache:new Map(),nodes:new Map()};
+  const indexed=sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
+  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map()};
   pop(relNames[kind]);
   const note=el('div','relContext');
   note.append(avatar(recordTitle(item),item.i));
   const right=el('div');
   right.append(textLine('b',recordTitle(item)),el('small',null,relNotes[kind]));
   note.append(right);body.append(note);
-  const progress=el('div','row relstatus'),txt=el('span',null,'מחפש בטבלה הנוכחית…');
+  const progress=el('div','row relstatus'),txt=el('span',null,linkProgress(linkState));
   txt.id='relProgress';txt.setAttribute('role','status');progress.append(el('div','spinner'),txt);
   const list=el('div','linkedList');list.id='linkList';
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
   post({op:'search',link:kind,uid,item,src:item.s,maps,deep:true,limit:linkBatch,offset:0});
 }
+function linkProgress(state,d){
+  const indexed=d?d.stats?.path==='relations':state.indexed;
+  const count=d?.hits?' · '+num(d.hits)+' התאמות':'';
+  if(indexed)return 'טוען מאינדקס הקשרים…'+count;
+  const building=autoSource(autoJob)===state.item.s;
+  const pct=d?.size?' · '+Math.min(100,Math.round(100*d.n/d.size))+'%':'';
+  return (building?'אינדקס הקשרים בהכנה. סורק את הטבלה':'סורק את הטבלה ללא אינדקס קשרים מתאים')+pct+count;
+}
 function linkReply(d){
   const state=linkState,list=$('linkList');
   if(!state||d.uid!==state.uid||!modal.open||!list)return;
   const {item,back}=state;
   if(d.tag==='status'){
-    const t=$('relProgress');if(t)t.textContent=progressText(d);
+    const t=$('relProgress');if(t)t.textContent=linkProgress(state,d);
     return;
   }
   if(d.tag==='page'){
@@ -37,10 +46,10 @@ function linkReply(d){
   empty(list);
   foot.replaceChildren(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'));
   if(d.tag==='error'){state.failed=true;list.append(el('p',null,d.text));return}
-  const pending=d.tag==='relPreview';
+  const pending=d.tag==='relPreview';state.done=!pending;
   if(d.total)state.first??=performance.now()-state.started;
   if(pending){
-    const p=el('div','row kinProgress'),text=el('span',null,'החיפוש ממשיך…');
+    const p=el('div','row kinProgress'),text=el('span',null,linkProgress(state,d));
     text.id='relProgress';text.setAttribute('role','status');
     p.append(el('div','spinner'),text);list.append(p);
     foot.append(btn('ביטול חיפוש','link',back));

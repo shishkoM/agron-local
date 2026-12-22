@@ -63,20 +63,31 @@ function relationTest(kind,item,m){
     if(a.id&&a.id===id)return false;
     if(kind==='building')return !!place&&building(r,m)===place;
     if(!a.id||!id)return false;
+    if(kind==='kids')return a.kids.includes(id)||ref(value(r,m,'parent1'))===a.id||ref(value(r,m,'parent2'))===a.id;
     const b=getLinks(r,m);
     if(kind==='parents')return a.parents.includes(id)||b.kids.includes(a.id);
-    if(kind==='kids')return a.kids.includes(id)||b.parents.includes(a.id);
     if(kind==='siblings')return a.parents.some(pid=>b.parents.includes(pid));
     if(kind==='spouses')return a.partner===id||b.partner===a.id;
     return false;
   };
+}
+function lacksField(qs,m){
+  return Object.keys(qs).some(k=>{
+    if(!norm(qs[k])||k==='all')return false;
+    if(k==='person')return nameMapping(m).every(i=>i==null);
+    if(k==='age')return m.age==null&&m.born==null;
+    if(k==='house')return m.house==null&&m.min==null&&m.max==null;
+    return m[k]==null;
+  });
 }
 function projection(msg,m){
   const indices=new Set();
   const add=(...keys)=>{for(const k of keys)if(m[k]!=null)indices.add(m[k])};
   if(msg.link){
     if(msg.link==='building')add('key','city','street','house');
-    else add('key','parent1','parent2','kids','spouse');
+    else if(msg.link==='kids'||msg.link==='siblings')add('key','parent1','parent2');
+    else if(msg.link==='parents')add('key','kids');
+    else add('key','spouse');
   }else{
     if(msg.qs.all)return null;
     for(const k in msg.qs){
@@ -160,11 +171,19 @@ async function search(msg,token){
   let visited=0,capped=false,t=performance.now(),total=0;
   const free=!link&&!msg.custom.length&&!msg.onlyFav&&!Object.values(msg.qs).some(q=>q.trim());
   const key=free?null:queryKey(msg);
-  const grouped=msg.people&&people&&msg.sheet&&msg.src<0&&!link?personHits(people):null;
+  const usePeople=msg.people&&people&&msg.sheet&&msg.src<0&&!link;
+  const cached=key&&resultCache.get(key);
+  if(usePeople&&cached?.group?.list.people===people&&!cached.capped){
+    const {list,total,first}=cached.group;
+    results=list;path='repeat';
+    const data=!msg.offset&&first?.length>=Math.min(total,msg.limit)?first.slice(0,msg.limit):await page(list,msg.offset||0,msg.limit);
+    send({tag:'found',total,data,capped:false});return;
+  }
+  const grouped=usePeople?personHits(people):null;
+  const savedGroup=first=>grouped?{list:grouped.list,total:grouped.total,first:msg.offset?null:first}:null;
   if(grouped&&msg.onlyFav)includeLinkedFavorites(fav,people);
   const visible=grouped?.list||hits;
   const visibleCount=n=>grouped?grouped.sync(hits):n;
-  const cached=key&&resultCache.get(key);
   if(cached&&(!msg.deep||!cached.capped)&&(!cached.capped||!link)){
     path='repeat';const list=grouped?.list||cached.hits;
     if(link)linkedResults=list;else results=list;
@@ -182,7 +201,7 @@ async function search(msg,token){
       if(!active())return;
       const seg=idx.meta.segments[segment];
       if(segment===batchEnd){
-        batchEnd=Math.min(segment+(segment?12:4),idx.meta.segments.length);
+        batchEnd=Math.min(segment+32,idx.meta.segments.length);
         prepareLinks(idx,wanted,segment,batchEnd);
       }
       const candidates=relationRows(idx,seg,wanted);
@@ -250,7 +269,7 @@ async function search(msg,token){
     const shown=visibleCount(narrowed.total);
     results=visible;path='narrow';inspected=prior.total;
     const data=await firstRows(results);
-    keepResult(key,hits,narrowed.total,narrowed.capped,grouped?null:data);
+    keepResult(key,hits,narrowed.total,narrowed.capped,grouped?null:data,savedGroup(data));
     send({tag:'found',total:shown,capped:narrowed.capped,data});
     return;
   }
@@ -264,6 +283,9 @@ async function search(msg,token){
       total+=n;
       if(n<available){capped=true;break}
       continue;
+    }
+    if(!link&&lacksField(msg.qs,m)){
+      visited+=table.count||0;continue;
     }
     const test=link?relationTest(link,msg.item,m):makeTest(msg,m);
     if(msg.onlyFav){
@@ -324,7 +346,7 @@ async function search(msg,token){
   const data=await firstRows(visible);
   if(!active())return;
   if(link)linkedResults=hits;else results=visible;
-  keepResult(key,hits,total,capped,msg.offset||grouped?null:data);
+  keepResult(key,hits,total,capped,msg.offset||grouped?null:data,savedGroup(data));
   send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
@@ -332,6 +354,7 @@ async function process(msg,token){
   if(msg.op==='checkColumns')return checkColumns(msg);
   if(msg.op==='buildPeople')return buildPeople(msg);
   if(msg.op==='installPeople'){
+    if(people)resultCache.clear();
     installPeople(msg.index);
     if(people)for(const [s,n] of people.counts.entries()){
       if(n==null)continue;
@@ -368,9 +391,10 @@ async function process(msg,token){
     if(t?.keySQL)for(const [pos,key] of msg.points)t.keys.set(pos,key);
     return;
   }
+  if(msg.op==='order')return sortSheet(msg,token);
   if(msg.op==='window'){
     if(!msg.direct&&msg.serial!==serial)return;
-    const data=msg.direct?await browseWindow(msg):await page(results,msg.start,msg.limit);
+    const data=msg.order?await sortedWindow(msg):msg.direct?await browseWindow(msg):await page(results,msg.start,msg.limit);
     postMessage({tag:'window',serial:msg.serial,start:msg.start,request:msg.request,data});
     return;
   }
@@ -408,6 +432,8 @@ async function process(msg,token){
 let queue=Promise.resolve();
 onmessage=e=>{
   const msg=e.data;
+  if(['cancelOrder','order','cancel','append','remove'].includes(msg.op)||msg.op==='search'&&!msg.link)orderGeneration++;
+  if(msg.op==='cancelOrder'){if(!msg.keep)activeOrder=null;return}
   if(msg.op==='autoSeed'){provideIndexSource(msg);return}
   if(streaming&&streaming.token===generation&&msg.link&&
      ((msg.op==='search'&&canUseRelations(msg))||msg.op==='page')){
@@ -430,6 +456,6 @@ onmessage=e=>{
   if(msg.op==='cancelLink'){relatedGeneration++;linkedResults=[];return}
   if(msg.op==='cancel'){generation++;results=[];return}
   if(msg.op==='append'||msg.op==='remove'){generation++;relatedGeneration++;forgetSearch();for(const t of collections)t.lanes?.clear()}
-  const token=msg.op==='search'?(msg.link?++relatedGeneration:++generation):null;
+  const token=msg.op==='order'?orderGeneration:msg.op==='search'?(msg.link?++relatedGeneration:++generation):null;
   queue=queue.then(()=>process(msg,token)).catch(e=>postMessage({tag:'error',link:msg.link,uid:msg.uid,request:msg.request,serial:msg.serial,text:reason(e)}));
 };

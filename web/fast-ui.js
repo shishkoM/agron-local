@@ -3,7 +3,7 @@ let indexJob=null;
 function refreshIndexButton(){
   const s=source<0?dbs:[dbs[source]],active=s.filter(t=>t?.accelerated).length;
   const b=$('idxManage');
-  const note=$('autoStatus'),text=automaticMessage();
+  const note=$('autoStatus'),text=[automaticMessage(),source<0&&peopleJob?.persistent===false?peopleStatus():''].filter(Boolean).join(' · ');
   note.textContent=text;note.hidden=!text;
   const building=!!autoJob&&(source<0||source===autoSource(autoJob));
   note.classList.toggle('working',building);
@@ -32,6 +32,7 @@ function indexPickerDialog(){
   const s=source,t=dbs[s];
   if(!t){
     body.append(el('p',null,'הכנת האינדקס לכל המאגרים נעשית אוטומטית ברקע. אפשר להמשיך לחפש בזמן ההכנה.'));
+    if(peopleJob)body.append(textLine('p',peopleStatus()));
     for(const d of dbs)body.append(textLine('p',d.label+' · '+(d.accelerated?inlineSize(d.accelerated.size):'בהכנה')));
     foot.append(btn('טעינת אינדקס קיים','primary',()=>pickIndex(-1),'upload'),btn('סגירה','outlined',closePop));
     return;

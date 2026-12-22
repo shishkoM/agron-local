@@ -16,7 +16,7 @@ try {
                 Start-Sleep -Milliseconds 300
                 $app.Refresh()
                 if ($app.HasExited) { throw "App exited before startup, code $($app.ExitCode)" }
-                $indexes = @(Get-ChildItem $dir -Filter 'agron-auto-*.agidx')
+                $indexes = @(Get-ChildItem (Join-Path $dir 'Indexes') -Filter 'agron-auto-*.agidx' -ErrorAction SilentlyContinue)
                 if ((Get-Date) -gt $deadline) { throw 'Window or automatic index unavailable. Check WebView2 Runtime.' }
             } until ($app.MainWindowHandle -ne 0 -and $indexes.Count -eq 1)
             if (!$app.MainWindowTitle) { throw 'Window has no title' }

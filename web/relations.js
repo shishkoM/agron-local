@@ -54,11 +54,51 @@ class RelationBuilder{
       checks[j]=indexCheck(buf.subarray(offsets[j],p));
     }
     offsets[8192]=p;
+    if(this.total>=16384&&out.linkDirs){
+      const desc={at:out.size,info:0,len:p,dir:out.linkDirs.length};
+      out.linkDirs.push({offsets,checks});
+      await out.write(buf.subarray(0,p));
+      return desc;
+    }
     const [bin,z]=compactBytes(info);
     const desc={at:out.size,info:bin.length,raw:z?info.length:0,crc:indexCheck(info),len:p};
     await out.write(bin);await out.write(buf.subarray(0,p));
     return desc;
   }
+}
+// Store the same range of buckets for every segment together. A parent
+// lookup then reads one small directory page even on a multi-million-row table.
+const linkWidth=32,linkStride=2*linkWidth+1;
+async function storeLinkDirs(out){
+  const count=out.linkDirs.length;
+  if(!count)return;
+  const width=count*linkStride,bytes=new Uint8Array(8192/linkWidth*width*4);
+  const view=new Uint32Array(bytes.buffer),crc=[];
+  for(let key=0,p=0;key<8192;key+=linkWidth){
+    const start=p;
+    for(const {offsets,checks} of out.linkDirs){
+      view.set(offsets.subarray(key,key+linkWidth+1),p);
+      view.set(checks.subarray(key,key+linkWidth),p+linkWidth+1);
+      p+=linkStride;
+    }
+    crc.push(indexCheck(bytes.subarray(4*start,4*p)));
+  }
+  out.linkDirs=[];
+  const part={at:out.size,len:bytes.length,count,crc};
+  await out.write(bytes);
+  return part;
+}
+function relationRange(idx,part,key){
+  if(part.dir==null){
+    const {offset,checks}=linkDirectory(idx,part);
+    return [offset[key],offset[key+1],checks[key]];
+  }
+  const dir=idx.meta.linkDirs,j=Math.floor(key/linkWidth);
+  const len=dir.count*linkStride*4,at=dir.at+j*len;
+  const page=linkPage(idx,at,len,dir.crc[j]);
+  const values=new Uint32Array(page.buffer,page.byteOffset,page.length/4);
+  const k=part.dir*linkStride+key%linkWidth;
+  return [values[k],values[k+1],values[k+linkWidth+1]];
 }
 function canUseRelations(msg){
   if(!msg.link||msg.src!==msg.item?.s)return false;
@@ -124,13 +164,12 @@ function linkPage(idx,at,n,crc,input){
 function relationRows(idx,seg,wanted){
   const part=seg.links;
   if(!part||!wanted.size)return [];
-  const {offset,checks}=linkDirectory(idx,part);
   const hits=new Set();
   for(const [key,codes] of wanted){
-    const start=offset[key],end=offset[key+1];
+    const [start,end,crc]=relationRange(idx,part,key);
     checkIndex(end>=start&&end<=part.len);
     if(start===end)continue;
-    const page=linkPage(idx,part.at+part.info+start,end-start,checks[key]);
+    const page=linkPage(idx,part.at+part.info+start,end-start,crc);
     const emit=v=>{
       if(codes.has(v>>>19)){
         const local=v&524287;
@@ -168,11 +207,11 @@ function gatherRanges(file,jobs){
   }
 }
 function prepareLinks(idx,wanted,from,end){
-  if(wanted.size>16||!wanted.size||end-from<2)return;
+  if(!wanted.size||wanted.size>256||end-from===1&&wanted.size===1)return;
   const dirs=[],buckets=[];
   for(let i=from;i<end;i++){
     const part=idx.meta.segments[i].links;
-    if(part&&!idx.cache.has(part)){
+    if(part&&part.dir==null&&!idx.cache.has(part)){
       checkIndex(part.info<=relationDirectoryBytes);
       dirs.push({at:part.at,n:part.info,apply:b=>linkDirectory(idx,part,b)});
     }
@@ -181,12 +220,12 @@ function prepareLinks(idx,wanted,from,end){
   for(let i=from;i<end;i++){
     const part=idx.meta.segments[i].links;
     if(!part)continue;
-    const {offset,checks}=linkDirectory(idx,part);
     for(const key of wanted.keys()){
-      const at=part.at+part.info+offset[key],n=offset[key+1]-offset[key];
-      checkIndex(n>=0&&offset[key+1]<=part.len);
+      const [start,stop,crc]=relationRange(idx,part,key);
+      const at=part.at+part.info+start,n=stop-start;
+      checkIndex(n>=0&&stop<=part.len);
       if(n&&n<=65536&&!idx.linkPages?.has(at))
-        buckets.push({at,n,apply:b=>linkPage(idx,at,n,checks[key],b)});
+        buckets.push({at,n,apply:b=>linkPage(idx,at,n,crc,b)});
     }
   }
   gatherRanges(idx.file,buckets);

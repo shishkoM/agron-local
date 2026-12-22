@@ -35,6 +35,7 @@ type entry struct {
 	Auto     bool     `json:"managed,omitempty"`
 	Skip     []string `json:"skip,omitempty"`
 	info     os.FileInfo
+	folder   string
 }
 type local struct {
 	root  string
@@ -44,15 +45,15 @@ type local struct {
 	files []entry
 }
 
-func (l *local) register(i os.FileInfo, skip []string) entry {
+func (l *local) register(i os.FileInfo, skip []string, folder string) entry {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, old := range l.files {
-		if old.Name == i.Name() && old.Size == i.Size() && old.info.ModTime() == i.ModTime() {
+		if old.folder == folder && old.Name == i.Name() && old.Size == i.Size() && old.info.ModTime() == i.ModTime() {
 			return old
 		}
 	}
-	d := entry{Name: i.Name(), Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), info: i, Skip: skip, Auto: strings.HasPrefix(i.Name(), "agron-auto-") && strings.HasSuffix(i.Name(), ".agidx")}
+	d := entry{Name: i.Name(), Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), info: i, folder: folder, Skip: skip, Auto: strings.HasPrefix(i.Name(), "agron-auto-") && strings.HasSuffix(i.Name(), ".agidx")}
 	l.files = append(l.files, d)
 	return d
 }
@@ -62,6 +63,22 @@ func supported(n string) bool {
 		return true
 	}
 	return false
+}
+
+// Only a real directory directly beside the executable may hold managed files.
+func (l *local) indexFolder() (string, error) {
+	dir := filepath.Join(l.root, "Indexes")
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		if err = os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return "", err
+		}
+		info, err = os.Lstat(dir)
+	}
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", errors.New("unavailable index directory")
+	}
+	return dir, nil
 }
 func (l *local) discover() error {
 	rows, err := os.ReadDir(l.root)
@@ -122,7 +139,19 @@ func (l *local) discover() error {
 				}
 			}
 		}
-		l.register(i, skip)
+		l.register(i, skip, l.root)
+	}
+	// Keep reading legacy companions in the root, without moving user files.
+	if dir, err := l.indexFolder(); err == nil {
+		indexes, _ := os.ReadDir(dir)
+		for _, row := range indexes {
+			if !strings.EqualFold(filepath.Ext(row.Name()), ".agidx") || row.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			if info, err := row.Info(); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+				l.register(info, nil, dir)
+			}
+		}
 	}
 	return nil
 }
@@ -141,7 +170,7 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	p := filepath.Join(l.root, d.Name)
+	p := filepath.Join(d.folder, d.Name)
 	f, err := os.Open(p)
 	if err != nil {
 		http.Error(w, "missing", 410)
@@ -181,7 +210,11 @@ func (l *local) save(r *http.Request) (entry, error) {
 	if !ok || strings.EqualFold(filepath.Ext(src.Name), ".agidx") || r.ContentLength < 24 || r.Header.Get("X-Index") != "agron-v10" {
 		return entry{}, bad
 	}
-	tmp, err := os.CreateTemp(l.root, ".agron-*.part")
+	dir, err := l.indexFolder()
+	if err != nil {
+		return entry{}, err
+	}
+	tmp, err := os.CreateTemp(dir, ".agron-*.part")
 	if err != nil {
 		return entry{}, err
 	}
@@ -210,6 +243,7 @@ func (l *local) save(r *http.Request) (entry, error) {
 	}
 	var m struct {
 		Version  int
+		Kind     string
 		Identity string
 		Total    int64
 	}
@@ -223,7 +257,18 @@ func (l *local) save(r *http.Request) (entry, error) {
 		return entry{}, err
 	}
 	// Use a content-addressed name. Never overwrite an existing user file.
-	dest := filepath.Join(l.root, "agron-auto-"+hex.EncodeToString(h.Sum(nil)[:16])+".agidx")
+	prefix := "agron-auto-"
+	if m.Kind == "people" {
+		prefix = "agron-people-"
+	} else if m.Kind == "order" {
+		prefix = "agron-order-" + m.Identity[:16] + "-"
+		if _, err = hex.DecodeString(m.Identity); err != nil {
+			return entry{}, bad
+		}
+	} else if m.Kind != "" {
+		return entry{}, bad
+	}
+	dest := filepath.Join(dir, prefix+hex.EncodeToString(h.Sum(nil)[:16])+".agidx")
 	if exists, e := os.Lstat(dest); e == nil {
 		if !exists.Mode().IsRegular() || exists.Size() != size {
 			return entry{}, bad
@@ -247,7 +292,7 @@ func (l *local) save(r *http.Request) (entry, error) {
 	if err != nil || !info.Mode().IsRegular() {
 		return entry{}, bad
 	}
-	return l.register(info, nil), nil
+	return l.register(info, nil, dir), nil
 }
 func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

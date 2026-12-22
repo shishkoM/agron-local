@@ -39,7 +39,7 @@ function provideIndexSource(msg){
   const t=collections[msg.s];
   try{
     if(!t||msg.id!==t.fileId||msg.label!==t.label)throw Error();
-    const seed={};
+    const seed={identity:t.indexFile?.meta.identity};
     for(const key of ['file','dbFile','label','cols','count','tableName','from','expr','indices','quoted','keySQL','parts','rows'])seed[key]=t[key];
     if(msg.probe){
       seed.selection=msg.selection;
@@ -49,7 +49,7 @@ function provideIndexSource(msg){
   }catch{msg.port.postMessage(null)}
   finally{msg.port.close()}
 }
-async function readSeed(port){
+async function readSeed(port,open=true){
   const t=await new Promise((resolve,reject)=>{
     port.onmessage=e=>resolve(e.data);
     port.onmessageerror=reject;
@@ -57,8 +57,11 @@ async function readSeed(port){
   port.close();
   if(!t)problem('מקור הנתונים נסגר.');
   t.file=asFile(t.file);
+  if(t.dbFile)t.dbFile=asFile(t.dbFile);
+  return open?openSeed(t):t;
+}
+async function openSeed(t){
   if(t.dbFile){
-    t.dbFile=asFile(t.dbFile);
     t.db=await openSQLite(t.dbFile);t.keys=t.anchors||new Map();t.lanes=new Map();
   }
   return t;

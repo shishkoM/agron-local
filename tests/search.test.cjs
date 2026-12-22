@@ -66,7 +66,7 @@ function peopleFixture(tables){
   const db=vm.createContext({TextDecoder,TextEncoder,performance,setTimeout,clearTimeout,
     navigator:{deviceMemory:4},FileReaderSync:class{},VFS:{Base:class{}},
     postMessage:d=>messages.push(d),collections:tables.map(t=>({...t,count:t.rows.length}))});
-  vm.runInContext(['common','disk','speed','relations','fast-index','people','columns','search','people-ui'].map(name=>read('web/'+name+'.js')).join('\n'),db);
+  vm.runInContext(['common','disk','speed','relations','fast-index','people','columns','order','search','people-ui'].map(name=>read('web/'+name+'.js')).join('\n'),db);
   db.dbs=tables;
   db.maps=tables.map(t=>db.infer(t.cols));
   const ids=[],starts=[],columns=db.maps.map(m=>m.number),counts=[];
@@ -200,4 +200,107 @@ test('the continuous relationship list can seek to the final record and back',()
   assert.ok(state.nodes.size<32);
   top=0;ui.paintLinks(state);
   assert.equal(state.nodes.get(0).entry.i,0);
+});
+
+function companionContext(){
+  const db=vm.createContext({TextDecoder,TextEncoder,Blob,crypto:require('node:crypto').webcrypto,
+    navigator:{deviceMemory:4},problem:s=>{throw new Error(s)},readBytes:(file,a,b)=>file.bytes.slice(a,b),
+    ...require('fflate')});
+  vm.runInContext(['common','archive','codec','relations','fast-index','people','order','search'].map(name=>read('web/'+name+'.js')).join('\n'),db);
+  return db;
+}
+async function companion(blob){
+  return {size:blob.size,bytes:new Uint8Array(await blob.arrayBuffer())};
+}
+test('saved people require the same ordered source fingerprints, mappings, counts and valid rings',async()=>{
+  const db=companionContext();
+  const tables=[{identity:'left',count:2},null,{identity:'right',count:2}];
+  const key=await db.peopleIdentity(tables,[2,null,0]);
+  assert.notEqual(key,await db.peopleIdentity(tables,[0,null,0]));
+  assert.notEqual(key,await db.peopleIdentity([...tables].reverse(),[2,null,0]));
+  const counts=[2,null,2];
+  const pack=async next=>companion(db.packPeople(key,{lines:2,next:Uint32Array.from(next)},counts));
+  const file=await pack([4,0,0,1]);
+  assert.equal(db.restorePeople(file,'stale',tables),undefined);
+  const {index}=db.restorePeople(file,key,tables);
+  assert.deepEqual(Array.from(index.next),[4,0,0,1]);
+  assert.deepEqual(Array.from(index.removed),[0,0,1]);
+  assert.equal(index.lines,2);
+  for(const next of [[1,0,0,1],[4,0,0,0],[4,0,0,3],[0,0,1,0],[5,0,0,1]]){
+    const bad=await pack(next);
+    assert.throws(()=>db.restorePeople(bad,key,tables));
+  }
+  tables[0].count=3;
+  assert.throws(()=>db.restorePeople(file,key,tables));
+  tables[0].count=2;
+  file.bytes[8]^=2;
+  assert.throws(()=>db.restorePeople(file,key,tables));
+});
+test('the numeric index preserves prefix, exact and leading-zero matching',()=>{
+  const db=companionContext();
+  for(const q of ['0','00','0001','1','12','0012','812','0812','123456789']){
+    for(const exact of [true,false])for(const compat of [true,false]){
+      const ranges=db.numberRanges(q,compat&&!exact);
+      const check=db.makeTest({compat,exact,custom:[],qs:{number:q}},{number:0});
+      for(const v of ['0','00','01','12','1200','0012','00123','0081200','0812','812','123456789']){
+        const key=Number('1'+v);
+        assert.equal(ranges.some(([a,b])=>key>=a&&key<=b),check([v]),JSON.stringify({q,v,compat,exact}));
+      }
+    }
+  }
+});
+test('name tokens cover composed names and missing mappings skip only impossible matches',()=>{
+  const db=companionContext();
+  const m={first:1,last:0},meta={ids:[0,1],nameColumns:db.nameMapping(m)};
+  const plan=db.persistentPlan({indexFile:{meta}},{qs:{person:'דוגמה בדיקה'},custom:[]},m);
+  assert.equal(plan.required.length,2);
+  assert.ok(plan.tests.some(t=>t.verify));
+  assert.equal(db.lacksField({person:'דוגמה'},m),false);
+  assert.equal(db.lacksField({city:'בדיקה'},m),true);
+  assert.equal(db.lacksField({all:'בדיקה'},m),false);
+  assert.equal(db.lacksField({age:'20'},{born:0}),false);
+  assert.equal(db.lacksField({house:'3'},{min:0,max:1}),false);
+});
+test('sort uses the first nonblank member, numeric order, and the same merged rows after filtering',async()=>{
+  const tables=[
+    {cols:['tz','city'],rows:[['123',''],['456','עיר10'],['789','']]},
+    {cols:['tz','city'],rows:[['456','עיר1'],['0123','עיר2'],['999','עיר7']]}
+  ];
+  const {db,search}=peopleFixture(tables);
+  const msg={src:-1,people:true,kind:'city',ids:[[1],[1]],maps:db.maps,direct:true,request:1,n:4};
+  await db.sortSheet(msg,0);
+  const view=async desc=>Array.from(await db.sortedWindow({order:1,start:0,limit:4,desc}),r=>r.row[0]);
+  assert.deepEqual(await view(false),['123','999','456','789']);
+  assert.deepEqual(await view(true),['456','999','123','789']);
+  const filtered=await search({city:'עיר2'});
+  await db.sortSheet({...msg,n:filtered.total,direct:false},0);
+  assert.deepEqual(await view(false),['123']);
+  const c=companionContext(),layout=db.orderLayout(msg);
+  const pack=order=>companion(c.packPositions({kind:'order',identity:'key',total:4,filled:3},
+    new Uint8Array(Uint32Array.from(order).buffer)));
+  assert.deepEqual(Array.from(c.readOrder(await pack([0,5,1,2]),'key',layout).order),[0,5,1,2]);
+  for(const positions of [[0,5,1,1],[0,3,1,2],[0,5,1,6]]){
+    const file=await pack(positions);
+    assert.throws(()=>c.readOrder(file,'key',layout));
+  }
+});
+test('a single bucket page serves parent lookups across multiple large link segments',async()=>{
+  const db=companionContext(),parts=[];
+  const out={size:0,linkDirs:[],async write(data){this.size+=data.length;parts.push(data)}};
+  const m={key:0,parent1:1};
+  const segments=[];
+  for(let s=0;s<3;s++){
+    const builder=vm.runInContext('new RelationBuilder({key:0,parent1:1})',db);
+    for(let i=0;i<10000;i++)builder.addRow([String(10+i+s*10000),i===9000+s?'7':String(15+i)],i);
+    segments.push({n:10000,links:await builder.store(out)});
+  }
+  const linkDirs=await db.storeLinkDirs(out);
+  const file=await companion(new Blob(parts));
+  const reads=[];
+  db.readBytes=(f,a,b)=>{reads.push(b-a);return f.bytes.slice(a,b)};
+  const idx={meta:{segments,linkDirs},file,cache:new Map(),used:0};
+  const wanted=db.relevantLinks({item:{row:['7','']},link:'kids'},m);
+  for(let s=0;s<3;s++)assert.ok(db.relationRows(idx,segments[s],wanted).includes(9000+s));
+  assert.equal(reads.length,4);
+  assert.ok(reads[0]<1024);
 });

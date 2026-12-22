@@ -29,6 +29,7 @@ function expandSheet(on){
 function discardSheet(){
   const old=sheet;
   if(!old)return;
+  if(old.sortJob||old.sorted)post({op:'cancelOrder'});
   stopColumnCheck(old);sheet=null;
   if(old.raf)cancelAnimationFrame(old.raf);
   if(old.direct&&counting?.autoTable)stopCounting();
@@ -116,6 +117,7 @@ function updateExtent(){
     $('counter').textContent=(complete?'':'+')+num(n);
   }
   noteColumns(v,v.seed);
+  resumeOrder(v);
   $('sheetResume').hidden=!v.direct||v.complete||!!counting;
   $('sheetSurface').setAttribute('aria-rowcount',v.complete?v.n+1:-1);
   if(v.jump!=null&&(v.complete||v.jump<v.n)){
@@ -204,6 +206,8 @@ function tableCell(parent,f,i,value,heading){
     grip.title='גרירה לשינוי רוחב · לחיצה כפולה לאיפוס';
     grip.onpointerdown=e=>resizeColumn(e,f);
     grip.ondblclick=()=>{savedWidths.delete(f.raw);measureSheet(sheet)};
+    sortable(c,f);
+    grip.onclick=e=>e.stopPropagation();
     c.append(grip);
   }
   parent.append(c);return c;
@@ -238,6 +242,7 @@ function paintHeader(v){
   empty(sheetHead);
   const pin=sheetPin(sheetHead,true);
   pin.append(icon('star'),el('span',null,'שורה'));
+  sortable(pin,null);
   for(let i=0;i<v.lastCol;i++){
     if(i&&i<v.firstCol)continue;
     const f=v.columns[i];tableCell(sheetHead,f,i,f.label,true);
@@ -294,7 +299,7 @@ function paintSheet(v){
   $('sheetRange').textContent=!v.n?(waiting?'מחפש…':'אין התאמות'):range+(v.complete?' מתוך '+num(v.n):'');
   $('sheetRow').placeholder=num(first+1);
   $('peopleState').hidden=source>=0||!peopleJob?.worker;
-  $('sheetState').textContent=v.failed?'שגיאה בקריאה':v.jump!=null?(v.direct?'ממתין לסיום הספירה…':'ממתין לתוצאות נוספות…'):
+  $('sheetState').textContent=v.sortJob?v.sortJob.status:v.failed?'שגיאה בקריאה':v.jump!=null?(v.direct?'ממתין לסיום הספירה…':'ממתין לתוצאות נוספות…'):
     !v.direct&&!v.complete?num(v.n)+' נמצאו עד כה':
     !v.complete?(counting?'בספירה · '+num(v.n)+' זמינות':'הספירה הופסקה'):
     v.n&&!sheetItem(v,first)?'טוען שורות…':'';
@@ -319,7 +324,7 @@ function paintSheet(v){
     v.busy=++requestSeq;v.expected=Math.min(windowSize,v.n-start);
     const skip=!start&& !v.direct?Math.min(v.expected,v.seed.length):0;
     v.skip=skip;
-    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,direct:v.direct,people:!!v.people});
+    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,direct:v.direct,people:!!v.people,order:v.sorted?.request,desc:v.sorted?.desc});
     break;
   }
 }

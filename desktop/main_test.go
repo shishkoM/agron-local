@@ -105,3 +105,35 @@ func TestSave(t *testing.T) {
 		t.Fatal("source modified")
 	}
 }
+
+func TestManagedIndexFolder(t *testing.T) {
+	l := example(t)
+	dir := filepath.Join(l.root, "Indexes")
+	for _, kind := range []string{"people", "order"} {
+		doc := []byte(`{"version":2,"identity":"` + strings.Repeat("a", 64) + `","kind":"` + kind + `","total":1}`)
+		body := append([]byte("AGLOCAL8"), doc...)
+		body = binary.LittleEndian.AppendUint32(body, uint32(len(doc)))
+		body = binary.LittleEndian.AppendUint32(body, crc32.ChecksumIEEE(doc))
+		body = append(body, []byte("AGLOCAL8")...)
+		r := httptest.NewRequest("POST", "http://"+l.host+l.base+"save?i=0", bytes.NewReader(body))
+		r.Header.Set("X-Index", "agron-v10")
+		file, err := l.save(r)
+		if err != nil || file.folder != dir || !strings.HasPrefix(file.Name, "agron-"+kind+"-") {
+			t.Fatalf("saving %s: %v %v", kind, file, err)
+		}
+	}
+	for _, path := range []string{filepath.Join(dir, "unrelated.csv"), filepath.Join(l.root, "legacy.agidx")} {
+		if err := os.WriteFile(path, []byte("ignored"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopened := &local{root: l.root}
+	if err := reopened.discover(); err != nil || len(reopened.files) != 4 {
+		t.Fatalf("discovery %v %v", reopened.files, err)
+	}
+	w := httptest.NewRecorder()
+	reopened.read(w, httptest.NewRequest("GET", "/read?i=2&r=0-8", nil))
+	if w.Code != 200 || w.Body.String() != "AGLOCAL8" {
+		t.Fatalf("reopen %d %q", w.Code, w.Body.String())
+	}
+}

@@ -65,6 +65,7 @@ function ageOf(birth,ref=new Date()){
   const b=parseDate(birth);if(!b||b>ref)return '';
   return String(ref.getFullYear()-b.getFullYear()-Number(ref.getMonth()<b.getMonth()||ref.getMonth()===b.getMonth()&&ref.getDate()<b.getDate()));
 }
+function nameMapping(m){return [m.person??null,m.first??null,m.last??null]}
 function displayName(row,m){
   const get=k=>value(row,m,k);
   return get('person')||[get('first'),get('last')].filter(Boolean).join(' ');
