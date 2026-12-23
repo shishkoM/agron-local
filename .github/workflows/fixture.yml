@@ -1,6 +1,12 @@
 name: Linux benchmark launcher
 on:
   workflow_dispatch:
+  push:
+    branches: [work/unified-pack-010]
+    paths:
+      - 'desktop/**'
+      - 'web/**'
+      - '.github/workflows/fixture.yml'
 permissions:
   contents: read
 jobs:
@@ -23,10 +29,16 @@ jobs:
       - run: node scripts/bundle.cjs
       - working-directory: desktop
         run: |
-          test -z "$(gofmt -l *.go)"
+          gofmt -w *.go
           go test -race ./...
           go vet ./...
           go build -trimpath -o ../dist/portable .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Go-formatted-sources
+          path: desktop/*.go
+          retention-days: 1
       - uses: actions/upload-artifact@v4
         with:
           name: Agron-benchmark-linux

@@ -83,14 +83,16 @@ func (l *local) primePairs(src entry) {
 	if !src.Packed || !src.Auto || q == nil {
 		return
 	}
-	f, err := os.Open(filepath.Join(q.folder, q.Name))
+	path:=filepath.Join(q.folder,q.Name)
+ if q.Packed{path=filepath.Join(q.folder,packName)}
+ f, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	var hints pairHints
 	stat, statErr := f.Stat()
-	ok := statErr == nil && stat.Size() == q.Size && os.SameFile(stat, q.info) &&
-		pairHeader(f, q.Size, 4<<20, &hints)
+	ok := statErr == nil && stat.Size()>=q.offset+q.Size && (q.Packed||stat.Size()==q.Size) && os.SameFile(stat, q.info) &&
+  pairHeader(io.NewSectionReader(f,q.offset,q.Size), q.Size, 4<<20, &hints)
 	f.Close()
 	if !ok || hints.Version != 1 || hints.Format != 4 || len(hints.Replay) == 0 {
 		return

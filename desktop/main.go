@@ -169,6 +169,7 @@ func (l *local) discover() error {
 	}
 	// Keep reading legacy companions in the root, without moving user files.
 	if dir, err := l.indexFolder(); err == nil {
+		migrateCompanions(dir)
 		l.loadPack(dir)
 		indexes, _ := os.ReadDir(dir)
 		for _, row := range indexes {

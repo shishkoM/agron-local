@@ -120,7 +120,7 @@ func TestAddressPackVersion(t *testing.T) {
 	}
 }
 
-func TestDerivedPostingsBindToPackWithoutRewritingIt(t *testing.T) {
+func TestDerivedPostingsAppendOnceWithoutRewritingTables(t *testing.T) {
 	l := example(t)
 	input := testCompanion("a")
 	input = append(append(append([]byte{}, input[:8]...), make([]byte, 2048)...), input[8:]...)
@@ -156,10 +156,12 @@ func TestDerivedPostingsBindToPackWithoutRewritingIt(t *testing.T) {
 		t.Fatal("accepted a mismatched source")
 	}
 	q, e := save(d.Slot, data)
-	if e != nil || q.Size != int64(len(data)) {
+	if e != nil || !q.Packed || q.Size != int64(len(data)) {
 		t.Fatal("save", e)
 	}
-	bad := append([]byte{}, data...)
+	if again,e:=save(d.Slot,data);e!=nil||again.Slot!=q.Slot{t.Fatal("duplicate quick append")}
+ if _,e:=os.Stat(filepath.Join(d.folder,q.Name));!os.IsNotExist(e){t.Fatal("separate accelerator file")}
+ bad := append([]byte{}, data...)
 	bad[20] ^= 1
 	if _, e = save(d.Slot, bad); e == nil {
 		t.Fatal("accepted corrupt metadata")
@@ -184,8 +186,8 @@ func TestDerivedPostingsBindToPackWithoutRewritingIt(t *testing.T) {
 			t.Fatal("cache after restart")
 		}
 		after, e := os.ReadFile(path)
-		if e != nil || !bytes.Equal(pack, after) {
-			t.Fatal("updated original pack")
+		if e != nil || !bytes.HasPrefix(after,pack)||len(after)!=len(pack)+recordSize+len(data)||!bytes.HasSuffix(after,data) {
+   t.Fatal("rewrote original data or did not append the accelerator")
 		}
 		return
 	}

@@ -1,10 +1,9 @@
 package main
 
 import (
-	"encoding/binary"
-	"encoding/json"
+	"crypto/sha256"
+ "time"
 	"errors"
-	"hash/crc32"
 	"io"
 	"net/http"
 	"os"
@@ -54,54 +53,18 @@ func (l *local) saveQuick(r *http.Request) (entry, error) {
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
-	n, err := io.Copy(tmp, io.LimitReader(r.Body, r.ContentLength+1))
+	hash:=sha256.New()
+ n, err := io.Copy(io.MultiWriter(tmp,hash), io.LimitReader(r.Body, r.ContentLength+1))
 	if err != nil || n != r.ContentLength {
 		return entry{}, bad
 	}
-	var magic [8]byte
-	var tail [16]byte
-	if _, err = tmp.ReadAt(magic[:], 0); err != nil || string(magic[:]) != "AGLOCAL8" {
-		return entry{}, bad
-	}
-	if _, err = tmp.ReadAt(tail[:], n-16); err != nil || string(tail[8:]) != "AGLOCAL8" {
-		return entry{}, bad
-	}
-	size := int64(binary.LittleEndian.Uint32(tail[:4]))
-	if size < 1 || size > 4<<20 || size > n-24 {
-		return entry{}, bad
-	}
-	doc := make([]byte, size)
-	var meta struct {
-		Source  string
-		Version int
-	}
-	if _, err = tmp.ReadAt(doc, n-size-16); err != nil || crc32.ChecksumIEEE(doc) != binary.LittleEndian.Uint32(tail[4:]) ||
-		json.Unmarshal(doc, &meta) != nil || meta.Version != 1 || meta.Source != src.Name {
-		return entry{}, bad
-	}
-	if err = tmp.Sync(); err != nil {
-		return entry{}, err
-	}
-	if err = tmp.Close(); err != nil {
-		return entry{}, err
-	}
-	l.packMu.Lock()
-	defer l.packMu.Unlock()
-	path := filepath.Join(dir, src.quickName)
-	if i, e := os.Lstat(path); e == nil && !i.Mode().IsRegular() {
-		return entry{}, bad
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return entry{}, err
-	}
-	i, err := os.Lstat(path)
-	if err != nil || !i.Mode().IsRegular() {
-		return entry{}, bad
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	q := entry{Name: src.quickName, Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), folder: dir, info: i}
-	l.files = append(l.files, q)
-	l.files[src.Slot].Quick = &q
-	return q, nil
+	var meta struct{Source string;Version int}
+ if !hasMagic(tmp)||!pairHeader(tmp,n,4<<20,&meta)||meta.Version!=1 || meta.Source!=src.Name{return entry{},bad}
+ rec:=record{kind:quickKind,scope:quickScope(src.scope),size:n,modified:time.Now().UnixMilli()}
+ copy(rec.digest[:],hash.Sum(nil))
+ l.packMu.Lock()
+ defer l.packMu.Unlock()
+ saved,info,err:=storeRecord(dir,tmp,rec,"",&src,false)
+ if err!=nil{return entry{},err}
+ return l.addRecord(info,dir,saved),nil
 }

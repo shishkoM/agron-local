@@ -17,6 +17,7 @@ import (
 // Appending one sort order does not rewrite any of the search data.
 const packName = "Agron.agpack"
 const packMagic = "AGPACK01"
+const quickKind byte = 3
 const recordSize = 8 + 8 + 32 + 32 + 1 + 8 + 4
 
 type record struct {
@@ -37,7 +38,20 @@ func (r record) header() []byte {
 	binary.LittleEndian.PutUint32(b[89:], crc32.ChecksumIEEE(b[:89]))
 	return b
 }
+// A table and its acceleration data share a name prefix, never a
+// replacement slot. The original .agfast name uses 16 bytes of scope.
+type packKey struct {
+ scope [32]byte
+ quick bool
+}
+
+func quickScope(scope [32]byte) [32]byte {
+ clear(scope[16:])
+ return scope
+}
+func (r record) key() packKey {return packKey{r.scope,r.kind==quickKind}}
 func (r record) name() string {
+ if r.kind==quickKind{return "agron-"+hex.EncodeToString(r.scope[:16])+".agfast"}
 	prefix := "agron-auto-"
 	if r.kind == 1 {
 		prefix = "agron-people-"
@@ -69,7 +83,7 @@ func scanPack(f *os.File) ([]record, int64, error) {
 		if _, err = f.ReadAt(b[:], pos); err != nil {
 			return nil, 0, err
 		}
-		if binary.LittleEndian.Uint32(b[89:]) != crc32.ChecksumIEEE(b[:89]) || b[80] > 2 {
+		if binary.LittleEndian.Uint32(b[89:]) != crc32.ChecksumIEEE(b[:89]) || b[80] > quickKind {
 			return nil, 0, badPack
 		}
 		r := record{offset: pos + recordSize, size: int64(binary.LittleEndian.Uint64(b[:])), modified: int64(binary.LittleEndian.Uint64(b[8:])), kind: b[80]}
@@ -98,7 +112,14 @@ func (l *local) addRecord(info os.FileInfo, dir string, r record) entry {
 	d := entry{Name: r.name(), Size: r.size, Modified: r.modified, Auto: r.kind == 0, Slot: len(l.files), Packed: true, folder: dir, info: info, offset: r.offset, scope: r.scope}
 	if d.Auto {
 		d.quickName = "agron-" + hex.EncodeToString(r.scope[:16]) + ".agfast"
-		if i, err := os.Lstat(filepath.Join(dir, d.quickName)); err == nil && i.Mode().IsRegular() {
+		for i:=len(l.files)-1;i>=0;i--{
+   q:=l.files[i]
+   if q.Packed && q.Name==d.quickName{
+    d.Quick=&q
+    break
+   }
+  }
+  if i, err := os.Lstat(filepath.Join(dir, d.quickName)); d.Quick==nil && err == nil && i.Mode().IsRegular() {
 			q := entry{Name: d.quickName, Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), folder: dir, info: i}
 			l.files = append(l.files, q)
 			d.Quick = &q
@@ -106,7 +127,15 @@ func (l *local) addRecord(info os.FileInfo, dir string, r record) entry {
 		}
 	}
 	l.files = append(l.files, d)
-	return d
+ if r.kind==quickKind {
+  for i:=range l.files{
+   if l.files[i].Auto && l.files[i].quickName==d.Name {
+    // Replace the pointer, leaving any earlier reader's slot valid.
+    l.files[i].Quick=&d
+   }
+  }
+ }
+ return d
 }
 func (l *local) loadPack(dir string) {
 	path := filepath.Join(dir, packName)
@@ -124,13 +153,13 @@ func (l *local) loadPack(dir string) {
 		return
 	}
 	// Retain only the last complete version of each source or column order.
-	last := make(map[[32]byte]int)
+	last := make(map[packKey]int)
 	for i, r := range rows {
-		last[r.scope] = i
+		last[r.key()] = i
 	}
 	live := make([]record, 0, len(last))
 	for i, r := range rows {
-		if last[r.scope] == i {
+		if last[r.key()] == i {
 			live = append(live, r)
 		}
 	}
@@ -144,9 +173,10 @@ func (l *local) loadPack(dir string) {
 			}
 		}
 	}
-	for _, r := range live {
-		l.addRecord(info, dir, r)
-	}
+	// Make virtual accelerators available before exposing their tables.
+ for _,quick:=range []bool{true,false}{
+  for _,r:=range live{if (r.kind==quickKind)==quick{l.addRecord(info,dir,r)}}
+ }
 }
 
 // Reclaim obsolete records only on restart, before handing any offsets out.
@@ -220,76 +250,112 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 		}
 		copy(r.scope[:], scope)
 	}
-	path := filepath.Join(dir, packName)
+	saved,info,err:=storeRecord(dir,tmp,r,origin,nil,false)
+ if err!=nil{return entry{},err}
+ return l.addRecord(info,dir,saved),nil
+}
+
+// Serialize through the pack's file lock, including startup imports.
+// Importing never registers a live reader before compaction. A failed
+// or incomplete append can only affect the tail, never earlier ranges.
+func storeRecord(dir string,tmp *os.File,r record,origin string,parent *entry,importing bool)(record,os.FileInfo,error){
+ size:=r.size
+ path := filepath.Join(dir, packName)
 	var f *os.File
 	var err error
-	if origin == "" {
+	if origin == "" && parent==nil {
 		f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	}
 	fresh := f != nil
-	if origin != "" || os.IsExist(err) {
+	if origin != "" || parent!=nil || os.IsExist(err) {
 		info, e := os.Lstat(path)
 		if e != nil || !info.Mode().IsRegular() {
-			return entry{}, badPack
+			return record{},nil, badPack
 		}
 		f, err = os.OpenFile(path, os.O_RDWR, 0)
 	}
 	if err != nil {
-		return entry{}, err
+		return record{},nil, err
 	}
 	defer f.Close()
 	if err = lockPack(f); err != nil {
-		return entry{}, err
+		return record{},nil, err
 	}
 	if fresh {
 		if _, err = f.WriteString(packMagic); err != nil {
-			return entry{}, err
+			return record{},nil, err
 		}
 	}
 	rows, end, err := scanPack(f)
 	if err != nil {
-		return entry{}, err
+		return record{},nil, err
 	}
 	info, err := f.Stat()
 	if err != nil {
-		return entry{}, err
+		return record{},nil, err
 	}
-	matched := false
+	if parent!=nil {
+  if !os.SameFile(info,parent.info){return record{},nil,badPack}
+  // A slim replacement can legitimately refer to the preceding source.
+  found:=false
+  for i:=len(rows)-1;i>=0;i--{
+   prev:=rows[i]
+   if prev.kind!=0||prev.scope!=parent.scope{continue}
+   found=prev.name()==parent.Name
+   if !found {
+    var m struct{Origin string}
+    found=pairHeader(io.NewSectionReader(f,prev.offset,prev.size),prev.size,128<<20,&m)&&m.Origin==parent.Name
+   }
+   break
+  }
+  if !found{return record{},nil,badPack}
+ }
+ matched := false
 	for i := len(rows) - 1; i >= 0; i-- {
 		old := rows[i]
-		if old.scope != r.scope {
+if importing && old.kind==r.kind && old.size==size && old.digest==r.digest && old.key()!=r.key() && r.kind!=quickKind {
+   live:=true
+   for _,later:=range rows[i+1:]{if later.key()==old.key(){live=false;break}}
+   if live && equalRange(f,old.offset,tmp,size){
+    if err=f.Sync();err!=nil{return record{},nil,err}
+    return old,info,nil
+   }
+  }
+  if old.key()!=r.key() {
 			continue
 		}
 		// An idle upgrade must not supersede a newer source or mapping.
 		matched = true
 		if origin != "" {
 			if old.kind != 0 || old.name() != origin || old.identity != r.identity || old.size <= size {
-				return entry{}, badPack
+				return record{},nil, badPack
 			}
 			// Verify even the posting pages copied without decoding.
 			hash := sha256.New()
 			if _, err = io.CopyN(hash, io.NewSectionReader(f, old.offset, old.size), old.size); err != nil || !bytes.Equal(hash.Sum(nil), old.digest[:]) {
-				return entry{}, badPack
+				return record{},nil, badPack
 			}
 		}
-		if old.digest == r.digest && old.size == size {
+		if importing && old.digest!=r.digest {return record{},nil,badPack}
+  if old.digest == r.digest && old.size == size {
 			// The stored bytes may have been damaged since creation.
 			if equalRange(f, old.offset, tmp, size) {
-				return l.addRecord(info, dir, old), nil
+				if importing {if err=f.Sync();err!=nil{return record{},nil,err}}
+    return old,info,nil
 			}
 		}
 		break
 	}
 	if origin != "" && !matched {
-		return entry{}, badPack
+		return record{},nil, badPack
 	}
 	if info.Size() != end {
 		if err = f.Truncate(end); err != nil {
-			return entry{}, err
+			return record{},nil, err
 		}
 	}
 	if _, err = f.Seek(end, io.SeekStart); err != nil {
-		return entry{}, err
+		return record{},nil, err
 	}
 	r.offset = end + recordSize
 	if _, err = f.Write(r.header()); err == nil {
@@ -298,15 +364,19 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 	if err == nil {
 		err = f.Sync()
 	}
-	if err != nil {
-		_ = f.Truncate(end)
-		return entry{}, err
+	if err==nil && importing {
+  var header [recordSize]byte
+  if _,e:=f.ReadAt(header[:],end);e!=nil||!bytes.Equal(header[:],r.header())||!equalRange(f,r.offset,tmp,size){err=badPack}
+ }
+ if err != nil {
+  _ = f.Truncate(end)
+		return record{},nil, err
 	}
 	info, err = f.Stat()
 	if err != nil {
-		return entry{}, err
+		return record{},nil, err
 	}
-	return l.addRecord(info, dir, r), nil
+	return r,info,nil
 }
 func equalRange(f *os.File, offset int64, tmp *os.File, size int64) bool {
 	var a, b [65536]byte
