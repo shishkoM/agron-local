@@ -24,7 +24,7 @@ type pairBlock struct {
 	At                              int64
 	Len, Plain, Width, Count, Delta int
 	Column                          json.RawMessage
-	Chars string
+	Chars                           string
 	CRC                             uint32
 	Decimal                         []int64
 }
@@ -298,8 +298,14 @@ func (s pairSegment) decode(src io.ReaderAt, skip map[string]bool, raw []uint32,
 		if b == nil {
 			return false
 		}
-		if native!=nil && len(d.Decimal)==0 {
-			if !native.addShortColumn(d,b,s.N){return false}
+		if native!=nil&&dayField(d){
+			if !native.addDays(d,b,s.N){return false}
+			continue
+		}
+		if native != nil && len(d.Decimal) == 0 {
+			if !native.addShortColumn(d, b, s.N) {
+				return false
+			}
 			continue
 		}
 		if len(d.Decimal) > 0 {

@@ -818,12 +818,13 @@ async function warmDictionary(idx,lex,cycle){
 }
 function nativeDecimal(part){
   if(!part.decimal)return part.width<=7&&typeof part.column==='number'&&/^[0-9]+$/.test(part.chars);
-  return part.decimal.length===4&&!part.decimal[3]&&part.column!=='phone';
+  return part.decimal.length===4&&part.column!=='phone'&&(!part.decimal[3]||
+    part.width===10&&part.decimal[3]===1&&part.decimal[1]<=16);
 }
 function laneBudget(lanes){
   // A 20M-row index can have more numeric bytes than compressed disk
   // bytes. Share this ceiling across all lanes, including their dictionaries.
-  return (navigator.deviceMemory>=8?628:navigator.deviceMemory>=4?304:112)*1048576/lanes;
+  return (navigator.deviceMemory>=8?486:navigator.deviceMemory>=4?304:112)*1048576/lanes;
 }
 async function warmColumn(idx,seg,part,cycle){
   const bytes=new Uint8Array(await idx.file.slice(part.at,part.at+part.len).arrayBuffer());
@@ -888,7 +889,7 @@ async function warmSegment(idx,seg,seen,cycle){
 async function warmPostings(idx,seg,cycle){
   const jobs=[];
   let left=idx.pageRoom;
-  for(const part of Object.values(seg.parts)){
+  for(const s of Array.isArray(seg)?seg:[seg])for(const part of Object.values(s.parts)){
     if(nativeList(idx,part)||!part.len||part.len>left||part.len>2097152||idx.packed.has(part)||idx.expanded?.has(part))continue;
     left-=part.len;
     jobs.push({at:part.at+part.info,n:part.len,apply:bytes=>{
@@ -909,6 +910,13 @@ function warmDigits(lanes=1,reserved=0){
   const sources=collections.map(t=>t.indexFile).filter(i=>i?.meta.compact&&i.file.localBase);
   const total=sources.reduce((sum,idx)=>sum+idx.meta.total,0);
   if(!total)return;
+  // The native reader handles large posting pages. Small lists and
+  // address vectors fit in a few batched reads. Fetch those first so
+  // the first query need not wait for a synchronous request per segment.
+  for(const idx of sources)if(idx.pageRoom&&idx.file.readRanges&&idx.file.nativeLists){
+    const segs=idx.meta.segments;
+    for(let k=0;k<segs.length;k+=8)steps.push(()=>warmPostings(idx,segs.slice(k,k+8),cycle));
+  }
   for(const idx of sources)if(idx.keyRoom&&typeof DecompressionStream==='function'){
     const seen=new Set();
     for(const seg of idx.meta.segments){
@@ -933,7 +941,7 @@ function warmDigits(lanes=1,reserved=0){
       }
     });
   }
-  for(const idx of sources)if(idx.pageRoom&&idx.file.readRanges)
+  for(const idx of sources)if(idx.pageRoom&&idx.file.readRanges&&!idx.file.nativeLists)
     for(const seg of idx.meta.segments)steps.push(()=>warmPostings(idx,seg,cycle));
   // Decoding Hebrew dictionaries often leaves part of the original
   // byte allowance unused. Materialize address codes only in that slack.

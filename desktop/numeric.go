@@ -21,6 +21,7 @@ type numericColumn struct {
 	bytes []byte
 }
 type numericSegment struct {
+ days []dayColumn
 	done      chan struct{}
 	ok        bool
 	columns   []numericColumn
@@ -33,7 +34,7 @@ type numericTable struct {
 }
 
 // On small devices the existing paged reader remains available.
-var nativeBudget int64 = 1032 << 20
+var nativeBudget int64 = 1168 << 20
 var preparation = make(chan struct{}, max(1, min(3, runtime.GOMAXPROCS(0)/3)))
 
 var bcd = func() [100]byte {
@@ -45,25 +46,42 @@ var bcd = func() [100]byte {
 }()
 
 func useColumn(d pairBlock) bool {
-	if string(d.Column)==`"phone"`{return false}
-	if len(d.Decimal)!=0{return len(d.Decimal)==4 && d.Decimal[3]==0}
-	if d.Width<1||d.Width>7||d.Chars==""||string(d.Column)==`"both"`{return false}
-	for _,c:=range d.Chars{if c<'0'||c>'9'{return false}}
+	if string(d.Column) == `"phone"` {
+		return false
+	}
+	if len(d.Decimal) != 0 {
+		return dayField(d)||len(d.Decimal) == 4 && d.Decimal[3] == 0
+	}
+	if d.Width < 1 || d.Width > 7 || d.Chars == "" || string(d.Column) == `"both"` {
+		return false
+	}
+	for _, c := range d.Chars {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
 	return true
 }
+
 // Raw columns are transposed, with the first digit at the left and
 // zero bytes filling shorter rows. Keep padding distinct from digit zero.
-func(s *numericSegment)addShortColumn(d pairBlock,b []byte,n int)bool{
-	field,err:=strconv.Atoi(string(d.Column))
-	if err!=nil||field<0||len(b)!=d.Width*n{return false}
-	dst:=s.newColumn(field,(d.Width+1)/2,n)
-	for plane:=0;plane<d.Width;plane++{
-		at:=plane/2*n
-		shift:=4*(plane%2)
-		for i,c:=range b[(d.Width-1-plane)*n:(d.Width-plane)*n]{
-			if c==0{continue}
-			if c<'0'||c>'9'{return false}
-			dst[at+i]=dst[at+i]&^(15<<shift)|(c-'0')<<shift
+func (s *numericSegment) addShortColumn(d pairBlock, b []byte, n int) bool {
+	field, err := strconv.Atoi(string(d.Column))
+	if err != nil || field < 0 || len(b) != d.Width*n {
+		return false
+	}
+	dst := s.newColumn(field, (d.Width+1)/2, n)
+	for plane := 0; plane < d.Width; plane++ {
+		at := plane / 2 * n
+		shift := 4 * (plane % 2)
+		for i, c := range b[(d.Width-1-plane)*n : (d.Width-plane)*n] {
+			if c == 0 {
+				continue
+			}
+			if c < '0' || c > '9' {
+				return false
+			}
+			dst[at+i] = dst[at+i]&^(15<<shift) | (c-'0')<<shift
 		}
 	}
 	return true
@@ -73,7 +91,7 @@ func (s *numericSegment) newColumn(field, width, n int) []byte {
 	for i := range b {
 		b[i] = 255
 	}
-	s.columns = append(s.columns, numericColumn{field:field, bytes:b})
+	s.columns = append(s.columns, numericColumn{field: field, bytes: b})
 	return b
 }
 func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
@@ -192,7 +210,12 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 		}
 		total += seg.N
 		for _, d := range seg.Digits {
-			if useColumn(d) {
+			if dayField(d){
+				count:=d.Decimal[2]
+				if count<1||count>int64(seg.N){return false}
+				bytes+=2*count
+				if count<int64(seg.N){bytes+=4*count}
+			}else if useColumn(d) {
 				if d.Width < 1 || d.Width > 12 {
 					return false
 				}
@@ -207,7 +230,7 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 				bytes += int64(seg.N*5 + 16)
 			}
 		}
-		if bytes+l.numericRAM > 680<<20 || bytes+l.numericRAM+l.listRAM > nativeBudget {
+		if bytes+l.numericRAM > 816<<20 || bytes+l.numericRAM+l.listRAM > nativeBudget {
 			return false
 		}
 		t.byStart[seg.Start] = &numericSegment{done: make(chan struct{}), n: seg.N}
@@ -311,7 +334,7 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 		}
 		mask := out[j*size : (j+1)*size]
 		for _, col := range seg.columns {
-			if q.Phone && (col.field != -2 || q.Exact && len(text)!=col.width) {
+			if q.Phone && (col.field != -2 || q.Exact && len(text) != col.width) {
 				continue
 			}
 			skip := false
@@ -323,6 +346,13 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 			}
 			if !skip {
 				scanNumber(col.bytes, seg.n, text, mask)
+			}
+		}
+		if !q.Phone{
+			for _,c:=range seg.days{
+				skip:=false
+				for _,v:=range q.Skip{if v==c.field{skip=true;break}}
+				if !skip{c.scan(text,mask)}
 			}
 		}
 		for n := seg.n; n < size*8; n++ {
