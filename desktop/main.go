@@ -53,7 +53,7 @@ type local struct {
 	packMu     sync.Mutex
 	numbers    map[int]*numericTable
 	numericRAM int64
-	listRAM int64
+	listRAM    int64
 	pairs      map[int]*pairIndex
 	pairBytes  int
 	settingsMu sync.Mutex
@@ -323,7 +323,7 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.mu.RUnlock()
 		json.NewEncoder(w).Encode(data)
 	case "POST lists":
-		l.selectedLists(w,r)
+		l.selectedLists(w, r)
 	case "POST digits":
 		l.searchNumbers(w, r)
 	case "GET read":

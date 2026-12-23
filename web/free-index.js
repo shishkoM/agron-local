@@ -861,7 +861,7 @@ async function warmSegment(idx,seg,seen,cycle){
         }
       }));
     }
-    if(!part.vector&&part.info&&!idx.keyBytes.has(part)){
+    if(!part.vector&&part.info&&!idx.keyBytes.has(part)&&!nativeList(idx,part)){
       read(part.at,part.info,bytes=>{
         // As with a synchronous read, postingDirectory checks this header
         // before any offsets or checksums from it can be used.
@@ -884,7 +884,7 @@ async function warmPostings(idx,seg,cycle){
   const jobs=[];
   let left=idx.pageRoom;
   for(const part of Object.values(seg.parts)){
-    if(!part.len||part.len>left||part.len>2097152||idx.packed.has(part)||idx.expanded?.has(part))continue;
+    if(nativeList(idx,part)||!part.len||part.len>left||part.len>2097152||idx.packed.has(part)||idx.expanded?.has(part))continue;
     left-=part.len;
     jobs.push({at:part.at+part.info,n:part.len,apply:bytes=>{
       if(bytes.length<=idx.pageRoom&&!idx.packed.has(part)){
@@ -957,7 +957,7 @@ function warmDigits(lanes=1,reserved=0){
         });
       };
       for(const part of seg.digits){
-        if(idx.file.nativeDigits&&nativeDecimal(part)&&part.column!=='both')continue;
+        if(idx.file.nativeDigits&&nativeDecimal(part))continue;
         if(part.width<=32||part.chars!=null)
           include((part.width+1)*seg.n,part,()=>warmColumn(idx,seg,part,cycle));
       }

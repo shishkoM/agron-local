@@ -585,6 +585,10 @@ function postingDirectory(idx,part,prepared){
   return {offsets,checks,physical,weight:offsets.byteLength+b.length+part.size*18+physical.byteLength};
 }
 function readCompactTerms(idx,seg,part,dir,selected,mask){
+  if(dir.pieces){
+    for(const chunk of dir.pieces)includeList(chunk,mask,seg.n);
+    return mask;
+  }
   if(dir.raw){
     for(const id of selected){
       const from=dir.offsets[id],to=dir.offsets[id+1];

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -19,16 +20,20 @@ type numericColumn struct {
 	bytes []byte
 }
 type numericSegment struct {
-	done    chan struct{}
-	ok      bool
-	columns []numericColumn
+	done      chan struct{}
+	ok        bool
+	columns   []numericColumn
 	listReady chan struct{}
-	lists map[int]*listData
-	n       int
+	lists     map[int]*listData
+	n         int
 }
 type numericTable struct {
 	byStart map[int]*numericSegment
 }
+
+// On small devices the existing paged reader remains available.
+var nativeBudget int64 = 1032 << 20
+var preparation = make(chan struct{}, max(1, min(3, runtime.GOMAXPROCS(0)/3)))
 
 var bcd = func() [100]byte {
 	var v [100]byte
@@ -124,16 +129,22 @@ func (l *local) openNumbers() {
 		}
 		l.files[i].Native = true
 		var need int64
-		for _,seg:=range meta.Segments{for _,p:=range seg.Parts{need+=p.cost()}}
-		if need>0 && need+l.listRAM<=352<<20 {
-			l.listRAM+=need
-			l.files[i].Lists=true
-			for _,s:=range l.numbers[i].byStart{s.listReady=make(chan struct{})}
+		for _, seg := range meta.Segments {
+			for _, p := range seg.Parts {
+				need += p.cost()
+			}
+		}
+		if need > 0 && need+l.listRAM <= 352<<20 && need+l.listRAM+l.numericRAM <= nativeBudget {
+			l.listRAM += need
+			l.files[i].Lists = true
+			for _, s := range l.numbers[i].byStart {
+				s.listReady = make(chan struct{})
+			}
 		}
 		if l.numericRAM > 0 && len(l.numbers) == 1 {
 			// Keep transient decode buffers from doubling the live column set.
 			// This is a soft process target, not a limit on the WebView.
-			debug.SetMemoryLimit(1104 << 20)
+			debug.SetMemoryLimit(nativeBudget + 72<<20)
 		}
 		readers.Add(1)
 		t := l.numbers[i]
@@ -173,7 +184,7 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 				bytes += int64(seg.N*5 + 16)
 			}
 		}
-		if bytes+l.numericRAM > 680<<20 {
+		if bytes+l.numericRAM > 680<<20 || bytes+l.numericRAM+l.listRAM > nativeBudget {
 			return false
 		}
 		t.byStart[seg.Start] = &numericSegment{done: make(chan struct{}), n: seg.N}
@@ -189,21 +200,23 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 	defer f.Close()
 	var wg sync.WaitGroup
 	for _, seg := range segs {
-		pairWorkers <- struct{}{}
+		preparation <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			defer func() { <-pairWorkers }()
+			defer func() { <-preparation }()
 			p := t.byStart[seg.Start]
 			p.ok = seg.decode(r, nil, nil, p)
 			if !p.ok {
 				p.columns = nil
 			}
 			close(p.done)
-			if p.listReady!=nil{
-				p.lists=make(map[int]*listData)
-				for id,part:=range seg.Parts{
-					if part.cost()>0{p.lists[id]=part.read(r)}
+			if p.listReady != nil {
+				p.lists = make(map[int]*listData)
+				for id, part := range seg.Parts {
+					if part.cost() > 0 {
+						p.lists[id] = part.read(r)
+					}
 				}
 				close(p.listReady)
 			}
@@ -213,6 +226,7 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 }
 
 type digitRequest struct {
+	Phone bool
 	Terms []string
 	Skip  []int
 }
@@ -273,6 +287,9 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 		}
 		mask := out[j*size : (j+1)*size]
 		for _, col := range seg.columns {
+			if q.Phone && col.field != -2 {
+				continue
+			}
 			skip := false
 			for _, v := range q.Skip {
 				if col.field == v {

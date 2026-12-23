@@ -165,3 +165,17 @@ func lockPack(f *os.File) error {
 	// Reserve a byte beyond the data rather than locking existing read ranges.
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{OffsetHigh: 0x7ffffffe})
 }
+
+// Leave space for the WebView and other applications. A table that would
+// exceed this process-wide allowance stays on the paged reader.
+func init() {
+	var mem struct {
+		Size, Load uint32
+		Total, Free uint64
+		Other [5]uint64
+	}
+	mem.Size = uint32(unsafe.Sizeof(mem))
+	if ok, _, _ := kernel.NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&mem))); ok != 0 {
+		nativeBudget = min(nativeBudget, int64(mem.Total/7), int64(mem.Free/3))
+	}
+}

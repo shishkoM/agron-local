@@ -1,0 +1,33 @@
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"hash/crc32"
+	"testing"
+)
+
+func TestListReaderChecksBeforeServing(t *testing.T) {
+	const n = 4096
+	head := make([]byte, 8+n)
+	body := make([]byte, n)
+	for i := range body {
+		head[i+8] = 1
+		body[i] = 2
+	}
+	binary.LittleEndian.PutUint32(head, n)
+	binary.LittleEndian.PutUint32(head[4:], crc32.ChecksumIEEE(body))
+	p := listPage{At: 8, Size: n, Info: len(head), Plain: n, Len: n, CRC: crc32.ChecksumIEEE(head)}
+	raw := append(append(make([]byte, 8), head...), body...)
+	data := p.read(bytes.NewReader(raw))
+	if data == nil || data.offsets[n] != n || !bytes.Equal(data.raw, body) {
+		t.Fatal("list mismatch")
+	}
+	for _, at := range []int{8, len(raw) - 1} {
+		raw[at] ^= 1
+		if p.read(bytes.NewReader(raw)) != nil {
+			t.Fatal("accepted damaged page")
+		}
+		raw[at] ^= 1
+	}
+}

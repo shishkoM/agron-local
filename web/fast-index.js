@@ -1028,7 +1028,7 @@ function termRanges(idx,segments,cond,dirs=new Map(),collect){
     const lex=idx.meta.lex[part.lex];
     if(idx.smallBytes?.has(lex))dirs.set(lex.at,idx.smallBytes.get(lex));
     else if(!idx.lex?.has(lex)&&!(directKeys(part,lex,cond)&&(cond.cache.has(lex)||idx.keyBytes?.has(lex))))add(dirs,lex.at,lex.len);
-    if(!part.vector){
+    if(!part.vector&&!(idx.file?.nativeLists&&cond.scan&&directKeys(part,lex,cond)&&nativeList(idx,part))){
       const header=idx.keyBytes?.get(part);
       if(header)dirs.set(part.at,header);
       else add(dirs,part.at,part.info);
@@ -1099,6 +1099,13 @@ function primePages(idx,parts,cond,dirs,prepared){
       if(selected.length<=256)cond.cache.set(lex,selected);
       if(selected.length)pages.mayMatch=true;
       if(part.vector&&selected.length&&!idx.packed?.has(part))add(pages,part.at,part.len);
+      if(selected.length&&cond.batch?.lists&&nativeList(idx,part)){
+        dir={};
+        pages.matches??=new Map();
+        pages.matches.set(part,{dir,selected});
+        if(!(group>=0&&selected.length===part.size))cond.batch.lists.push({dir,selected,group,part,dirs});
+        continue;
+      }
       if(selected.length&&!part.vector){
         const shared=cond.batch?.posting;
         dir=idx.expanded?.get(part)??shared?.get(part);

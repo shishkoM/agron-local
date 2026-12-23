@@ -113,13 +113,13 @@ function parallelNumbers(idx,plan){
 // the requested masks. An incomplete response must use the ordinary reader.
 async function nativeNumbers(idx,seg,msg,stale){
   if(!idx.file.nativeDigits)return;
-  const requests=msg.requests.filter(q=>!q.quickPair&&!q.phoneOnly&&!q.anchor&&!q.age&&q.field==null&&
-    (!q.alias||q.alias===q.raw)&&/^\d{1,12}$/.test(q.raw));
+  const requests=msg.requests.filter(q=>!q.quickPair&&!q.anchor&&!q.age&&q.field==null&&
+    (q.phoneOnly?/^\d{1,12}$/.test(q.alias):(!q.alias||q.alias===q.raw)&&/^\d{1,12}$/.test(q.raw)));
   if(!requests.length)return;
   const controller=new AbortController();
   wordReads.set(msg.ticket,controller);
   try{
-    const body=JSON.stringify(requests.map(q=>({terms:[q.raw],skip:Array.from(q.skip||[]).filter(x=>x>=0)})));
+    const body=JSON.stringify(requests.map(q=>({terms:[q.phoneOnly?q.alias:q.raw],phone:!!q.phoneOnly,skip:Array.from(q.skip||[]).filter(x=>x>=0)})));
     const response=await fetch(idx.file.localBase+'digits?i='+idx.file.slot+'&s='+seg.start,{
       method:'POST',headers:{'X-Index':'agron-v10'},body,signal:controller.signal});
     if(!response.ok||stale())return;
@@ -154,7 +154,7 @@ async function numericMessage(msg){
           const lex=idx.meta.lex[part.lex];
           if((lex.raw||lex.len)>maxWordBytes)continue;
           unique.add(lex);
-          if(!part.vector)headers+=part.info;
+          if(!part.vector&&!nativeList(idx,part))headers+=part.info;
         }
         for(const part of seg.digits)digits+=seg.n*(part.width+1);
         for(const group of [seg,...seg.routes||[]])if(group.numbers?.length)
@@ -176,7 +176,7 @@ async function numericMessage(msg){
     if(navigator.deviceMemory>=8&&msg.count>1){
       for(const idx of laneIndexes.values()){
         const bytes=idx.meta.segments.reduce((n,seg)=>n+Object.values(seg.parts)
-          .reduce((sum,p)=>sum+p.len,0),0);
+          .reduce((sum,p)=>sum+(nativeList(idx,p)?0:p.len),0),0);
         idx.packed=new Map();
         idx.pageRoom=Math.min(bytes,Math.floor(budget*.35)-pageRoom);
         pageRoom+=idx.pageRoom;
@@ -195,7 +195,7 @@ async function numericMessage(msg){
     // Send only the address hits separately. The parent owns the current
     // source selection and applies its conflict mask before unioning hits.
     const matches=[],stale=()=>ticket<=cancelledThrough;
-    await nativeNumbers(idx,seg,msg,stale);
+    if(idx.file.nativeDigits)await nativeNumbers(idx,seg,msg,stale);
     if(stale())return;
     for(const q of msg.requests){
       const hidden=q.skip?{skip:q.skip}:null,mask=new Uint32Array(Math.ceil(seg.n/32));
@@ -554,6 +554,43 @@ async function readWordAhead({slot,start,queries,ticket}){
     return batches;
   }finally{if(controller)wordReads.delete(ticket)}
 }
+// A direct request is useful only for large non-vector columns. If a
+// table cannot fit on the launcher, or a request fails, take the standard
+// path for that segment without treating a partial response as a result.
+function nativeList(idx,part){
+  return idx.file.nativeLists&&!part.vector&&part.size>=4096&&part.size<=2000000&&part.plain<=16777216;
+}
+async function fetchLists(idx,seg,ticket,lists,stale){
+  const ctrl=new AbortController();
+  wordReads.set(ticket,ctrl);
+  try{
+    const body=JSON.stringify(lists.map(({group,selected})=>({group,ids:selected})));
+    const res=await fetch(idx.file.localBase+'lists?i='+idx.file.slot+'&s='+seg.start,{
+      method:'POST',body,headers:{'X-Index':'agron-v10'},signal:ctrl.signal});
+    if(!res.ok)throw Error();
+    const bytes=new Uint8Array(await res.arrayBuffer()),dv=new DataView(bytes.buffer);
+    if(stale())return;
+    requestedBytes+=bytes.length;
+    let at=0;
+    for(const {selected,dir} of lists){
+      const pieces=[];
+      for(let i=0;i<selected.length;i++){
+        const size=dv.getUint32(at,true);at+=4;
+        checkIndex(size>0&&at+size<=bytes.length);
+        pieces.push(bytes.subarray(at,at+size));at+=size;
+      }
+      dir.pieces=pieces;
+    }
+    checkIndex(at===bytes.length);
+  }catch{
+    if(stale())return;
+    idx.file.nativeLists=false;
+    for(const {dir,part,dirs} of lists){
+      delete dir.pieces;
+      Object.assign(dir,postingDirectory(idx,part,dirs));
+    }
+  }finally{wordReads.delete(ticket)}
+}
 async function wordMessage({slot,start,ticket,queries,ahead}){
   const before=requestedBytes;
   lastDigitRequest=performance.now();
@@ -564,12 +601,13 @@ async function wordMessage({slot,start,ticket,queries,ahead}){
     const batches=ahead&&await ahead;
     // Fetch shared posting pages once for all words in this segment.
     // Each predicate still owns its list of matching dictionary entries.
-    const jobs=[],data=new Map(),collect=rangeCollector(jobs,8*1048576);
+    const jobs=[],lists=[],data=new Map(),collect=rangeCollector(jobs,8*1048576);
     const pages={data,add:(_,at,n)=>collect(data,at,n)},prepared=[];
     for(const [j,query] of queries.entries()){
       if(stale())return;
       const cond=wordCondition(idx,query),batch=batches?.[j];
       if(batch&&queries.length>1)batch.pages=pages;
+      if(batch&&idx.file.nativeLists)batch.lists=lists;
       await primeTerms(idx,[seg],{...cond,stale,batch});
       if(stale())return;
       if(query.required&&queries.length>1&&idx.readAhead?.mayMatch===false){
@@ -578,7 +616,10 @@ async function wordMessage({slot,start,ticket,queries,ahead}){
       }
       prepared.push({query,cond,readAhead:idx.readAhead});
     }
+    const remote=lists.length&&fetchLists(idx,seg,ticket,lists,stale);
     if(jobs.length)gatherRanges(idx.file,jobs);
+    if(remote)await remote;
+    if(stale())return;
     for(const {query,cond,readAhead} of prepared){
       const {skip,i,retain}=query;
       idx.readAhead=readAhead;

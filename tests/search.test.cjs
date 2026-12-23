@@ -1458,8 +1458,9 @@ test('warmed word batches obey their budget and skip missing terms without hidin
   await db.warmSegment(idx,seg,new Set(),0);
   await db.warmPostings(idx,seg,0);
   assert.ok(idx.keyRoom<1048576&&idx.keyRoom>=0);
-  assert.equal(idx.pageRoom,1048576-Object.values(seg.parts).reduce((n,p)=>n+db.postingWeight(seg,p),0));
-  assert.ok(idx.expanded.has(seg.parts[-1]));
+  assert.equal(idx.pageRoom,1048576-Object.values(seg.parts).reduce((n,p)=>n+p.len,0));
+  assert.ok(idx.packed.has(seg.parts[-1]));
+  assert.equal(idx.expanded.size,0);
   db.idx=idx;db.requestedBytes=0;db.performance=performance;db.postMessage=d=>db.answer=d;
   vm.runInContext('laneIndexes=new Map([[3,idx]])',db);
   const run=async words=>{
