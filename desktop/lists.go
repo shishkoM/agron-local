@@ -18,28 +18,39 @@ type listPage struct {
 	At                          int64
 	Vector                      bool
 	Size, Info, Raw, Len, Plain int
- Lex,Rows,Bytes int
+	Lex, Rows, Bytes            int
 	CRC                         uint32
 }
 type listData struct {
-	raw []byte
+	raw     []byte
 	lengths []byte
-	index []checkpoint
-	count int
+	index   []checkpoint
+	count   int
 }
 
 // Each checkpoint covers 32 posting numbers. Leave the other lengths
 // in the exact variable-width encoding used in the primary index.
-type checkpoint struct {at, offset uint32}
+type checkpoint struct{ at, offset uint32 }
+
 func (p *listData) list(id int) []byte {
-	if id<0||id>=p.count{return nil}
-	base:=p.index[id>>5]
-	b,at:=p.lengths[base.at:],int(base.offset)
-	for i:=id&31;;i--{
-		n:=int(b[0])
-		if n<128{b=b[1:]}else{v,k:=binary.Uvarint(b);n=int(v);b=b[k:]}
-		if i==0{return p.raw[at:at+n]}
-		at+=n
+	if id < 0 || id >= p.count {
+		return nil
+	}
+	base := p.index[id>>5]
+	b, at := p.lengths[base.at:], int(base.offset)
+	for i := id & 31; ; i-- {
+		n := int(b[0])
+		if n < 128 {
+			b = b[1:]
+		} else {
+			v, k := binary.Uvarint(b)
+			n = int(v)
+			b = b[k:]
+		}
+		if i == 0 {
+			return p.raw[at : at+n]
+		}
+		at += n
 	}
 }
 
@@ -49,7 +60,7 @@ func (p listPage) cost() int64 {
 		p.At < 8 || p.At > 1<<56 {
 		return 0
 	}
-	return int64(p.Plain + max(p.Raw,p.Info) + 8*((p.Size+31)/32))
+	return int64(p.Plain + max(p.Raw, p.Info) + 8*((p.Size+31)/32))
 }
 
 func (p listPage) read(r io.ReaderAt) *listData {
@@ -91,10 +102,12 @@ func (p listPage) read(r io.ReaderAt) *listData {
 	}
 	lengths := header[8*n:]
 	pos := uint32(0)
-	index:=make([]checkpoint,(p.Size+31)/32)
-	all:=lengths
+	index := make([]checkpoint, (p.Size+31)/32)
+	all := lengths
 	for i := 0; i < p.Size; i++ {
-		if i&31==0{index[i>>5]=checkpoint{uint32(len(all)-len(lengths)),pos}}
+		if i&31 == 0 {
+			index[i>>5] = checkpoint{uint32(len(all) - len(lengths)), pos}
+		}
 		size, k := binary.Uvarint(lengths)
 		if k <= 0 || size == 0 || size > uint64(p.Plain)-uint64(pos) {
 			return nil
@@ -120,8 +133,10 @@ func (p listPage) read(r io.ReaderAt) *listData {
 	if len(b) != 0 {
 		return nil
 	}
-	if p.Raw==0{all=bytes.Clone(all)}
-	return &listData{data,all,index,p.Size}
+	if p.Raw == 0 {
+		all = bytes.Clone(all)
+	}
+	return &listData{data, all, index, p.Size}
 }
 
 func (l *local) selectedLists(w http.ResponseWriter, r *http.Request) {

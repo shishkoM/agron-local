@@ -41,8 +41,8 @@ type pairSegment struct {
 type pairSource struct {
 	Identity, Origin string
 	Segments         []pairSegment
- Lex,Banks []wordBlock
- Compact int
+	Lex, Banks       []wordBlock
+	Compact          int
 }
 type pairHints struct {
 	Version, Format  int

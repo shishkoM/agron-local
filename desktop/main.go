@@ -324,7 +324,7 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		l.mu.RUnlock()
 		json.NewEncoder(w).Encode(data)
 	case "POST batch":
-		l.batch(w,r)
+		l.batch(w, r)
 	case "POST lists":
 		l.selectedLists(w, r)
 	case "POST digits":

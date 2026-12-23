@@ -1,6 +1,7 @@
 package main
 
 import (
+"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,12 +18,14 @@ import (
 // a missing digit, so a match cannot cross a blank or a number boundary.
 type numericColumn struct {
 	field int
-	width int
+ dense,raw bool
+ fixed []byte
+ width int
 	bytes []byte
 }
 type numericSegment struct {
-	fields map[int]wordField
- expected map[int]bool
+	fields    map[int]wordField
+	expected  map[int]bool
 	days      []dayColumn
 	done      chan struct{}
 	ok        bool
@@ -33,12 +36,12 @@ type numericSegment struct {
 }
 type numericTable struct {
 	byStart map[int]*numericSegment
- catalog *wordCatalog
+	catalog *wordCatalog
 }
 
 // On small devices the existing paged reader remains available.
 var nativeBudget int64 = 1296 << 20
-var preparation = make(chan struct{}, max(1, min(3, runtime.GOMAXPROCS(0)/3)))
+var preparation = make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0)/2)))
 
 var bcd = func() [100]byte {
 	var v [100]byte
@@ -74,7 +77,11 @@ func (s *numericSegment) addShortColumn(d pairBlock, b []byte, n int) bool {
 		return false
 	}
 	dst := s.newColumn(field, (d.Width+1)/2, n)
-	for plane := 0; plane < d.Width; plane++ {
+	c:=&s.columns[len(s.columns)-1]
+ c.dense=bytes.IndexByte(b[:n],0)<0
+ c.raw=true
+ c.width=d.Width
+ for plane := 0; plane < d.Width; plane++ {
 		at := plane / 2 * n
 		shift := 4 * (plane % 2)
 		for i, c := range b[(d.Width-1-plane)*n : (d.Width-plane)*n] {
@@ -119,6 +126,7 @@ func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
 	width := (d.Width + 1) / 2
 	dst := s.newColumn(field, width, n)
 	s.columns[len(s.columns)-1].width = d.Width
+ s.columns[len(s.columns)-1].dense=count==n
 	values := b[offset:]
 	used := 0
 	for i := 0; i < n; i++ {
@@ -181,10 +189,10 @@ func (l *local) openNumbers() {
 		if need > 0 && need+l.listRAM <= 480<<20 && need+l.listRAM+l.numericRAM <= nativeBudget {
 			l.listRAM += need
 			l.files[i].Lists = true
-			if c,b:=newCatalog(meta);c!=nil&&b+l.listRAM+l.numericRAM<=nativeBudget{
-				l.listRAM+=b
-				l.files[i].Batch=true
-				l.numbers[i].catalog=c
+			if c, b := newCatalog(meta); c != nil && b+l.listRAM+l.numericRAM <= nativeBudget {
+				l.listRAM += b
+				l.files[i].Batch = true
+				l.numbers[i].catalog = c
 			}
 			for _, s := range l.numbers[i].byStart {
 				s.listReady = make(chan struct{})
@@ -223,7 +231,7 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 				if count < 1 || count > int64(seg.N) {
 					return false
 				}
-				bytes += 2 * count
+				bytes+=count;if d.Decimal[1]>8{bytes+=count}
 				if count < int64(seg.N) {
 					bytes += 4 * count
 				}
@@ -265,8 +273,10 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 			defer func() { <-preparation }()
 			p := t.byStart[seg.Start]
 			p.ok = seg.decode(r, nil, nil, p)
-			if !p.ok {
-				p.columns = nil
+			if p.ok {
+     for i:=range p.columns {p.columns[i].shrink(p.n)}
+    }else{
+     p.columns = nil
 			}
 			close(p.done)
 			if p.listReady != nil {
@@ -276,10 +286,13 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 						p.lists[id] = part.read(r)
 					}
 				}
-				if t.catalog!=nil{
- p.expected=make(map[int]bool)
- for id:=range seg.Parts{p.expected[id]=true}
- p.fields=t.catalog.readFields(r,seg,p.lists)}
+				if t.catalog != nil {
+					p.expected = make(map[int]bool)
+					for id := range seg.Parts {
+						p.expected[id] = true
+					}
+					p.fields = t.catalog.readFields(r, seg, p.lists)
+				}
 				close(p.listReady)
 			}
 		}()
@@ -349,7 +362,7 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		mask := out[j*size : (j+1)*size]
-		seg.scanDigits(q,text,mask,nil)
+		seg.scanDigits(q, text, mask, nil)
 		for n := seg.n; n < size*8; n++ {
 			mask[n>>3] &= ^byte(1 << (n & 7))
 		}
@@ -359,8 +372,55 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 	w.Write(out)
 }
 
+func (c numericColumn) anchored(n int,text string,exact bool,mask []byte){
+ if len(text)>c.width || exact && !c.raw && len(text)!=c.width {return}
+ // The variable-length columns are left aligned and padded on the right.
+ var q [16]byte
+ for i:=0;i<len(text);i++ {
+  k:=c.width-1-i; shift:=4*(k&1)
+  q[k/2]|=(text[i]-48)<<shift; q[8+k/2]|=15<<shift
+ }
+ if exact && len(text)<c.width{
+  k:=c.width-1-len(text);shift:=4*(k&1)
+  q[k/2]|=15<<shift;q[8+k/2]|=15<<shift
+ }
+ c.project(0,n,&q,(c.width+1)/2,mask)
+}
+// If every row has the same high pair (including padding), keep one
+// copy. Check these constants once per pattern, outside the SIMD loop.
+func (c *numericColumn) shrink(n int){
+ if n<4096{return}
+ planes:=(len(c.bytes)-16)/n
+ k:=planes
+ for k>0 {
+  block:=c.bytes[(k-1)*n:k*n]
+  if block[0]!=block[n-1] || bytes.Count(block,block[:1])!=n {break}
+  k--
+ }
+ if k==planes{return}
+ c.fixed=make([]byte,planes-k)
+ for i:=range c.fixed {c.fixed[i]=c.bytes[(k+i)*n]}
+ data:=make([]byte,k*n+16)
+ copy(data,c.bytes[:k*n])
+ c.bytes=data
+}
+func(c numericColumn) project(col,n int,q *[16]byte,length int,mask []byte){
+ planes:=(len(c.bytes)-16)/n
+ for length>0 && col+length>planes{
+  length--
+  if c.fixed[col+length-planes]&q[8+length]!=q[length]{return}
+ }
+ if length==0{
+  for i:=range mask {mask[i]=255}
+  return
+ }
+ matchBCD(&c.bytes[col*n],n,q,length,&mask[0])
+}
 func scanNumber(b []byte, n int, text string, mask []byte) {
-	width := (len(b) - 16) / n
+	numericColumn{bytes:b}.scan(n,text,mask)
+}
+func(c numericColumn) scan(n int,text string,mask []byte){
+ width:=(len(c.bytes)-16)/n+len(c.fixed)
 	for parity := 0; parity < 2; parity++ {
 		var q [16]byte
 		length := (len(text) + parity + 1) / 2
@@ -373,41 +433,43 @@ func scanNumber(b []byte, n int, text string, mask []byte) {
 			q[8+at] |= 15 << shift
 		}
 		for col := 0; col+length <= width; col++ {
-			matchBCD(&b[col*n], n, &q, length, &mask[0])
+			c.project(col,n,&q,length,mask)
 		}
 	}
 }
 
-func (seg *numericSegment)scanDigits(q digitRequest,text string,mask,hidden []byte){
-		for _, col := range seg.columns {
-			if q.Phone && (col.field != -2 || q.Exact && len(text) != col.width) {
-				continue
+func (seg *numericSegment) scanDigits(q digitRequest, text string, mask, hidden []byte) {
+	for _, col := range seg.columns {
+		if q.Phone && (col.field != -2 || q.Exact && len(text) != col.width) {
+			continue
+		}
+		skip := false
+		for _, v := range q.Skip {
+			if col.field == v {
+				skip = true
+				break
 			}
+		}
+		if !skip {
+			col.scan(seg.n,text,mask)
+		} else if hidden != nil {
+			col.scan(seg.n,text,hidden)
+		}
+	}
+	if !q.Phone {
+		for _, c := range seg.days {
 			skip := false
 			for _, v := range q.Skip {
-				if col.field == v {
+				if v == c.field {
 					skip = true
 					break
 				}
 			}
 			if !skip {
-				scanNumber(col.bytes, seg.n, text, mask)
-			}else if hidden!=nil{scanNumber(col.bytes,seg.n,text,hidden)
+				c.scan(text, mask)
+			} else if hidden != nil {
+				c.scan(text, hidden)
 			}
 		}
-		if !q.Phone {
-			for _, c := range seg.days {
-				skip := false
-				for _, v := range q.Skip {
-					if v == c.field {
-						skip = true
-						break
-					}
-				}
-				if !skip {
-					c.scan(text, mask)
-				}else if hidden!=nil{c.scan(text,hidden)
-				}
-			}
-		}
- }
+	}
+}

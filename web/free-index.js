@@ -740,6 +740,8 @@ function addNumericMatches(idx,states,q,masks){
   }else if(q.blank||q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw))freeNumbers(idx,states,q,masks);
 }
 function freeMatches(idx,states,q){
+  if(q.prepared?.complete&&states.length===1&&q.prepared.seg===states[0].seg)
+    return new Map([[states[0],q.prepared.mask]]);
   if(q.quickMask)return new Map(states.map(s=>[s,q.quickMask(s.seg)]));
   const masks=new Map(states.map(s=>[s,new Uint32Array(Math.ceil(s.seg.n/32))]));
   // A search such as "first last" can reuse the complete mask for "first".

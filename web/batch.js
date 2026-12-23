@@ -15,7 +15,27 @@ function batchTerms(idx,plan){
   const fields=plan.tests.flatMap(q=>q.any?q.any.flat():[q]);
   for(const q of [...fields,...plan.required,...plan.phrases||[]]){
     if(q.quickMask||q.verify)continue;
-    if(q.quickPair||q.blank||q.field!=null||q.age||q.special)return;
+    if(q.quickPair)return;
+    if(q.field!=null){
+      if(!q.blank&&!/^\d{1,12}$/.test(q.raw))return;
+      if(!meta.segments.every(s=>s.digits.some(p=>p.column===q.field&&nativeDecimal(p)&&
+        (q.age?p.decimal?.[3]===1:!p.decimal?.[3])&&(!p.decimal||p.decimal[2]===s.n))))return;
+      terms.push({q,query:{field:q.field,text:q.raw,skip:[],age:q.age,edge:q.blank?'blank':q.anchor==='prefix'?'prefix':'',exact:q.anchor==='equal'}});
+      continue;
+    }
+    if(q.special||q.edge==='missing'||q.edge==='blank'){
+      const integer=!!q.special;
+      if(integer&&(!['house','booth'].includes(q.special)||!/^\d{1,12}$/.test(q.typed)))return;
+      if(!meta.segments.every(seg=>{
+        const part=seg.parts[q.group];
+        if(!part)return false;
+        const chars=meta.lex[part.lex]?.chars;
+        if(integer)return chars!=null&&/^[0-9]+$/.test(chars);
+        return q.edge==='blank'||chars!=null&&/^[א-ת0-9 ]*$/.test(chars);
+      }))return;
+      terms.push({q,query:{text:integer?q.typed.replace(/^0+(?=\d)/,''):'',groups:[q.group],skip:[],edge:q.edge||'',integer}});
+      continue;
+    }
     const word=wordRequest(meta,q);
     const text=q.phoneOnly?q.alias:word?.text;
     if(!text||text.length>80||!/^[א-ת0-9a-z ]+$/.test(text))return;
@@ -37,7 +57,7 @@ function batchTerms(idx,plan){
       })))return;
     }
     const skip=Array.from(word?.skip||[]);
-    terms.push({q,query:{text,groups:use,skip,digits,phone:!!q.phoneOnly,exact:!!q.exact||q.anchor==='equal',edge:q.edge||''}});
+    terms.push({q,query:{text,groups:use,skip,digits,phone:!!q.phoneOnly,exact:!!q.exact&&!q.edge||q.anchor==='equal',edge:q.edge||''}});
   }
   if(terms.length&&terms.length<=8)return terms;
 }
@@ -90,6 +110,7 @@ function localBatch(idx,plan){
           mergeVisible(mask,suppressed,seg,q.hidden.blocked);
           at+=size*4;
         }
+        if(q.age)fixedAgeMatches(seg,q.age,mask);
         q.prepared={seg,mask,complete:true};
       }
       return true;
