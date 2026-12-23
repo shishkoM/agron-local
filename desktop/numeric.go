@@ -25,8 +25,7 @@ type numericColumn struct {
 	bytes      []byte
 }
 type numericSegment struct {
-	fields    map[int]wordField
-	expected  map[int]bool
+	fields    map[int]readField
 	days      []dayColumn
 	done      chan struct{}
 	ok        bool
@@ -194,6 +193,7 @@ func (l *local) openNumbers() {
 				l.listRAM += b
 				l.files[i].Batch = true
 				l.numbers[i].catalog = c
+    for _,seg:=range meta.Segments{l.numbers[i].byStart[seg.Start].fields=c.bind(r,seg.Parts)}
 			}
 			for _, s := range l.numbers[i].byStart {
 				s.listReady = make(chan struct{})
@@ -287,19 +287,13 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 			close(p.done)
 			if p.listReady != nil {
 				p.lists = make(map[int]*listData)
-				for id, part := range seg.Parts {
-					if part.cost() > 0 {
-						p.lists[id] = part.read(r)
-					}
-				}
-				if t.catalog != nil {
-					p.expected = make(map[int]bool)
-					for id := range seg.Parts {
-						p.expected[id] = true
-					}
-					p.fields = t.catalog.readFields(r, seg, p.lists)
-				}
-				close(p.listReady)
+				for id,part:=range seg.Parts {
+     if load:=p.fields[id];load!=nil {
+      field,_:=load()
+      if field.page!=nil {p.lists[id]=field.page}
+     }else if part.cost()>0 {p.lists[id]=part.read(r)}
+    }
+    close(p.listReady)
 			}
 		}()
 	}

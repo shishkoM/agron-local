@@ -207,26 +207,28 @@ func (w *wordData) parse(raw []byte, want int) bool {
 	w.labels = out
 	return base == uint32(count)
 }
-func (c *wordCatalog) readFields(r io.ReaderAt, s pairSegment, lists map[int]*listData) map[int]wordField {
-	result := make(map[int]wordField, len(s.Parts))
-	for id, p := range s.Parts {
-		keys := &c.keys[p.Lex]
-		if !keys.load(r, p.Size) {
-			continue
-		}
-		f := wordField{keys: keys, page: lists[id]}
-		if p.Vector {
-			f.stride = p.Bytes
-			f.codes = wordBytes(r, p.At, p.Len, p.Plain, p.CRC, true)
-			if len(f.codes) != p.Plain {
-				continue
-			}
-		} else if f.page == nil {
-			continue
-		}
-		result[id] = f
-	}
-	return result
+// Bind each column before publishing the table. Either the foreground
+// query or the background loader can claim it. Both see the same result,
+// including a failure. The loader visits every cell before closing r.
+type readField func() (wordField,bool)
+func (c *wordCatalog) bind(r io.ReaderAt,parts map[int]listPage)map[int]readField{
+ result:=make(map[int]readField,len(parts))
+ for id,p:=range parts{
+  keys:=&c.keys[p.Lex]
+  result[id]=sync.OnceValues(func()(wordField,bool){
+   f:=wordField{keys:keys}
+   if p.Vector {
+    f.stride=p.Bytes
+    f.codes=wordBytes(r,p.At,p.Len,p.Plain,p.CRC,true)
+    if len(f.codes)!=p.Plain{return wordField{},false}
+   }else{
+    f.page=p.read(r)
+    if f.page==nil{return wordField{},false}
+   }
+   return f,keys.load(r,p.Size)
+  })
+ }
+ return result
 }
 
 type wordCondition struct {

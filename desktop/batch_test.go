@@ -66,7 +66,7 @@ func TestBatchKeys(t *testing.T) {
 	}
 	w.count = 8
 	f := wordField{keys: &w, codes: []byte{1, 2, 3, 0}, stride: 1}
-	s := numericSegment{n: 4, fields: map[int]wordField{3: f}}
+	s := numericSegment{n: 4, fields:map[int]readField{3:func()(wordField,bool){return f,true}}}
 	out, suppressed := []byte{8, 0, 0, 0}, make([]byte, 4)
 	q := &lookup{wordCondition: wordCondition{Text: "יעקב", Groups: []int{3}, Skip: []int{3}}}
 	if !s.apply(q, out, suppressed) || out[0] != 8 || suppressed[0] != 7 {
