@@ -22,6 +22,8 @@ type numericSegment struct {
 	done    chan struct{}
 	ok      bool
 	columns []numericColumn
+	listReady chan struct{}
+	lists map[int]*listData
 	n       int
 }
 type numericTable struct {
@@ -121,10 +123,17 @@ func (l *local) openNumbers() {
 			continue
 		}
 		l.files[i].Native = true
+		var need int64
+		for _,seg:=range meta.Segments{for _,p:=range seg.Parts{need+=p.cost()}}
+		if need>0 && need+l.listRAM<=352<<20 {
+			l.listRAM+=need
+			l.files[i].Lists=true
+			for _,s:=range l.numbers[i].byStart{s.listReady=make(chan struct{})}
+		}
 		if l.numericRAM > 0 && len(l.numbers) == 1 {
 			// Keep transient decode buffers from doubling the live column set.
 			// This is a soft process target, not a limit on the WebView.
-			debug.SetMemoryLimit(768 << 20)
+			debug.SetMemoryLimit(1104 << 20)
 		}
 		readers.Add(1)
 		t := l.numbers[i]
@@ -191,6 +200,13 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 				p.columns = nil
 			}
 			close(p.done)
+			if p.listReady!=nil{
+				p.lists=make(map[int]*listData)
+				for id,part:=range seg.Parts{
+					if part.cost()>0{p.lists[id]=part.read(r)}
+				}
+				close(p.listReady)
+			}
 		}()
 	}
 	wg.Wait()

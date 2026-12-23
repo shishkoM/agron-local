@@ -878,34 +878,16 @@ async function warmSegment(idx,seg,seen,cycle){
   }
   await Promise.all(work.map(job=>job()));
 }
-// Keep large posting lists decoded where possible. A free-text query
-// also touches the individual name, street and polling-place fields.
-// The byte ceiling includes the offsets of all expanded lists.
-function postingWeight(seg,part){
-  return !part.vector&&part.size>=4096?
-    part.plain+4*(part.size+1):part.len;
-}
+// Keep one compressed copy per posting page. Charge the physical
+// length, so a table with large decoded lists cannot starve later tables.
 async function warmPostings(idx,seg,cycle){
   const jobs=[];
   let left=idx.pageRoom;
   for(const part of Object.values(seg.parts)){
     if(!part.len||part.len>left||part.len>2097152||idx.packed.has(part)||idx.expanded?.has(part))continue;
-    const size=postingWeight(seg,part);
-    const header=idx.keyBytes.get(part);
-    const expand=idx.expanded&&header&&size>part.len&&size<=left&&size<=8388608&&part.size<10000;
-    left-=expand?size:part.len;
+    left-=part.len;
     jobs.push({at:part.at+part.info,n:part.len,apply:bytes=>{
-      if(expand&&size<=idx.pageRoom){
-        const dir=postingDirectory(idx,part,new Map([[part.at,header]]));
-        const raw=new Uint8Array(part.plain);
-        for(let i=0;i<dir.checks.length;i++){
-          const page=bytes.subarray(dir.physical[i],dir.physical[i+1]);
-          const n=Math.min(listPageSize,raw.length-i*listPageSize);
-          checkIndex(indexCheck(page)===dir.checks[i]);
-          raw.set(n===page.length?page:unpackBytes(page,n),i*listPageSize);
-        }
-        idx.expanded.set(part,{raw,offsets:dir.offsets});idx.pageRoom-=size;
-      }else if(bytes.length<=idx.pageRoom&&!idx.packed.has(part)){
+      if(bytes.length<=idx.pageRoom&&!idx.packed.has(part)){
         idx.packed.set(part,bytes);idx.pageRoom-=bytes.length;
       }
     }});

@@ -176,10 +176,9 @@ async function numericMessage(msg){
     if(navigator.deviceMemory>=8&&msg.count>1){
       for(const idx of laneIndexes.values()){
         const bytes=idx.meta.segments.reduce((n,seg)=>n+Object.values(seg.parts)
-          .reduce((sum,p)=>sum+postingWeight(seg,p),0),0);
+          .reduce((sum,p)=>sum+p.len,0),0);
         idx.packed=new Map();
-        idx.expanded=new Map();
-        idx.pageRoom=Math.min(bytes,Math.floor(budget*.31)-pageRoom);
+        idx.pageRoom=Math.min(bytes,Math.floor(budget*.35)-pageRoom);
         pageRoom+=idx.pageRoom;
       }
     }

@@ -35,6 +35,7 @@ type pairSegment struct {
 	N, Start        int
 	Digits, Numbers []pairBlock
 	Routes          []pairGroup
+	Parts map[int]listPage
 }
 type pairSource struct {
 	Identity, Origin string
