@@ -28,16 +28,18 @@ import (
 var page []byte
 
 type entry struct {
-	Name     string   `json:"name"`
-	Size     int64    `json:"size"`
-	Modified int64    `json:"lastModified"`
-	Slot     int      `json:"slot"`
-	Auto     bool     `json:"managed,omitempty"`
-	Skip     []string `json:"skip,omitempty"`
-	Packed   bool     `json:"packed,omitempty"`
-	offset   int64
-	info     os.FileInfo
-	folder   string
+	Name      string   `json:"name"`
+	Size      int64    `json:"size"`
+	Modified  int64    `json:"lastModified"`
+	Slot      int      `json:"slot"`
+	Auto      bool     `json:"managed,omitempty"`
+	Skip      []string `json:"skip,omitempty"`
+	Packed    bool     `json:"packed,omitempty"`
+	Quick     *entry   `json:"quick,omitempty"`
+	quickName string
+	offset    int64
+	info      os.FileInfo
+	folder    string
 }
 type local struct {
 	root       string
@@ -324,6 +326,14 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case "POST quick":
+		d, e := l.saveQuick(r)
+		if e != nil {
+			http.Error(w, "accelerator not saved", 507)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(d)
 	case "POST save":
 		d, e := l.save(r)
 		if e != nil {

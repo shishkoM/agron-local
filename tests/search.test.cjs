@@ -1560,3 +1560,156 @@ test('concurrent numeric and dictionary reads own their bytes and cancellation t
   assert.deepEqual(answers.map(m=>[m.ticket,m.bytes,m.matches[0].mask[0]]),[[7,6,4],[6,6,2]]);
   assert.equal(vm.runInContext('wordReads.size',db),0);
 });
+
+test('two-source saved links restore backward references exactly and reject broken pairs',async()=>{
+  const db=companionContext(),counts=[3,null,3],tables=[{count:3},null,{count:3}];
+  const pack=async a=>companion(db.packPositions({kind:'people',identity:'i',counts,total:6,backward:true},
+    new Uint8Array(Uint32Array.from(a).buffer)));
+  const saved=await pack([0,0,0,3,1,0]);
+  const {index}=await db.restorePeople(saved,'i',tables,[],true);
+  assert.deepEqual(Array.from(index.next),[5,0,4,3,1,0]);
+  assert.deepEqual(Array.from(index.removed),[0,0,2]);
+  for(const a of [[1,0,0,3,0,0],[0,0,0,4,0,0],[0,0,0,1,1,0]]){
+    const bad=await pack(a);
+    assert.throws(()=>db.restorePeople(bad,'i',tables));
+  }
+  // Whole zero and repeated-delta blocks between different-width values.
+  const numbers=Uint32Array.from({length:256*9+13},(_,i)=>{
+    const limit=[0,255,65535,16777215,4294967295,0,1234567,0,31,1][i>>>8];
+    return (i>>>8)===6?limit:(i%2?limit:0);
+  });
+  assert.deepEqual(Array.from(db.unpackVector(db.packVector(numbers),numbers.length)),Array.from(numbers));
+});
+
+test('lazy dense masks, unaligned blocked addresses and duplicate counts agree with the ring walk',()=>{
+  const db=companionContext(),n=1003;
+  const ids=Uint32Array.from({length:n*2},(_,i)=>i<n?i+1:i%3===0?i+1:1+(i*7)%n);
+  const index={...db.linkPeople(ids,[0,n,n]),columns:[0,null,0],counts:[n,null,n]};
+  const flatten=group=>Array.from(group.list,b=>Array.from({length:b.n},(_,j)=>
+    [b.s,b.pos+(b.offsets?b.offsets[j]:j),b.begin+j])).flat();
+  for(let run=0;run<12;run++){
+    const list=[];
+    for(const s of [0,2]){
+      for(let pos=0;pos<n;pos+=97){
+        const count=Math.min(97,n-pos);
+        if(run===s){list.push({s,pos,n:count});continue}
+        const bits=new Uint32Array(Math.ceil(count/32)),blocked=new Uint32Array(Math.ceil(n/32));
+        for(let i=0;i<count;i++)if((i+s)%7!==1)bits[i>>>5]|=1<<(i&31);
+        for(let i=0;i<n;i++)if(i%13===run)blocked[i>>>5]|=1<<(i&31);
+        db.excludeBlocked(bits,blocked,pos);
+        const hit=db.maskBlock(s,pos,0,bits,db.maskCount(bits));
+        assert.deepEqual(Array.from(db.maskOffsets(bits,hit.n)),
+          Array.from({length:count},(_,i)=>i).filter(i=>(i+s)%7!==1&&(i+pos)%13!==run));
+        list.push(hit);
+      }
+    }
+    const a=db.personHits(index,false,true),b=db.personHits(index);
+    for(const block of list){a.add(block);b.add(block)}
+    assert.equal(a.total,b.total);
+    assert.deepEqual(flatten(a),flatten(b));
+  }
+});
+function quickContext(){
+  const db=companionContext();
+  vm.runInContext(read('web/quick.js'),db);
+  db.gatherRanges=(file,jobs)=>{for(const j of jobs)j.apply(file.bytes.slice(j.at,j.at+j.n))};
+  return db;
+}
+test('shared dictionary scan retains overlapping words and suffixes once per key',()=>{
+  const db=quickContext(),words=['אב','אבג','בג','גא','ab','aba','baa','aaa','aa','bb','תא'];
+  const keys=['אבגאבג','בגא','תאב','abc','abaa','aaaa','ababa','א-ב','תאאב','aאבb'];
+  const actual=db.quickMatcher(words)(keys);
+  assert.deepEqual(Array.from(actual,a=>Array.from(a)),words.map(w=>keys.flatMap((x,i)=>x.includes(w)?[i]:[])));
+});
+
+test('all 100 digit pairs preserve separators, leading zeroes, ID sentinels, duplicate labels and hidden fields',()=>{
+  const db=quickContext(),plain=['00','11','2-3','09','001','000',''],hidden=['88','38','','11','12','57','95'];
+  const n=plain.length,bytes=[],digits=[];
+  for(const [column,a] of [plain,hidden].entries()){
+    const b=Uint8Array.from({length:3*n},(_,j)=>a[j%n].charCodeAt(Math.floor(j/n))||0);
+    digits.push({at:bytes.length,plain:b.length,len:b.length,width:3,column,crc:db.indexCheck(b)});
+    bytes.push(...b);
+  }
+  const codes=['0175','123','001','2356','8','998','10'];
+  const b=new Uint8Array(Float64Array.from(codes,(v,i)=>Number('1'+v)*vm.runInContext('idStride',db)+i).buffer);
+  const seg={n,digits,numbers:[{at:bytes.length,len:b.length,crc:db.indexCheck(b)}]};
+  bytes.push(...b);
+  const idx={file:{bytes:Uint8Array.from(bytes)}};
+  const bits=db.quickDigits(idx,seg,new Set([1]));
+  const names=['x22','21 20','abab','0033','3-2'],rows=[0,1,0,4,3,1,2];
+  db.dictionaryPairs(idx,seg,{vector:true},{names,codes:rows},bits,1);
+  for(let i=0;i<100;i++){
+    const pair=String(i).padStart(2,'0');
+    for(let j=0;j<n;j++)assert.equal(!!(bits[i]&(1<<j)),
+      [plain[j],codes[j],names[rows[j]]].some(s=>s.includes(pair)),pair+' row '+j);
+  }
+});
+test('optional shortcuts fail closed on damaged data and leave exact and remapped predicates untouched',()=>{
+  const db=quickContext(),seg={n:4,start:0,parts:{1:{},2:{}}},bytes=Uint8Array.of(5,0,0,0,3,0,0,0);
+  const p={at:0,len:8,crc:db.indexCheck(bytes),rows:[[0,1,4],[0,2,4]]};
+  const idx={meta:{segments:[seg],ids:[1,2]},quick:{file:{bytes,size:8},skip:new Set(),map:new Map([['אב',p]])},
+    used:0,cache:new Map()};
+  const q={free:true,raw:'אב',hidden:{skip:new Set([1]),blocked:Uint32Array.of(4)}};
+  const field={group:1,chars:'אב'},exact={...field,exact:true};
+  db.quickPlan(idx,{tests:[field,exact],required:[q]});
+  assert.equal(field.quickMask(seg)[0],5);
+  assert.equal(exact.quickMask,undefined);
+  assert.equal(q.quickMask(seg)[0],3);
+  field.quickMask(seg).fill(0);
+  assert.equal(field.quickMask(seg)[0],5);
+  idx.cache.clear();bytes[0]^=1;
+  const bad={group:2,chars:'אב'};
+  db.quickPlan(idx,{tests:[bad],required:[]});
+  assert.equal(bad.quickMask,undefined);
+  assert.equal(idx.quick.map.size,0);
+});
+
+test('two-digit accelerator combines independent source hits with only the visible address rows',()=>{
+  const db=quickContext(),raw=Uint8Array.of(1,0,0,0),fileBytes=Uint8Array.of(48,51,51,48,48,50,50,48);
+  const part={at:0,len:8,width:2,plain:8,crc:db.indexCheck(fileBytes),column:7};
+  const seg={start:0,n:4,digits:[part],parts:{}},p={at:0,len:4,numeric:true,crc:db.indexCheck(raw)};
+  const idx={file:{bytes:fileBytes},meta:{segments:[seg],ids:[]},cache:new Map(),used:0,
+    quick:{map:new Map([['32',p]]),file:{bytes:raw,size:4},skip:new Set([7])}};
+  const term=skip=>({free:true,raw:'32',alias:'',chars:'32',hidden:{skip:new Set([skip]),blocked:Uint32Array.of(2)}});
+  const q=term(7),plan={required:[q],tests:[],digitTerms:[q],numeric:true};
+  db.quickPlan(idx,plan);
+  const state={seg},masks=new Map([[state,new Uint32Array(1)]]);
+  db.freeNumbers(idx,[state],q,masks);
+  assert.equal(masks.get(state)[0],5);
+  const remapped=term(8);
+  db.quickPlan(idx,{tests:[],required:[remapped]});
+  assert.equal(remapped.quickPair,undefined);
+  const plain={...q,quickPair:false,quickSkip:null};
+  masks.get(state).fill(0);
+  db.freeNumbers(idx,[state],plain,masks);
+  assert.equal(masks.get(state)[0],4);
+});
+test('parallel house and booth matching keeps ranges and leading-zero rules',()=>{
+  const db=quickContext();
+  const m={booth:0,house:0};
+  for(const key of ['booth','house'])for(const q of ['09','11','1 א','א','0']){
+    const match=db.specialMatch(key,q),test=db.makeTest({custom:[],qs:{[key]:q}},m);
+    for(const value of ['9','0009','09','3-12','11','8, 9','1 א','א','0','10-12',''])
+      assert.equal(match(vm.runInContext('norm',db)(value)),test([value]),[key,q,value].join('/'));
+  }
+});
+test('per-position digit hints cannot exclude a real substring and avoid impossible date reads',()=>{
+  const db=quickContext();
+  const cells=['2025-03-01','1971-12-05','2003-01-02',''],width=10,n=cells.length;
+  const raw=Uint8Array.from({length:width*n},(_,i)=>cells[i%n].charCodeAt(Math.floor(i/n))||0);
+  const places=db.digitPlaces(raw,n,width);
+  for(const cell of cells)for(let i=0;i<cell.length;i++)
+    for(let end=i+1;end<=cell.length;end++)assert.equal(db.possibleDigits(places,cell.slice(i,end)),true);
+  assert.equal(db.possibleDigits(places,'71245'),false);
+  assert.equal(db.possibleDigits(null,'71245'),true);
+  assert.equal(db.possibleDigits(places,'12-05'),true);
+  const part={at:0,len:raw.length,plain:raw.length,crc:db.indexCheck(raw),column:3,width,places};
+  const state={seg:{n,digits:[part]}},idx={cache:new Map(),used:0,file:{bytes:raw}};
+  let calls=0;
+  const gather=db.gatherRanges;
+  db.gatherRanges=(file,jobs)=>{calls+=jobs.length;gather(file,jobs)};
+  const mask=new Uint32Array(1);
+  for(const term of ['71245','1971'])db.freeNumbers(idx,[state],{raw:term,alias:term},new Map([[state,mask]]));
+  assert.equal(calls,1);
+  assert.equal(mask[0],2);
+});

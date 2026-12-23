@@ -37,7 +37,42 @@ function matchesProfile(a,m){
     JSON.stringify([a.compact,a.ids.slice().sort((x,y)=>x-y),a.relations,a.phoneColumn??null,a.numberColumn??null,a.nameColumns])===mapProfile(m);
 }
 function autoKey(t){return JSON.stringify([t.fileId,t.label,t.signature])}
+// One low-priority table at a time. The foreground always has the
+// original compact index, even on a read-only drive or an interrupted build.
+let quickJob,quickTimer;
+const triedQuick=new Set();
+function queueQuick(){
+  clearTimeout(quickTimer);
+  if(!portableMode||quickJob||demo||!executor)return;
+  const target=dbs.find(t=>t.accelerated?.build&&!triedQuick.has(t.accelerated.name));
+  if(!target)return;
+  quickTimer=setTimeout(()=>{
+    if(waiting||pending||editing||autoJob||indexJob||peopleJob?.worker){queueQuick();return}
+    if(!dbs.includes(target)||!target.accelerated?.build)return;
+    const live=target.accelerated;
+    triedQuick.add(live.name);
+    try{
+      const w=quickJob=makeWorker();
+      const stop=()=>{
+        w.terminate();
+        if(quickJob===w){quickJob=null;queueQuick()}
+      };
+      w.onerror=stop;
+      w.onmessage=({data:d})=>{
+        if(d.tag==='quickDone'&&d.name===live.name){
+          live.build=null;live.quickSize=d.quick.size;
+          post({...d,op:'attachQuick'});
+        }
+        stop();
+      };
+      const map=maps[dbs.indexOf(target)];
+      w.postMessage({op:'buildQuick',file:live.build,skip:residenceFields.map(k=>map[k]).filter(Number.isInteger)});
+    }catch{quickJob?.terminate();quickJob=null;queueQuick()}
+  },2500);
+}
 function stopAutomatic(clear=false){
+  clearTimeout(quickTimer);
+  if(clear){quickJob?.terminate();quickJob=null;triedQuick.clear()}
   clearTimeout(autoTimer);clearTimeout(warmTimer);
   if(autoJob){autoJob.worker?.terminate();autoJob.controller?.abort();autoJob=null}
   if(clear){manualOnly.clear();autoFailures.clear()}
@@ -83,6 +118,7 @@ function nextAutomatic(){
     // Warm dictionaries while the independent reader restores the merged
     // view. Searches still pause background work on every lane.
     post({op:'preparePool',paused:waiting});
+    queueQuick();
     warmTimer=setTimeout(warm,500);
     return;
   }
@@ -202,7 +238,7 @@ async function openLocalFolder(){
     oldCompanions=items.filter(f=>!f.packed&&/^agron-(?:auto|people|order-[0-9a-f]{16})-[0-9a-f]{32}\.agidx$/.test(f.name));
     peopleFiles=items.filter(f=>/^agron-people-.*\.agidx$/i.test(f.name)).sort((a,b)=>b.lastModified-a.lastModified);
     orderFiles=items.filter(f=>/^agron-order-.*\.agidx$/i.test(f.name)).sort((a,b)=>b.lastModified-a.lastModified);
-    const files=items.filter(f=>!/^agron-(?:people|order)-.*\.agidx$/i.test(f.name));
+    const files=items.filter(f=>!f.name.endsWith('.agfast')&&!/^agron-(?:people|order)-.*\.agidx$/i.test(f.name));
     if(files.some(f=>!f.name.toLowerCase().endsWith('.agidx'))){
       load(files);return;
     }

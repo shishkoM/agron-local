@@ -95,6 +95,15 @@ func (l *local) addRecord(info os.FileInfo, dir string, r record) entry {
 		}
 	}
 	d := entry{Name: r.name(), Size: r.size, Modified: r.modified, Auto: r.kind == 0, Slot: len(l.files), Packed: true, folder: dir, info: info, offset: r.offset}
+	if d.Auto {
+		d.quickName = "agron-" + hex.EncodeToString(r.scope[:16]) + ".agfast"
+		if i, err := os.Lstat(filepath.Join(dir, d.quickName)); err == nil && i.Mode().IsRegular() {
+			q := entry{Name: d.quickName, Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), folder: dir, info: i}
+			l.files = append(l.files, q)
+			d.Quick = &q
+			d.Slot = len(l.files)
+		}
+	}
 	l.files = append(l.files, d)
 	return d
 }

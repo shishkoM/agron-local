@@ -43,7 +43,12 @@ function hitProbe(hits){
       if(list[mid].pos<=i)lo=mid+1;else hi=mid;
     }
     if(!lo)return false;
-    const {pos,n,offsets}=list[lo-1];
+    const block=list[lo-1];
+    if(block.bits){
+      const k=i-block.pos;
+      return !!(block.bits[k>>>5]&(1<<(k&31)));
+    }
+    const {pos,n,offsets}=block;
     return offsets?offsets.includes(i-pos):i-pos<n;
   }
   return (s,i)=>{

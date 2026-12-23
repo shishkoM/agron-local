@@ -13,7 +13,7 @@ function queryKey(msg){
 function keepResult(key,hits,total,capped,first,group=null){
   if(!key)return;
   // Reuse completed full searches too. Bound the retained offsets by bytes, not match count.
-  const bytes=list=>list.reduce((size,b)=>size+192+(b.offsets?.byteLength||0),256);
+  const bytes=list=>list.reduce((size,b)=>size+192+(b.bits?b.bits.byteLength+2*b.n:b.offsets?.byteLength||0),256);
   const weight=bytes(hits)+(group?bytes(group.list):0);
   const budget=(navigator.deviceMemory>=8?24:12)*1048576;
   if(weight>budget)return;

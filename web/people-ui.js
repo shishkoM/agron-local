@@ -3,7 +3,9 @@
 let peopleJob=null,peopleFiles=[];
 function peopleStatus(){
   if(!peopleJob)return '';
-  if(peopleJob.worker)return 'בודק איחוד רשומות';
+  if(peopleJob.worker&&!peopleJob.phase)return 'בודק אם קיים איחוד שמור';
+  if(peopleJob.worker)return peopleJob.phase==='build'?'מאחד רשומות לפי תעודת זהות':
+    peopleJob.phase==='address'?'מעדכן כתובות באינדקס':'טוען את האיחוד השמור מהאינדקס';
   if(peopleJob.reused&&peopleJob.persistent)return 'האיחוד עודכן בעזרת '+num(peopleJob.reused)+' אינדקסים קיימים';
   if(peopleJob.fromSaved)return 'איחוד הרשומות נטען מהאינדקס';
   if(peopleJob.persistent==null)return 'שומר את אינדקס האיחוד';
@@ -50,6 +52,9 @@ function preparePeople(){
     worker.onmessage=({data:d})=>{
       if(job!==peopleJob)return;
       if(d.tag==='error')return fail();
+      if(d.tag==='peoplePhase'){
+        job.phase=d.phase;refreshIndexButton();schedulePaint(sheet);return;
+      }
       if(d.tag!=='peopleReady')return;
       worker.terminate();job.worker=null;job.reused=d.reused;
       if(d.fromSaved)job.fromSaved=job.persistent=true;
@@ -69,7 +74,9 @@ function preparePeople(){
       return port1;
     });
     const start=files=>{
-      if(job===peopleJob)worker.postMessage({op:'buildPeople',ports,columns,maps,files},ports.filter(Boolean));
+      if(job!==peopleJob)return;
+      job.phase=files.length?'load':'build';
+      worker.postMessage({op:'buildPeople',ports,columns,maps,files},ports.filter(Boolean));
     };
     if(slot!=null)start(peopleFiles);
     else indexStorage(storage).then(f=>start(f?[f]:[]),()=>start([]));

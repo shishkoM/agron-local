@@ -251,7 +251,7 @@ function idColumn(codes){
     }
   },scan(q,mask){
     if(!/^\d{1,9}$/.test(q))return;
-    const target=Number(q),base=10**q.length|0;
+    const target=Number(q);
     if(q.length<=3){
       // Overlap four-digit windows by q.length - 1 digits. The last
       // window starts with the sentinel and has no implicit zero padding.
@@ -272,12 +272,25 @@ function idColumn(codes){
         if(n>=10000||top[n])mask[i>>>5]|=1<<(i&31);
       }
     }else{
-      for(let i=0;i<codes.length;i++){
-        let n=codes[i];
-        while(n>=base){
-          if(n%base===target){mask[i>>>5]|=1<<(i&31);break}
-          n=n/10|0;
+      // Keep the modulus constant in the hot loop. There are at most
+      // six legal windows. The leading 1 marks the real length, including
+      // zero-padded IDs, and is never part of a match.
+      const scan=mod=>{
+        for(let i=0;i<codes.length;i++){
+          let n=codes[i];
+          while(n>=mod){
+            if(n%mod===target){mask[i>>>5]|=1<<(i&31);break}
+            n=n/10|0;
+          }
         }
+      };
+      switch(q.length){
+        case 4:scan(10000);break;
+        case 5:scan(100000);break;
+        case 6:scan(1000000);break;
+        case 7:scan(10000000);break;
+        case 8:scan(100000000);break;
+        case 9:scan(1000000000);break;
       }
     }
   }};
@@ -362,13 +375,26 @@ function warmPairs(idx,seg){
   seg.pairs={members,bits};
   idx.room-=size;
 }
+function possibleDigits(places,text){
+  if(!places||!/^\d+$/.test(text))return true;
+  outer:for(let j=0;j+text.length<=places.length;j++){
+    for(let i=0;i<text.length;i++)if(!(places[i+j]&(1<<(text.charCodeAt(i)-48))))continue outer;
+    return true;
+  }
+  return false;
+}
 function freeNumbers(idx,states,q,masks,stale,request){
   const jobs=[],decode=[];
   let remaining=24*1048576;
   for(const state of states){
     const {seg}=state,mask=masks.get(state);
+    const quick=q.quickPair===true||q.quickPair&&q.quickPair.has(seg);
+    if(q.quickPair&&q.quickPair!==true){
+      const saved=q.quickPair.get(seg);
+      if(saved)for(let j=0;j<mask.length;j++)mask[j]|=saved[j];
+    }
     let paired;
-    if(seg.pairs&&q.field==null&&!q.anchor&&!q.phoneOnly&&!q.alias&&/^\d{2}$/.test(q.raw)){
+    if(!quick&&seg.pairs&&q.field==null&&!q.anchor&&!q.phoneOnly&&!q.alias&&/^\d{2}$/.test(q.raw)){
       const {members,bits}=seg.pairs;
       if(!q.hidden||!seg.digits.some(p=>members.has(p)&&q.hidden.skip.has(p.column))){
         paired=members;
@@ -377,7 +403,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
       }
     }
     for(const part of seg.digits){
-      if(paired?.has(part))continue;
+      if(quick&&!q.quickSkip.has(part.column)||paired?.has(part))continue;
       if(q.field!=null&&part.column!==q.field)continue;
       let terms,op=q.anchor;
       if(q.phoneOnly){
@@ -387,7 +413,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
         terms=[verify?q.alias.replace(/^0+(?=\d)/,''):q.alias];
       }else terms=part.column==='both'&&q.alias!==q.raw?[q.raw,q.alias]:[part.column==='phone'?q.alias:q.raw];
       if(q.age&&part.width!==10)continue;
-      const valid=q.age?[q.raw]:terms.filter(term=>term&&term.length<=part.width&&
+      const valid=q.age?[q.raw]:terms.filter(term=>term&&term.length<=part.width&&(q.field!=null||possibleDigits(part.places,term))&&
         (!part.chars||[...term].every(c=>part.chars.includes(c))));
       // Even a digit absent from this column can prove an empty answer.
       // Sparse columns must still check the shared token dictionary.
@@ -418,7 +444,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
         }});
       }else jobs.push({at:part.at,n:part.len,apply:b=>add(digitColumn(idx,seg,part,b))});
     }
-    if(!q.raw||q.field!=null)continue;
+    if(quick||!q.raw||q.field!=null)continue;
     for(const group of [seg,...seg.routes||[]]){
       if(paired?.has(group.numbers))continue;
       const prefix=group.prefix||'';
@@ -456,6 +482,7 @@ function mergeVisible(mask,found,seg,blocked){
   }
 }
 function wordMaskKey(q){
+  if(q.special)return 'special:'+JSON.stringify([q.group,q.special,q.typed])+':';
   if(!q.free&&q.chars!=null&&q.group!=null){
     if(!q.exact&&!q.edge&&q.chars)return 'name:'+JSON.stringify([q.chars,[q.group]])+':';
     return 'field:'+JSON.stringify([q.group,q.chars,!!q.exact,q.edge])+':';
@@ -475,6 +502,7 @@ function addNumericMatches(idx,states,q,masks){
   }else if(q.blank||q.alias||q.raw&&/^[a-z0-9_+;.,|:/() -]+$/.test(q.raw))freeNumbers(idx,states,q,masks);
 }
 function freeMatches(idx,states,q){
+  if(q.quickMask)return new Map(states.map(s=>[s,q.quickMask(s.seg)]));
   const masks=new Map(states.map(s=>[s,new Uint32Array(Math.ceil(s.seg.n/32))]));
   // A search such as "first last" can reuse the complete mask for "first".
   // The intersection mutates its inputs, so return copies on cache hits.
@@ -589,8 +617,9 @@ async function warmSegment(idx,seg,seen,cycle){
         if(stopped()||idx.keyBytes.has(lex))return;
         const data=await dictionaryBytes(bytes,lex);
         if(!stopped()&&!idx.keyBytes.has(lex)&&size<=idx.keyRoom){
-          const dense=denseKeys(data,part.size);
-          idx.keyBytes.set(lex,dense||data);idx.keyRoom-=dense?.weight??size;
+          // Make verified bytes available immediately. Convert to the
+          // smaller representation only after the other lexicons are ready.
+          idx.keyBytes.set(lex,data);idx.keyRoom-=size;
         }
       }));
     }
@@ -667,6 +696,18 @@ function warmDigits(lanes=1,reserved=0){
       }
     }
   }
+  for(const idx of sources)if(idx.keyBytes&&idx.file.readRanges){
+    const seen=new Set();
+    for(const seg of idx.meta.segments)steps.push(()=>{
+      for(const part of Object.values(seg.parts)){
+        const lex=idx.meta.lex[part.lex],data=idx.keyBytes.get(lex);
+        if(!data||seen.has(lex)||!directDictionary(part,lex)||data.text!==undefined)continue;
+        seen.add(lex);
+        const dense=denseKeys(data,part.size);
+        if(dense){idx.keyBytes.set(lex,dense);idx.keyRoom+=data.length-dense.weight}
+      }
+    });
+  }
   for(const idx of sources)if(idx.pageRoom&&idx.file.readRanges)
     for(const seg of idx.meta.segments)steps.push(()=>warmPostings(idx,seg,cycle));
   // Decoding Hebrew dictionaries often leaves part of the original
@@ -710,7 +751,7 @@ function warmDigits(lanes=1,reserved=0){
       if(idx.room<1024)break;
     }
   }
-  if(lanes>1&&navigator.deviceMemory>=8)for(const idx of sources)
+  if(lanes>1&&navigator.deviceMemory>=8)for(const idx of sources)if(!idx.meta.quickPairs)
     for(const seg of idx.meta.segments)steps.push(()=>warmPairs(idx,seg));
   let at=0;
   const next=async()=>{

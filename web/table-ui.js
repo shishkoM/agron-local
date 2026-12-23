@@ -274,6 +274,7 @@ function paintSheet(v){
   $('sheetRange').textContent=!v.n?(waiting?'מחפש…':'אין התאמות'):range+(v.complete?' מתוך '+num(v.n):'');
   $('sheetRow').placeholder=num(first+1);
   $('peopleState').hidden=source>=0||!peopleJob?.worker;
+  if(!$('peopleState').hidden)$('peopleState').textContent=peopleStatus()+'…';
   $('sheetState').textContent=v.sortJob?v.sortJob.status:v.failed?'שגיאה בקריאה':v.jump!=null?(v.direct?'ממתין לסיום הספירה…':'ממתין לתוצאות נוספות…'):
     !v.direct&&!v.complete?num(v.n)+' נמצאו עד כה':
     !v.complete?(counting?'בספירה · '+num(v.n)+' זמינות':'הספירה הופסקה'):

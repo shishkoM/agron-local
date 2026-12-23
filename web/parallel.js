@@ -38,7 +38,7 @@ function prepareNumberPool(paused=false){
     for(const idx of indexes){
       const {version,compact,ids,home,lex}=idx.meta;
       const lanes=groups.map(()=>({file:idx.file,segments:[],total:0,
-        text:{version,compact,ids,home,lex}}));
+        text:{version,compact,ids,home,lex,quickPairs:idx.quick?.map.get('00')?.numeric}}));
       for(const seg of idx.meta.segments){
         const owner=next++%count,lane=lanes[owner];
         lane.total+=seg.n;
@@ -81,7 +81,7 @@ function parallelNumbers(idx,plan){
       terms.forEach((q,i)=>{
         const entry=keys[i]&&idx.cache.get(keys[i]+seg.start);
         if(entry&&entry.scope===q.hidden?.blocked)return;
-        requests.push({i,raw:q.raw,alias:q.alias,field:q.field,phoneOnly:q.phoneOnly,anchor:q.anchor,age:q.age,
+        requests.push({i,quickPair:!!q.quickPair,quickSkip:q.quickSkip,raw:q.raw,alias:q.alias,field:q.field,phoneOnly:q.phoneOnly,anchor:q.anchor,age:q.age,
           checkPhone:q.phoneOnly&&verifyPhone(idx.meta,seg),skip:q.hidden?.skip});
       });
       if(!requests.length)continue;
@@ -98,6 +98,8 @@ function parallelNumbers(idx,plan){
     for(const {i,mask,address,dense} of result.matches||[]){
       const q=terms[i];
       if(address)mergeVisible(mask,address,seg,q.hidden.blocked);
+      const saved=q.quickPair?.get(seg);
+      if(saved)for(let j=0;j<mask.length;j++)mask[j]|=saved[j];
       q.parallel=new Map([[seg,mask]]);
       q.denseSegment=dense?seg:null;
     }
@@ -198,9 +200,11 @@ async function numericMessage(msg){
 // verification, mixed queries and intersection order in the original planner.
 function wordRequest(meta,q){
   if(!meta.compact||q.verify)return;
-  if(q.free&&!q.raw&&q.chars&&q.groups?.length&&!q.nameTerm)return {text:q.chars,groups:q.groups,skip:q.hidden?.skip};
+  if(q.free&&(!q.raw||q.quickPair)&&q.chars&&q.groups?.length&&!q.nameTerm)return {text:q.chars,groups:q.groups,skip:q.hidden?.skip};
   if(q.nameTerm&&q.groups?.length)return {text:q.nameTerm,groups:q.groups};
   if(!q.free){
+    if(q.special&&meta.segments.every(seg=>seg.parts[q.group]))
+      return {text:q.typed,special:q.special,groups:[q.group]};
     if(!q.chars&&q.edge!=='missing'&&q.edge!=='blank'||!meta.segments.every(seg=>seg.parts[q.group]))return;
     return {text:q.chars,exact:q.exact,edge:q.edge,groups:[q.group]};
   }
@@ -302,6 +306,7 @@ function parallelWords(idx,plan){
   const terms=[];
   const fields=plan.tests.flatMap(q=>q.any?q.any.flat():[q]);
   for(const q of [...fields,...plan.required,...plan.phrases||[]]){
+    if(q.quickMask)continue;
     const request=wordRequest(meta,q);
     if(request)terms.push({q,request,key:wordMaskKey(q)});
     if(terms.length===8)break;
@@ -315,7 +320,11 @@ function parallelWords(idx,plan){
     const lex=meta.lex[part.lex];seen.add(part.lex);
     if(!idx.lex?.has(lex))cold+=lex.raw||lex.len;
   }
-  if(cold<(meta.total>=250000?524288:4*1048576)&&!(meta.total>=750000&&terms.some(t=>t.q.nameTerm)))return;
+  // Even a one-word dictionary can require millions of address codes.
+  // Its compressed byte count is a poor predictor of the scan cost.
+  if(cold<(meta.total>=250000?524288:4*1048576)&&
+    !(meta.total>=750000&&terms.some(t=>t.q.nameTerm||t.q.special||
+      t.request.groups?.some(group=>segs.some(seg=>seg.parts[group]?.vector)))))return;
   const pool=prepareNumberPool();
   if(!pool||!pool.owners.has(segs[0]))return;
   plan.lanes=pool.lanes.length;
@@ -438,13 +447,14 @@ function parallelWords(idx,plan){
     }
   };
 }
-function wordCondition(idx,{text,exact,groups,edge}){
-  const key=JSON.stringify([text,exact,edge]);
+function wordCondition(idx,{text,exact,groups,edge,special}){
+  const key=JSON.stringify([text,exact,edge,special]);
   idx.words??=new Map();
   let cond=idx.words.get(key);
   if(!cond){
     if(idx.words.size>=8)idx.words.delete(idx.words.keys().next().value);
-    cond={chars:text,exact,edge,cache:new WeakMap(),match:fieldMatch(text,exact,edge)};
+    cond={chars:special?null:text,exact,edge,special,cache:new WeakMap(),
+      match:special?specialMatch(special,text):fieldMatch(text,exact,edge)};
     idx.words.set(key,cond);
   }
   return {...cond,scan:true,groups:groups||[-1,-3,...idx.meta.ids,...(idx.meta.home?homeKeys:[])]};

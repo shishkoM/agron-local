@@ -365,8 +365,8 @@ function dictionaryBytes(input,lex){
   checkIndex(indexCheck(input)===lex.crc);
   return input;
 }
-async function inflateKeys(input,size,crc){
-  checkIndex(size>0&&size<=maxWordBytes);
+async function inflateKeys(input,size,crc,limit=maxWordBytes){
+  checkIndex(size>0&&size<=limit);
   if(nativeInflate&&typeof DecompressionStream==='function'){
     let stream;
     try{stream=new DecompressionStream(crc==null?'deflate-raw':'gzip')}catch{nativeInflate=false}
@@ -577,8 +577,24 @@ function unpackVector(bytes,count){
     const flag=bytes[at++],width=flag&63,end=Math.min(start+256,count);
     const size=Math.ceil(width*(end-start)/8);
     checkIndex(flag<128&&width<=32&&at+size<=bytes.length);
+    // Entire sources without back links encode as zero-width blocks.
+    // An absolute zero resets the predictor, a delta zero repeats it.
+    if(!width){
+      if(!(flag&64))prev=0;
+      if(prev)values.fill(prev,start,end);
+      continue;
+    }
+    if(flag===24||flag===16||flag===8||flag===32){
+      let p=at;
+      if(width===24)for(let i=start;i<end;i++,p+=3)values[i]=bytes[p]|bytes[p+1]<<8|bytes[p+2]<<16;
+      if(width===16)for(let i=start;i<end;i++,p+=2)values[i]=bytes[p]|bytes[p+1]<<8;
+      if(width===8)values.set(bytes.subarray(at,at+size),start);
+      if(width===32)for(let i=start;i<end;i++,p+=4)values[i]=bytes[p]|bytes[p+1]<<8|bytes[p+2]<<16|bytes[p+3]<<24;
+      prev=values[end-1];at+=size;
+      continue;
+    }
     for(let i=start;i<end;i++){
-      const x=width?getPacked(bytes,at,(i-start)*width,width):0;
+      const x=getPacked(bytes,at,(i-start)*width,width);
       values[i]=prev=flag&64?(prev+((x>>>1)^-(x&1)))>>>0:x;
     }
     at+=size;

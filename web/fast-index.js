@@ -416,7 +416,7 @@ function readIndex(file){
   checkIndex(at===end&&pos===meta.total+(meta.omit?.length||0)&&dirs===(meta.linkDirs?.count||0));
   return meta;
 }
-function describeIndex({file,meta,automatic,persistent,profile}){
+function describeIndex({file,meta,automatic,persistent,profile,quick}){
   let relationsSize=meta.linkDirs?.len||0,numericSize=0;
   for(const segment of meta.segments){
     const numeric=segment.parts[-2],links=segment.links;
@@ -426,7 +426,8 @@ function describeIndex({file,meta,automatic,persistent,profile}){
     for(const part of segment.numbers||[])numericSize+=part.len;
     for(const route of segment.routes||[])for(const part of route.numbers)numericSize+=part.len;
   }
-  return {packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
+  const build=typeof quickEligible==='function'&&!quick&&meta.compact>=2&&quickEligible(file,meta.total);
+  return {build:build?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
 // Reuse an existing compact index without moving or rewriting its postings.
@@ -485,6 +486,7 @@ async function attachIndex(file,only=-1,extra={},identities=null){
     if(t.keys)for(const [pos,key] of keys)t.keys.set(pos,key);
     closeNumberPool();
     t.indexFile={file,meta,cache:new Map(),used:0,...extra};
+    if(file.quick&&meta.compact>=2)try{t.indexFile.quick=quickDirectory(t.indexFile,file.quick)}catch{}
     await learnCount(i,meta.total);
     resultCache.clear();
     return {s:i,count:meta.total,accelerated:describeIndex(t.indexFile)};
@@ -608,6 +610,11 @@ function nameGroups(meta){
   const [full,first,last]=meta.nameColumns||[];
   return full!=null?[-3]:[...new Set([first,last].filter(i=>i!=null))];
 }
+// Ranges, padding and non-numeric values must use the same predicates on
+// the main thread and dictionary lanes. Alphabet pruning is unsafe here.
+function specialMatch(kind,text){
+  return kind==='house'?v=>matchHouse([],{},text,v):v=>matchIdentifier(v,text,false);
+}
 function fieldMatch(text,exact,edge){
   if(edge==='missing')return v=>!hasCellValue(v);
   if(edge==='start')return v=>v.startsWith(text);
@@ -681,7 +688,7 @@ function persistentPlan(t,msg,m,hidden=null){
     if(m.address!=null&&homeFields.includes(k)){
       if(sameHome(meta.home,m)&&(k!=='house'||m.parity==null&&m.min==null&&m.max==null)){
         const pred=k==='house'?x=>matchHouse([],{},q,x):msg.exact?x=>x===q:x=>x.includes(q);
-        tests.push({group:homeGroups[k],match:pred,chars:k==='house'?null:q,exact:!!msg.exact});
+        tests.push({group:homeGroups[k],match:pred,chars:k==='house'?null:q,special:k==='house'?k:null,typed:q,exact:!!msg.exact});
       }else{
         tests.push({verify:true});
         if(k!=='house')fragments(q);
@@ -728,13 +735,9 @@ function persistentPlan(t,msg,m,hidden=null){
     const simple=!['age','phone','number','booth','house'].includes(k)&&!(k==='person'&&(m.first!=null||m.last!=null));
     const regularHouse=k==='house'&&m.parity==null&&m.min==null&&m.max==null;
     if(meta.ids.includes(id)&&(simple||regularHouse||k==='booth')&&!'null'.includes(q)){
-      const pred=simple?(msg.exact?x=>x===q:x=>x.includes(q)):x=>{
-        const row=[];row[id]=x;
-        if(regularHouse)return matchHouse(row,m,q);
-        if(/^\d+$/.test(q)&&/^[\d\s-]+$/.test(x))return digits(x).replace(/^0+(?=\d)/,'')===q.replace(/^0+(?=\d)/,'');
-        return x===q;
-      };
-      tests.push({group:id,match:pred,backup:simple?q:null,chars:simple?q:null,exact:!!msg.exact});
+      const pred=simple?fieldMatch(q,!!msg.exact):specialMatch(k,q);
+      tests.push({group:id,match:pred,backup:simple?q:null,chars:simple?q:null,
+        special:simple?null:k,typed:q,exact:!!msg.exact});
     }else{
       tests.push({verify:true});
       if(simple||k==='person')fragments(q);
@@ -847,11 +850,11 @@ function intersectBatch(idx,segments,plan){
     }
     // Keep complete field masks separate from text, prefix and exact
     // matches. Intersections mutate their left operand, never the cache.
-    const key=!q.free&&q.chars!=null&&typeof wordMaskKey==='function'&&wordMaskKey(q);
+    const key=!q.free&&(q.chars!=null||q.special)&&typeof wordMaskKey==='function'&&wordMaskKey(q);
     const masks=q.free?freeMatches(idx,items,q):null;
     const ready=s=>q.prepared?.seg===s.seg;
     if(!masks){
-      const cold=items.filter(s=>!ready(s)&&!(key&&idx.cache.has(key+s.seg.start)));
+      const cold=items.filter(s=>!q.quickMask&&!ready(s)&&!(key&&idx.cache.has(key+s.seg.start)));
       if(cold.length)primeTerms(idx,cold.map(s=>s.seg),q);
     }
     for(const state of items){
@@ -862,7 +865,7 @@ function intersectBatch(idx,segments,plan){
         const entry=key&&idx.cache.get(key+seg.start);
         if(entry)next=entry.mask.slice();
         else{
-          next=ready(state)?q.prepared.mask:readMatching(idx,seg,q);
+          next=q.quickMask?q.quickMask(seg):ready(state)?q.prepared.mask:readMatching(idx,seg,q);
           if(key){
             const mask=next?next.slice():new Uint32Array(Math.ceil(seg.n/32));
             keepDirectory(idx,key+seg.start,{mask,weight:mask.byteLength+96});
@@ -1004,7 +1007,7 @@ function directDictionary(part,lex){
   return part.size>=4096&&(!part.vector||lex.chars&&/^[א-ת0-9a-z ._:/@+-]+$/.test(lex.chars));
 }
 function directKeys(part,lex,cond){
-  return cond.scan&&(cond.edge!=='missing'||lex.chars&&/^[א-ת0-9 ]+$/.test(lex.chars))&&directDictionary(part,lex)&&(!part.vector||!cond.exact&&/^[א-ת0-9a-z]+$/.test(cond.chars));
+  return cond.scan&&!cond.special&&(cond.edge!=='missing'||lex.chars&&/^[א-ת0-9 ]+$/.test(lex.chars))&&directDictionary(part,lex)&&(!part.vector||!cond.exact&&/^[א-ת0-9a-z]+$/.test(cond.chars));
 }
 async function prepareKeys(idx,parts,cond,dirs){
   const selected=new Map();
@@ -1110,9 +1113,45 @@ function logicalRow(omit,pos){
   const i=omittedBefore(omit,pos);
   return omit[i]===pos?-1:pos-i;
 }
-async function* indexedBlocks(t,plan,indices){
+// Retain dense exact hits as one bit per row. Offsets are needed only
+// when a page, narrowing search or sort actually visits a block.
+function excludeBlocked(bits,blocked,pos){
+  const offset=pos&31,base=pos>>>5;
+  for(let j=0;j<bits.length;j++){
+    const word=blocked[base+j];
+    bits[j]&=~(offset?word>>>offset|blocked[base+j+1]<<(32-offset):word);
+  }
+}
+function maskCount(bits){
+  let n=0;
+  for(let i=0;i<bits.length;i++){
+    let b=bits[i];
+    b-=(b>>>1)&0x55555555;
+    b=(b&0x33333333)+((b>>>2)&0x33333333);
+    n+=(((b+(b>>>4))&0x0f0f0f0f)*0x01010101)>>>24;
+  }
+  return n;
+}
+function maskOffsets(mask,n){
+  const out=new Uint16Array(n);
+  for(let i=0,j=0;i<mask.length;i++){
+    for(let b=mask[i];b;b&=b-1)out[j++]=(i<<5)+31-Math.clz32(b&-b);
+  }
+  return out;
+}
+function maskBlock(s,pos,begin,bits,n){
+  // Sparse matches are cheaper as an exact-length typed array.
+  if(n*2<=bits.byteLength)return {s,pos,begin,n,offsets:maskOffsets(bits,n)};
+  return {s,pos,begin,n,bits,get offsets(){
+    const offsets=maskOffsets(this.bits,this.n);
+    Object.defineProperty(this,'offsets',{value:offsets,enumerable:true});
+    return offsets;
+  }};
+}
+async function* indexedBlocks(t,plan,indices,packed=false,blocked=null){
   const idx=t.indexFile;
   const {segments,omit=[]}=idx.meta;
+  if(idx.quick)quickPlan(idx,plan);
   const parallel=plan.numeric&&parallelNumbers(idx,plan);
   const words=typeof parallelWords==='function'&&parallelWords(idx,plan);
   const token=(parallel||words)&&generation;
@@ -1138,7 +1177,7 @@ async function* indexedBlocks(t,plan,indices){
       }
       // Offsets in a hit block are unsigned 16-bit values. Group exact
       // matches in larger blocks, keeping verification reads at SQLite page scale.
-      let stride=verify?batchSize:8192;
+      let stride=verify?batchSize:packed?32768:8192;
       if(verify&&mask&&t.tree&&t.dbFile?.localBase){
         // Batch scattered candidates across SQLite row checkpoints. A query
         // with one candidate per 1,024 rows otherwise makes thousands of
@@ -1156,6 +1195,15 @@ async function* indexedBlocks(t,plan,indices){
         const shift=omit.length?omittedBefore(omit,pos):0;
         const end=omit.length?omittedBefore(omit,pos+length):0;
         if(!verify&&end===shift&&mask){
+          if(packed){
+            const bits=mask.slice(from>>>5,Math.ceil((from+length)/32));
+            if(length&31)bits[bits.length-1]&=0xffffffff>>>(32-(length&31));
+            if(blocked)excludeBlocked(bits,blocked,pos-shift);
+            const count=maskCount(bits);
+            yield {pos:pos-shift,length,bits:count&&count!==length?bits:null,count,
+              whole:count===length,filtered:true,data:null,via:'diskIndex'};
+            continue;
+          }
           let full=true;
           for(let w=0;w*32<length;w++)if(mask[(from>>>5)+w]!==4294967295){full=false;break}
           if(full){yield {pos:pos-shift,length,whole:true,data:null,via:'diskIndex'};continue}

@@ -32,7 +32,8 @@ def measure(playwright, app, chromium, field, text, expected, typed, control=Fal
     pack = folder / 'Indexes' / 'Agron.agpack'
     # Only request eviction of these fixture files. This is an OS hint.
     files = ['demo.db'] if control else ['m0.db', 'm1.db']
-    for path in [folder / name for name in files] + [pack]:
+    shortcuts = list((folder / 'Indexes').glob('*.agfast'))
+    for path in [folder / name for name in files] + [pack] + shortcuts:
         with path.open('rb') as f:
             os.fsync(f.fileno())
             os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
@@ -85,6 +86,7 @@ def measure(playwright, app, chromium, field, text, expected, typed, control=Fal
                     page.evaluate('seekRow(count-1)')
                     page.wait_for_function('() => sheetItem(sheet,count-1) && sheet.nodes.has(count-1)')
                 print(json.dumps(dict(field=field, text=text, typed=typed, idle_ms=idle, index=pack.stat().st_size,
+                                      auxiliary=sum(path.stat().st_size for path in shortcuts),
                                       **report(result)), ensure_ascii=False), flush=True)
                 return result
             finally:
@@ -102,6 +104,7 @@ if __name__ == '__main__':
     parser.add_argument('--idle-ms', type=int, default=0, help='Optional time for background preparation')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--examples', action='store_true', help='Three free searches on sample30')
+    modes.add_argument('--matrix', action='store_true', help='Eight first searches including mixed and numeric terms')
     modes.add_argument('--control', action='store_true', help='Same searches on phrases20.py')
     modes.add_argument('--names', action='store_true', help='Two Hebrew words and one full-name fragment')
     args = parser.parse_args()
@@ -114,6 +117,9 @@ if __name__ == '__main__':
     cases = [('all', 'יוסף יעקב', 54709), ('person', 'יעקב', 382295),
              ('all', 'וחהמא ומדנטר', 1)] if args.names else [
         ('all', 'יעקב', 512941), ('first', 'יעקב', 337728)]
+    if args.matrix:
+        cases += [('all', 'שמו 32', 26510), ('person', 'יעקב', 382295), ('all', '71245', 2743),
+                  ('all', '55 62', 1969447), ('phone', '0501', 157826), ('all', 'יוסף יעקב', 54709)]
     if args.examples or args.control:
         counts = [400000, 400000, 600000] if args.control else [0, 0, 26510]
         cases = [('all', q, n) for q, n in zip(['בת שבע', 'שמואל מאיר', 'שמו 32'], counts)]

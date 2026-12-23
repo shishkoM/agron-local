@@ -119,3 +119,75 @@ func TestAddressPackVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestDerivedPostingsBindToPackWithoutRewritingIt(t *testing.T) {
+	l := example(t)
+	input := testCompanion("a")
+	input = append(append(append([]byte{}, input[:8]...), make([]byte, 2048)...), input[8:]...)
+	r := httptest.NewRequest("POST", "http://"+l.host+l.base+"save?i=0", bytes.NewReader(input))
+	r.Header.Set("X-Index", "agron-v10")
+	r.Header.Set("X-Index-Scope", strings.Repeat("a", 64))
+	d, e := l.save(r)
+	if e != nil || !d.Auto || d.Quick != nil {
+		t.Fatal("source", e)
+	}
+	path := filepath.Join(l.root, "Indexes", packName)
+	pack, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	makeData := func(source string) []byte {
+		doc := []byte(`{"source":"` + source + `","version":1}`)
+		b := append([]byte("AGLOCAL8"), doc...)
+		b = binary.LittleEndian.AppendUint32(b, uint32(len(doc)))
+		b = binary.LittleEndian.AppendUint32(b, crc32.ChecksumIEEE(doc))
+		return append(b, []byte("AGLOCAL8")...)
+	}
+	save := func(i int, b []byte) (entry, error) {
+		r := httptest.NewRequest("POST", "http://"+l.host+l.base+"quick?i="+strconv.Itoa(i), bytes.NewReader(b))
+		r.Header.Set("X-Index", "agron-v10")
+		return l.saveQuick(r)
+	}
+	data := makeData(d.Name)
+	if _, e = save(0, data); e == nil {
+		t.Fatal("accepted a non-pack slot")
+	}
+	if _, e = save(d.Slot, makeData("stale")); e == nil {
+		t.Fatal("accepted a mismatched source")
+	}
+	q, e := save(d.Slot, data)
+	if e != nil || q.Size != int64(len(data)) {
+		t.Fatal("save", e)
+	}
+	bad := append([]byte{}, data...)
+	bad[20] ^= 1
+	if _, e = save(d.Slot, bad); e == nil {
+		t.Fatal("accepted corrupt metadata")
+	}
+	if _, e = save(d.Slot, make([]byte, d.Size)); e == nil {
+		t.Fatal("accepted an oversized cache")
+	}
+	fresh := &local{root: l.root}
+	if e = fresh.discover(); e != nil {
+		t.Fatal(e)
+	}
+	for _, item := range fresh.files {
+		if item.Name != d.Name {
+			continue
+		}
+		if item.Quick == nil || item.Quick.Name != q.Name {
+			t.Fatal("missing after restart")
+		}
+		w := httptest.NewRecorder()
+		fresh.read(w, httptest.NewRequest("GET", "http://local/read?i="+strconv.Itoa(item.Quick.Slot)+"&r=0-"+strconv.Itoa(len(data)), nil))
+		if w.Code != 200 || !bytes.Equal(data, w.Body.Bytes()) {
+			t.Fatal("cache after restart")
+		}
+		after, e := os.ReadFile(path)
+		if e != nil || !bytes.Equal(pack, after) {
+			t.Fatal("updated original pack")
+		}
+		return
+	}
+	t.Fatal("missing table")
+}

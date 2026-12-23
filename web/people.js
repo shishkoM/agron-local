@@ -163,7 +163,7 @@ function packPositions(fields,bytes){
   tail.set(idxEncoder.encode(indexMagic),8);
   return new Blob([indexMagic,payload,doc,tail]);
 }
-function readPositions(file,meta,end){
+function readPositions(file,meta,end,native=false){
   const data=indexSlice(file,8,end-8);
   checkIndex(indexCheck(data)===meta.crc);
   if(!meta.plain){
@@ -171,11 +171,13 @@ function readPositions(file,meta,end){
     return new Uint32Array(data.buffer);
   }
   checkIndex(meta.plain>=data.length&&meta.plain<=meta.total*4+Math.ceil(meta.total/256));
+  if(native&&meta.plain>data.length&&meta.plain>=262144&&meta.plain<268435456)
+    return inflateKeys(data,meta.plain,undefined,268435455).then(bytes=>unpackVector(bytes,meta.total));
   return unpackVector(meta.plain===data.length?data:unpackBytes(data,meta.plain),meta.total);
 }
 // Each ring starts with its only forward edge. Every other edge must
 // descend to an earlier source and terminate at that same head.
-function restorePeople(file,identity,tables,pairs=[]){
+function restorePeople(file,identity,tables,pairs=[],native=false){
   const {meta,end}=indexHeader(file);
   if(meta.kind!=='people'||meta.version!==2||meta.identity!==identity)return;
   const {counts,total}=meta,starts=[],removed=tables.map(()=>0);
@@ -191,13 +193,35 @@ function restorePeople(file,identity,tables,pairs=[]){
   const saved=meta.pairs||[];
   checkIndex(Array.isArray(saved)&&(!saved.length||JSON.stringify(saved)===JSON.stringify(pairs)));
   const size=total+saved.reduce((n,[,s])=>n+Math.ceil(counts[s]/32),0);
-  const payload=readPositions(file,{...meta,total:size},end);
+  const payload=readPositions(file,{...meta,total:size},end,native);
+  const finish=data=>restoreRings(data,meta,starts,removed,saved,pairs,size);
+  return payload instanceof Uint32Array?finish(payload):Promise.resolve(payload).then(finish);
+}
+function restoreRings(payload,meta,starts,removed,saved,pairs,size){
+  const {counts,total}=meta;
   checkIndex(!payload.length&&!saved.length||payload.length===size&&saved.length===pairs.length);
   const next=payload.subarray(0,total),rules=[];
   let at=total;
   for(const [full,split] of saved){
     const end=at+Math.ceil(counts[split]/32);
     rules.push({full,split,bits:payload.subarray(at,end)});at=end;
+  }
+  const sources=counts.map((n,s)=>n==null?-1:s).filter(s=>s>=0);
+  if(meta.backward&&sources.length===2&&next.length){
+    // Every legal edge goes from the second table into an unused slot
+    // of the first. Validate and close each pair on the same pass.
+    const second=sources[1],boundary=starts[second];
+    let links=0,invalid=0;
+    for(let i=0;i<boundary;i++)invalid|=next[i];
+    checkIndex(!invalid);
+    for(let i=boundary;i<total;i++){
+      const previous=next[i];
+      if(!previous)continue;
+      checkIndex(previous<=boundary&&!next[previous-1]);
+      next[previous-1]=i+1;links++;
+    }
+    removed[second]=links;
+    return {index:{starts,next,removed,lines:links?2:1,rules},counts};
   }
   if(meta.backward)for(let i=0;i<next.length;i++){
     if(!next[i])continue;
@@ -260,12 +284,13 @@ async function buildPeople({ports,columns,maps=[],files=[]}){
     if(!key)continue;
     for(const file of files){
       let restored;
-      try{restored=restorePeople(asFile(file),key,tables,key===identity?pairs:[])}catch{continue}
+      try{restored=await restorePeople(asFile(file),key,tables,key===identity?pairs:[],true)}catch{continue}
       if(!restored)continue;
       const {index,counts}=restored;
       if(key===identity){
         postMessage({tag:'peopleReady',...restored,fromSaved:true},[index.next.buffer]);
       }else{
+        postMessage({tag:'peoplePhase',phase:'address'});
         await fillHomeRules(index,counts,tables,maps,pairs);
         const packed=packPeople(identity,index,counts);
         postMessage({tag:'peopleReady',...restored,file:packed,reused:columns.filter(c=>c!=null).length},[index.next.buffer]);
@@ -273,6 +298,7 @@ async function buildPeople({ports,columns,maps=[],files=[]}){
       return;
     }
   }
+  postMessage({tag:'peoplePhase',phase:'build'});
   const starts=[],chunks=[],counts=columns.map(()=>null),anchors=[];
   let total=0,reused=0;
   for(const [s,column] of columns.entries()){
@@ -310,7 +336,7 @@ async function buildPeople({ports,columns,maps=[],files=[]}){
 
 // Build logical hit blocks without modifying the raw results used by the
 // repeat/narrow caches. Filtered hits can originate in any member of a group.
-function personHits(index,all=false){
+function personHits(index,all=false,ordered=false){
   const list=[];
   list.people=index;
   let seen;
@@ -326,7 +352,79 @@ function personHits(index,all=false){
     seen[byte]|=bit;
     return true;
   }
+  // With exactly two sources the earlier matching rows are the complete
+  // duplicate test for the later source. Store source hits, not group IDs.
+  // Keep the general ring walk for other layouts and non-source-order hits.
+  const pair=ordered&&!all?index.columns.flatMap((column,s)=>column==null?[]:[s]):[];
+  const fast=pair.length===2&&index.starts[pair[0]]===0;
+  let prior,firstCount=0;
+  function append(block){
+    const {s,pos,n}=block;
+    if(block.begin===total)list.push(block);
+    else if(block.bits)list.push(maskBlock(s,pos,total,block.bits,n));
+    else list.push({s,pos,n,begin:total,offsets:block.offsets});
+    total+=n;
+  }
+  function addPair(block){
+    const {s,pos,n,bits}=block;
+    if(s===pair[0]){
+      prior??=new Uint32Array(Math.ceil(index.starts[pair[1]]/32));
+      firstCount+=n;
+      if(bits&&!(pos&31)){
+        const from=pos>>>5;
+        for(let j=0;j<bits.length;j++)prior[from+j]|=bits[j];
+      }else if(!bits&&!block.offsets&&!(pos&31)&&!(n&31)){
+        prior.fill(-1,pos>>>5,(pos+n)>>>5);
+      }else{
+        const offsets=block.offsets;
+        for(let j=0;j<n;j++){
+          const i=pos+(offsets?offsets[j]:j);
+          prior[i>>>5]|=1<<(i&31);
+        }
+      }
+      append(block);return;
+    }
+    if(!firstCount){append(block);return}
+    const from=index.starts[s]+pos,next=index.next;
+    const full=firstCount===index.starts[s];
+    if(bits||!block.offsets&&n<=65536){
+      const keep=bits?bits.slice():new Uint32Array(Math.ceil(n/32)).fill(-1);
+      if(!bits&&(n&31))keep[keep.length-1]>>>=32-(n&31);
+      let count=n;
+      for(let j=0;j<keep.length;j++){
+        let b=keep[j],left=b;
+        const base=from+(j<<5);
+        while(b){
+          const bit=b&-b,p=next[base+31-Math.clz32(bit)]-1;
+          if(p>=0&&(full||prior[p>>>5]&(1<<(p&31)))){left^=bit;count--}
+          b^=bit;
+        }
+        keep[j]=left;
+      }
+      if(count===n)append(block);
+      else if(count){list.push(maskBlock(s,pos,total,keep,count));total+=count}
+      return;
+    }
+    const offsets=block.offsets;
+    let kept=null,count=0;
+    for(let j=0;j<n;j++){
+      const offset=offsets?offsets[j]:j,p=next[from+offset]-1;
+      if(p>=0&&(full||prior[p>>>5]&(1<<(p&31)))){
+        if(!kept){
+          kept=n>65536?new Uint32Array(n):new Uint16Array(n);
+          for(let k=0;k<j;k++)kept[k]=offsets?offsets[k]:k;
+        }
+      }else{
+        if(kept)kept[count]=offset;
+        count++;
+      }
+    }
+    if(!kept)append(block);
+    else if(count){list.push({s,pos,n:count,begin:total,offsets:kept.slice(0,count)});total+=count}
+  }
   function add(block){
+    if(index.columns[block.s]==null){append(block);return}
+    if(fast)return addPair(block);
     const {s,pos,n,offsets}=block;
     const base=index.starts[s];
     let kept=null;

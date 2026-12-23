@@ -131,6 +131,8 @@ def run(app, chromium, idle):
         (folder / 'Indexes').mkdir()
         for file in [app.name, 'm0.db', 'm1.db', 'Indexes/Agron.agpack']:
             (folder / file).hardlink_to(app.parent / file)
+        for file in (app.parent / 'Indexes').glob('*.agfast'):
+            (folder / 'Indexes' / file.name).hardlink_to(file)
         with subprocess.Popen([str(folder / app.name)], stdout=subprocess.PIPE, text=True) as launcher:
             try:
                 address = launcher.stdout.readline().strip()

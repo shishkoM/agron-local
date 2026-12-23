@@ -274,7 +274,7 @@ async function search(msg,token){
     const data=!msg.offset&&first?.length>=Math.min(total,msg.limit)?first.slice(0,msg.limit):await page(list,msg.offset||0,msg.limit);
     send({tag:'found',total,data,capped:false});return;
   }
-  const grouped=usePeople?personHits(people):null;
+  const grouped=usePeople?personHits(people,false,sources.every((s,i)=>!i||s>sources[i-1])):null;
   const savedGroup=first=>grouped?{list:grouped.list,total:grouped.total,first:msg.offset?null:first}:null;
   if(grouped&&msg.onlyFav)includeLinkedFavorites(fav,people);
   const visible=grouped?.list||hits;
@@ -443,15 +443,17 @@ async function search(msg,token){
     }
     const projected=projection(msg,m),before=visited;
     const plan=persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
-    const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null):searchBlocks(table,projected,msg,m);
-    for await(const {pos,data,length,via,chosen,whole} of sourceBlocks){
+    const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null,max===Infinity,homeQuery&&blocked):searchBlocks(table,projected,msg,m);
+    for await(const {pos,data,length,via,chosen,whole,bits,count,filtered} of sourceBlocks){
       if(plan?.lanes)lanes=Math.max(lanes,plan.lanes);
       if(!inspected)path=via||'scan';
       else if(path!==via&&via)path='mixed';
       inspected+=length??data.length;
       if(!active())return;
-      const ignore=blocked&&homeQuery;
-      if(whole&&!ignore){
+      const ignore=blocked&&homeQuery&&!filtered;
+      if(bits){
+        hits.push(maskBlock(s,pos,total,bits,count));total+=count;
+      }else if(whole&&!ignore){
         const n=Math.min(max-total,length);
         if(n)hits.push({s,begin:total,pos,n});
         total+=n;
@@ -506,7 +508,19 @@ async function search(msg,token){
   send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
-  if(msg.op==='preparePool'){prepareNumberPool(msg.paused);return}
+  if(msg.op==='buildQuick')return buildQuick(msg.file,msg.skip);
+  if(msg.op==='attachQuick'){
+    for(const t of collections){
+      const idx=t.indexFile;
+      if(idx?.file.name===msg.name)try{idx.quick=quickDirectory(idx,msg.quick)}catch{}
+    }
+    return;
+  }
+  if(msg.op==='preparePool'){
+    prepareNumberPool(msg.paused);
+    if(!msg.paused)for(const t of collections)if(t.indexFile?.quick)warmQuick(t.indexFile).catch(()=>{});
+    return;
+  }
   if(msg.op==='warmWords')return warmWords();
   if(msg.op==='columnSeeds')return columnSeeds(msg);
   if(msg.op==='checkColumns')return checkColumns(msg);
@@ -612,7 +626,7 @@ onmessage=e=>{
     // dictionary reader's active page map. Overlap the two requests
     // already bounded by parallelNumbers instead of serializing their I/O.
     if(msg.op==='digitSearch'&&laneIndexes?.get(msg.slot)?.file.readRanges&&
-      msg.requests.length===1&&msg.requests[0].field==null&&/^\d{1,3}$/.test(msg.requests[0].raw)){
+      msg.requests.length===1&&msg.requests[0].field==null&&/^\d{1,16}$/.test(msg.requests[0].raw||msg.requests[0].alias)){
       numericMessage(msg).catch(()=>postMessage({ticket:msg.ticket}));
       return;
     }
