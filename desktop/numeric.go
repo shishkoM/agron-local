@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"sync"
 )
@@ -18,166 +19,279 @@ type numericColumn struct {
 	bytes []byte
 }
 type numericSegment struct {
-	done chan struct{}
-	ok bool
+	done    chan struct{}
+	ok      bool
 	columns []numericColumn
-	n int
+	n       int
 }
 type numericTable struct {
 	byStart map[int]*numericSegment
 }
+
 var bcd = func() [100]byte {
 	var v [100]byte
-	for i:=range v {v[i]=byte((i/10)<<4|i%10)}
+	for i := range v {
+		v[i] = byte((i/10)<<4 | i%10)
+	}
 	return v
 }()
-func useColumn(d pairBlock)bool{
-	return len(d.Decimal)==4 && d.Decimal[3]==0 && string(d.Column)!=`"phone"`
+
+func useColumn(d pairBlock) bool {
+	return len(d.Decimal) == 4 && d.Decimal[3] == 0 && string(d.Column) != `"phone"`
 }
-func (s *numericSegment) newColumn(field,width,n int) []byte{
-	b:=make([]byte,width*n+16)
-	for i:=range b {b[i]=255}
-	s.columns=append(s.columns,numericColumn{field,b})
+func (s *numericSegment) newColumn(field, width, n int) []byte {
+	b := make([]byte, width*n+16)
+	for i := range b {
+		b[i] = 255
+	}
+	s.columns = append(s.columns, numericColumn{field, b})
 	return b
 }
-func (s *numericSegment) addColumn(d pairBlock,b []byte,n int)bool{
-	field,err:=strconv.Atoi(string(d.Column))
-	if err!=nil||field<0{
-		if string(d.Column)!=`"both"`{return false}
-		field=-2
+func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
+	field, err := strconv.Atoi(string(d.Column))
+	if err != nil || field < 0 {
+		if string(d.Column) != `"both"` {
+			return false
+		}
+		field = -2
 	}
-	base,bits,count:=d.Decimal[0],int(d.Decimal[1]),int(d.Decimal[2])
-	if d.Width<3||d.Width>12||count<1||count>n||base<0||base>=1e12||bits<0||bits>32{return false}
-	offset:=0
-	if count!=n {offset=(n+7)/8}
-	if len(b)!=max(1,offset+(bits*count+7)/8){return false}
-	width:=(d.Width+1)/2
-	dst:=s.newColumn(field,width,n)
-	values:=b[offset:]
-	used:=0
-	for i:=0;i<n;i++ {
-		if offset>0&&b[i/8]&(1<<(i&7))==0{continue}
-		if used>=count{return false}
-		v:=uint64(base)+uint64(pairValue(values,used*bits,bits))
+	base, bits, count := d.Decimal[0], int(d.Decimal[1]), int(d.Decimal[2])
+	if d.Width < 3 || d.Width > 12 || count < 1 || count > n || base < 0 || base >= 1e12 || bits < 0 || bits > 32 {
+		return false
+	}
+	offset := 0
+	if count != n {
+		offset = (n + 7) / 8
+	}
+	if len(b) != max(1, offset+(bits*count+7)/8) {
+		return false
+	}
+	width := (d.Width + 1) / 2
+	dst := s.newColumn(field, width, n)
+	values := b[offset:]
+	used := 0
+	for i := 0; i < n; i++ {
+		if offset > 0 && b[i/8]&(1<<(i&7)) == 0 {
+			continue
+		}
+		if used >= count {
+			return false
+		}
+		v := uint64(base) + uint64(pairValue(values, used*bits, bits))
 		used++
-		at:=i
-		for j:=1;j<width;j++{dst[at]=bcd[v%100];v/=100;at+=n}
-		if v>=100{return false}
-		dst[at]=bcd[v]
-		if d.Width&1!=0{if v>=10{return false};dst[at]|=240}
+		at := i
+		for j := 1; j < width; j++ {
+			dst[at] = bcd[v%100]
+			v /= 100
+			at += n
+		}
+		if v >= 100 {
+			return false
+		}
+		dst[at] = bcd[v]
+		if d.Width&1 != 0 {
+			if v >= 10 {
+				return false
+			}
+			dst[at] |= 240
+		}
 	}
-	return used==count
+	return used == count
 }
 
 // Validate and reserve a global byte allowance before any worker starts.
 // Existing files and source offsets are never changed by this read path.
-func(l *local) openNumbers(){
-	l.numbers=make(map[int]*numericTable)
-	for i,src:=range l.files{
-		if !src.Auto||!src.Packed||src.Size<5<<20{continue}
-		path:=filepath.Join(src.folder,packName)
-		f,err:=os.Open(path)
-		if err!=nil{continue}
-		stat,e:=f.Stat()
-		r:=io.NewSectionReader(f,src.offset,src.Size)
+func (l *local) openNumbers() {
+	l.numbers = make(map[int]*numericTable)
+	var readers sync.WaitGroup
+	for i, src := range l.files {
+		if !src.Auto || !src.Packed || src.Size < 5<<20 {
+			continue
+		}
+		path := filepath.Join(src.folder, packName)
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		stat, e := f.Stat()
+		r := io.NewSectionReader(f, src.offset, src.Size)
 		var meta pairSource
-		if e!=nil||!os.SameFile(stat,src.info)||!pairHeader(r,src.Size,128<<20,&meta)||!l.reserveNumbers(i,meta){
+		if e != nil || !os.SameFile(stat, src.info) || !pairHeader(r, src.Size, 128<<20, &meta) || !l.reserveNumbers(i, meta) {
 			f.Close()
 			continue
 		}
-		l.files[i].Native=true
-		go l.numbers[i].load(f,r,meta.Segments)
+		l.files[i].Native = true
+		if l.numericRAM > 0 && len(l.numbers) == 1 {
+			// Keep transient decode buffers from doubling the live column set.
+			// This is a soft process target, not a limit on the WebView.
+			debug.SetMemoryLimit(768 << 20)
+		}
+		readers.Add(1)
+		t := l.numbers[i]
+		go func() {
+			defer readers.Done()
+			t.load(f, r, meta.Segments)
+		}()
+	}
+	if len(l.numbers) > 0 {
+		go func() {
+			readers.Wait()
+			debug.FreeOSMemory()
+		}()
 	}
 }
-func (l *local) reserveNumbers(slot int,meta pairSource)bool{
-	total,bytes:=0,int64(0)
-	t:=&numericTable{byStart:make(map[int]*numericSegment)}
-	for _,seg:=range meta.Segments{
-		if seg.Start!=total||seg.N<1||seg.N>524288{return false}
-		total+=seg.N
-		for _,d:=range seg.Digits{if useColumn(d){
-			if d.Width<3||d.Width>12{return false}
-			bytes+=int64(seg.N*((d.Width+1)/2)+16)
-		}}
-		if len(seg.Numbers)>0{bytes+=int64(seg.N*5+16)}
-		for _,g:=range seg.Routes{if len(g.Numbers)>0{bytes+=int64(seg.N*5+16)}}
-		if bytes+l.numericRAM>680<<20{return false}
-		t.byStart[seg.Start]=&numericSegment{done:make(chan struct{}),n:seg.N}
+func (l *local) reserveNumbers(slot int, meta pairSource) bool {
+	total, bytes := 0, int64(0)
+	t := &numericTable{byStart: make(map[int]*numericSegment)}
+	for _, seg := range meta.Segments {
+		if seg.Start != total || seg.N < 1 || seg.N > 524288 {
+			return false
+		}
+		total += seg.N
+		for _, d := range seg.Digits {
+			if useColumn(d) {
+				if d.Width < 3 || d.Width > 12 {
+					return false
+				}
+				bytes += int64(seg.N*((d.Width+1)/2) + 16)
+			}
+		}
+		if len(seg.Numbers) > 0 {
+			bytes += int64(seg.N*5 + 16)
+		}
+		for _, g := range seg.Routes {
+			if len(g.Numbers) > 0 {
+				bytes += int64(seg.N*5 + 16)
+			}
+		}
+		if bytes+l.numericRAM > 680<<20 {
+			return false
+		}
+		t.byStart[seg.Start] = &numericSegment{done: make(chan struct{}), n: seg.N}
 	}
-	if bytes==0||total<750000{return false}
-	l.numericRAM+=bytes
-	l.numbers[slot]=t
+	if bytes == 0 || total < 750000 {
+		return false
+	}
+	l.numericRAM += bytes
+	l.numbers[slot] = t
 	return true
 }
-func(t *numericTable)load(f *os.File,r io.ReaderAt,segs []pairSegment){
+func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 	defer f.Close()
 	var wg sync.WaitGroup
-	for _,seg:=range segs{
-		pairWorkers<-struct{}{}
+	for _, seg := range segs {
+		pairWorkers <- struct{}{}
 		wg.Add(1)
-		go func(){
+		go func() {
 			defer wg.Done()
-			defer func(){<-pairWorkers}()
-			p:=t.byStart[seg.Start]
-			p.ok=seg.decode(r,nil,nil,p)
-			if !p.ok{p.columns=nil}
+			defer func() { <-pairWorkers }()
+			p := t.byStart[seg.Start]
+			p.ok = seg.decode(r, nil, nil, p)
+			if !p.ok {
+				p.columns = nil
+			}
 			close(p.done)
 		}()
 	}
 	wg.Wait()
 }
 
-type digitRequest struct{
+type digitRequest struct {
 	Terms []string
-	Skip []int
+	Skip  []int
 }
-func(l *local)searchNumbers(w http.ResponseWriter,r *http.Request){
-	fail:=func(){http.Error(w,"unavailable",404)}
-	if r.Header.Get("X-Index")!="agron-v10"{fail();return}
-	i,e:=strconv.Atoi(r.URL.Query().Get("i"))
-	start,se:=strconv.Atoi(r.URL.Query().Get("s"))
-	t:=l.numbers[i]
-	if e!=nil||se!=nil||t==nil||t.byStart[start]==nil{fail();return}
-	seg:=t.byStart[start]
-	var req []digitRequest
-	if json.NewDecoder(io.LimitReader(r.Body,4096)).Decode(&req)!=nil||len(req)==0||len(req)>4{fail();return}
-	select{case <-seg.done:case <-r.Context().Done():return}
-	if !seg.ok{fail();return}
-	select{case pairWorkers<-struct{}{}:case <-r.Context().Done():return}
-	defer func(){<-pairWorkers}()
-	size:=(seg.n+31)/32*4
-	out:=make([]byte,len(req)*size)
-	for j,q:=range req{
-		if len(q.Terms)!=1||len(q.Terms[0])<1||len(q.Terms[0])>12||len(q.Skip)>32{fail();return}
-		text:=q.Terms[0]
-		for _,c:=range text{if c<'0'||c>'9'{fail();return}}
-		for _,v:=range q.Skip{if v<0{fail();return}}
-		mask:=out[j*size:(j+1)*size]
-		for _,col:=range seg.columns{
-			skip:=false
-			for _,v:=range q.Skip{if col.field==v{skip=true;break}}
-			if !skip{scanNumber(col.bytes,seg.n,text,mask)}
-		}
-		for n:=seg.n;n<size*8;n++{mask[n>>3]&= ^byte(1<<(n&7))}
+
+func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
+	fail := func() { http.Error(w, "unavailable", 404) }
+	if r.Header.Get("X-Index") != "agron-v10" {
+		fail()
+		return
 	}
-	w.Header().Set("Content-Type","application/octet-stream")
-	w.Header().Set("Content-Length",strconv.Itoa(len(out)))
+	i, e := strconv.Atoi(r.URL.Query().Get("i"))
+	start, se := strconv.Atoi(r.URL.Query().Get("s"))
+	t := l.numbers[i]
+	if e != nil || se != nil || t == nil || t.byStart[start] == nil {
+		fail()
+		return
+	}
+	seg := t.byStart[start]
+	var req []digitRequest
+	if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil || len(req) == 0 || len(req) > 4 {
+		fail()
+		return
+	}
+	select {
+	case <-seg.done:
+	case <-r.Context().Done():
+		return
+	}
+	if !seg.ok {
+		fail()
+		return
+	}
+	select {
+	case pairWorkers <- struct{}{}:
+	case <-r.Context().Done():
+		return
+	}
+	defer func() { <-pairWorkers }()
+	size := (seg.n + 31) / 32 * 4
+	out := make([]byte, len(req)*size)
+	for j, q := range req {
+		if len(q.Terms) != 1 || len(q.Terms[0]) < 1 || len(q.Terms[0]) > 12 || len(q.Skip) > 32 {
+			fail()
+			return
+		}
+		text := q.Terms[0]
+		for _, c := range text {
+			if c < '0' || c > '9' {
+				fail()
+				return
+			}
+		}
+		for _, v := range q.Skip {
+			if v < 0 {
+				fail()
+				return
+			}
+		}
+		mask := out[j*size : (j+1)*size]
+		for _, col := range seg.columns {
+			skip := false
+			for _, v := range q.Skip {
+				if col.field == v {
+					skip = true
+					break
+				}
+			}
+			if !skip {
+				scanNumber(col.bytes, seg.n, text, mask)
+			}
+		}
+		for n := seg.n; n < size*8; n++ {
+			mask[n>>3] &= ^byte(1 << (n & 7))
+		}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
 	w.Write(out)
 }
 
-func scanNumber(b []byte,n int,text string,mask []byte){
-	width:=(len(b)-16)/n
-	for parity:=0;parity<2;parity++{
+func scanNumber(b []byte, n int, text string, mask []byte) {
+	width := (len(b) - 16) / n
+	for parity := 0; parity < 2; parity++ {
 		var q [16]byte
-		length:=(len(text)+parity+1)/2
-		if length>width{continue}
-		for j:=0;j<len(text);j++{
-			at,shift:=(parity+j)/2,4*((parity+j)&1)
-			q[at]|=(text[len(text)-1-j]-48)<<shift
-			q[8+at]|=15<<shift
+		length := (len(text) + parity + 1) / 2
+		if length > width {
+			continue
 		}
-		for col:=0;col+length<=width;col++{
-			matchBCD(&b[col*n],n,&q,length,&mask[0])
+		for j := 0; j < len(text); j++ {
+			at, shift := (parity+j)/2, 4*((parity+j)&1)
+			q[at] |= (text[len(text)-1-j] - 48) << shift
+			q[8+at] |= 15 << shift
+		}
+		for col := 0; col+length <= width; col++ {
+			matchBCD(&b[col*n], n, &q, length, &mask[0])
 		}
 	}
 }

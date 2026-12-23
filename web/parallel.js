@@ -109,6 +109,26 @@ function parallelNumbers(idx,plan){
 }
 // Child workers never open a database or receive rows. They share the global
 // memory budget and receive only the metadata for their disjoint segments.
+// The launcher owns the packed numeric columns. A worker only receives
+// the requested masks. An incomplete response must use the ordinary reader.
+async function nativeNumbers(idx,seg,msg,stale){
+  if(!idx.file.nativeDigits)return;
+  const requests=msg.requests.filter(q=>!q.quickPair&&!q.phoneOnly&&!q.anchor&&!q.age&&q.field==null&&
+    (!q.alias||q.alias===q.raw)&&/^\d{1,12}$/.test(q.raw));
+  if(!requests.length)return;
+  const controller=new AbortController();
+  wordReads.set(msg.ticket,controller);
+  try{
+    const body=JSON.stringify(requests.map(q=>({terms:[q.raw],skip:Array.from(q.skip||[]).filter(x=>x>=0)})));
+    const response=await fetch(idx.file.localBase+'digits?i='+idx.file.slot+'&s='+seg.start,{
+      method:'POST',headers:{'X-Index':'agron-v10'},body,signal:controller.signal});
+    if(!response.ok||stale())return;
+    const data=await response.arrayBuffer(),size=Math.ceil(seg.n/32);
+    if(stale()||data.byteLength!==requests.length*size*4)return;
+    msg.io=(msg.io||0)+data.byteLength;
+    requests.forEach((q,i)=>{q.nativeMask=new Uint32Array(data,i*size*4,size)});
+  }catch{}finally{wordReads.delete(msg.ticket)}
+}
 let laneIndexes,cancelledThrough=0;
 async function numericMessage(msg){
   if(msg.ticket<=cancelledThrough)return;
@@ -147,7 +167,7 @@ async function numericMessage(msg){
     }
     // Share spare numeric space in proportion to the actual dictionary
     // sizes. Leave at least half the original budget for numeric columns.
-    const room=Math.min(textBytes,budget*.30,Math.max(budget*.13,budget-digits));
+    const room=Math.min(textBytes,budget*.30,Math.max(budget*.245,budget-digits));
     if(room<textBytes)for(const idx of laneIndexes.values())
       idx.keyRoom=Math.floor(idx.keyRoom*room/textBytes);
     // Keep compressed posting lists only with a large memory allowance.
@@ -159,7 +179,7 @@ async function numericMessage(msg){
           .reduce((sum,p)=>sum+postingWeight(seg,p),0),0);
         idx.packed=new Map();
         idx.expanded=new Map();
-        idx.pageRoom=Math.min(bytes,Math.floor(budget*.17)-pageRoom);
+        idx.pageRoom=Math.min(bytes,Math.floor(budget*.31)-pageRoom);
         pageRoom+=idx.pageRoom;
       }
     }
@@ -176,6 +196,8 @@ async function numericMessage(msg){
     // Send only the address hits separately. The parent owns the current
     // source selection and applies its conflict mask before unioning hits.
     const matches=[],stale=()=>ticket<=cancelledThrough;
+    await nativeNumbers(idx,seg,msg,stale);
+    if(stale())return;
     for(const q of msg.requests){
       const hidden=q.skip?{skip:q.skip}:null,mask=new Uint32Array(Math.ceil(seg.n/32));
       state.denseField=false;

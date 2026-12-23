@@ -619,6 +619,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
   let remaining=24*1048576;
   for(const state of states){
     const {seg}=state,mask=masks.get(state);
+    if(q.nativeMask)mask.set(q.nativeMask);
     const quick=q.quickPair===true||q.quickPair&&q.quickPair.has(seg);
     if(q.quickPair&&q.quickPair!==true){
       const saved=q.quickPair.get(seg);
@@ -634,6 +635,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
       }
     }
     for(const part of seg.digits){
+      if(q.nativeMask&&nativeDecimal(part)&&!q.hidden?.skip.has(part.column))continue;
       if(quick&&!q.quickSkip.has(part.column)||paired?.has(part))continue;
       if(q.field!=null&&part.column!==q.field)continue;
       let terms,op=q.anchor;
@@ -676,7 +678,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
         }});
       }else jobs.push({at:part.at,n:part.len,apply:b=>add(digitColumn(idx,seg,part,b))});
     }
-    if(quick||!q.raw||q.field!=null)continue;
+    if(q.nativeMask||quick||!q.raw||q.field!=null)continue;
     for(const group of [seg,...seg.routes||[]]){
       if(paired?.has(group.numbers))continue;
       const prefix=group.prefix||'';
@@ -810,10 +812,13 @@ async function warmDictionary(idx,lex,cycle){
   if(warmPaused||cycle!==warmCycle||idx.keyBytes.has(lex)||size>idx.keyRoom)return;
   idx.keyBytes.set(lex,bytes);idx.keyRoom-=size;
 }
+function nativeDecimal(part){
+  return part.decimal?.length===4&&!part.decimal[3]&&part.column!=='phone';
+}
 function laneBudget(lanes){
   // A 20M-row index can have more numeric bytes than compressed disk
   // bytes. Share this ceiling across all lanes, including their dictionaries.
-  return (navigator.deviceMemory>=8?1216:navigator.deviceMemory>=4?304:112)*1048576/lanes;
+  return (navigator.deviceMemory>=8?628:navigator.deviceMemory>=4?304:112)*1048576/lanes;
 }
 async function warmColumn(idx,seg,part,cycle){
   const bytes=new Uint8Array(await idx.file.slice(part.at,part.at+part.len).arrayBuffer());
@@ -970,11 +975,12 @@ function warmDigits(lanes=1,reserved=0){
         });
       };
       for(const part of seg.digits){
+        if(idx.file.nativeDigits&&nativeDecimal(part)&&part.column!=='both')continue;
         if(part.width<=32||part.chars!=null)
           include((part.width+1)*seg.n,part,()=>warmColumn(idx,seg,part,cycle));
       }
       for(const group of [seg,...seg.routes||[]]){
-        if(!group.numbers?.length)continue;
+        if(idx.file.nativeDigits||!group.numbers?.length)continue;
         include((10+(group.prefix?.length||0))*seg.n,group.numbers,()=>{
           const jobs=[];
           numericText(idx,seg,group,jobs,()=>{});
