@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"compress/flate"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"hash/crc32"
+	"io"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -184,7 +186,7 @@ func TestDerivedPostingsBindToPackWithoutRewritingIt(t *testing.T) {
 			t.Fatal("cache after restart")
 		}
 		after, e := os.ReadFile(path)
-		if e != nil || !bytes.Equal(pack, after) {
+		if e != nil || !q.Packed || !item.Quick.Packed || !bytes.HasPrefix(after, pack) || len(after) != len(pack)+recordSize+len(data) {
 			t.Fatal("updated original pack")
 		}
 		return
@@ -243,5 +245,99 @@ func TestRepackRequiresLiveSourceAndLeavesOldSlotsReadable(t *testing.T) {
 	stat, err := os.Stat(filepath.Join(l.root, "Indexes", packName))
 	if err != nil || stat.Size() != int64(len(packMagic)+recordSize)+slim.Size {
 		t.Fatal("old bytes not reclaimed", err)
+	}
+}
+
+func TestMigrateManagedQuickAndReopen(t *testing.T) {
+	l := example(t)
+	input := testCompanion("a")
+	input = append(append(append([]byte{}, input[:8]...), make([]byte, 32768)...), input[8:]...)
+	req := httptest.NewRequest("POST", "/save?i=0", bytes.NewReader(input))
+	req.Header.Set("X-Index", "agron-v10")
+	req.Header.Set("X-Index-Scope", strings.Repeat("b", 64))
+	d, err := l.save(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(l.root, "Indexes")
+	file := filepath.Join(dir, packName)
+	old := filepath.Join(dir, d.quickName)
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bytes.Repeat([]byte{1, 2, 3, 4}, 128)
+	doc := []byte(`{"source":"` + d.Name + `","version":1,"format":5,"identity":"` + strings.Repeat("a", 64) + `","skip":[],"blocks":[{"at":8,"len":512,"key":"ab","crc":` + strconv.FormatUint(uint64(crc32.ChecksumIEEE(body)), 10) + `,"rows":[` + strings.Repeat("[0,1,1],", 511) + `[0,1,1]]}]}`)
+	data := append([]byte("AGLOCAL8"), body...)
+	data = append(data, doc...)
+	data = binary.LittleEndian.AppendUint32(data, uint32(len(doc)))
+	data = binary.LittleEndian.AppendUint32(data, crc32.ChecksumIEEE(doc))
+	data = append(data, "AGLOCAL8"...)
+	open := func() *entry {
+		fresh := &local{root: l.root}
+		if err := fresh.discover(); err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range fresh.files {
+			if item.Name == d.Name {
+				return item.Quick
+			}
+		}
+		t.Fatal("missing primary")
+		return nil
+	}
+	data[8] ^= 1
+	if err = os.WriteFile(old, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if q := open(); q == nil || q.Packed {
+		t.Fatal("moved damaged legacy file")
+	}
+	if got, e := os.ReadFile(old); e != nil || !bytes.Equal(got, data) {
+		t.Fatal("changed damaged input")
+	}
+	data[8] ^= 1
+	if err = os.WriteFile(old, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	q := open()
+	if q == nil || !q.Packed {
+		t.Fatal("expected a packed shortcut")
+	}
+	if items, e := os.ReadDir(dir); e != nil || len(items) != 1 || items[0].Name() != packName {
+		t.Fatal(items, e)
+	}
+	after, err := os.ReadFile(file)
+	if err != nil || !bytes.HasPrefix(after, before) || len(after) >= len(before)+len(data) {
+		t.Fatal("grew or rewrote primary")
+	}
+	if !bytes.Equal(after[q.offset+8:q.offset+520], body) || string(after[len(after)-4:]) != "QZ01" {
+		t.Fatal("changed payload")
+	}
+	n := binary.LittleEndian.Uint32(after[len(after)-16:])
+	z := flate.NewReader(bytes.NewReader(after[len(after)-16-int(n) : len(after)-16]))
+	got, err := io.ReadAll(z)
+	if err != nil || z.Close() != nil || !bytes.Equal(got, doc) {
+		t.Fatal("directory round trip")
+	}
+	// Simulate a restart between durable append and removing the sidecar.
+	if err = os.WriteFile(old, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if again := open(); again == nil || again.offset != q.offset || !again.Packed {
+		t.Fatal("duplicate import")
+	}
+	if _, err = os.Lstat(old); !os.IsNotExist(err) {
+		t.Fatal("stale copy")
+	}
+	if status, e := os.Stat(file); e != nil || status.Size() != int64(len(after)) {
+		t.Fatal("appended twice")
+	}
+	// An interrupted append must leave the previous table readable.
+	if err = os.Truncate(file, int64(len(after)-1)); err != nil {
+		t.Fatal(err)
+	}
+	if open() != nil {
+		t.Fatal("used an incomplete accelerator")
 	}
 }

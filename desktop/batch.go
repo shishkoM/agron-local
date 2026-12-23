@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -105,6 +106,7 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Start, Count int
 		Terms        []wordCondition
+		Intersect    bool
 	}
 	if json.NewDecoder(io.LimitReader(r.Body, 16384)).Decode(&req) != nil || len(req.Terms) < 1 || len(req.Terms) > 8 || req.Count < 1 || req.Count > 24 {
 		fail()
@@ -112,15 +114,25 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := make([]lookup, len(req.Terms))
 	masks := len(req.Terms)
-	needNumbers := false
+	hasHome := false
 	for i, q := range req.Terms {
 		if !q.valid() {
 			fail()
 			return
 		}
-		needNumbers = needNumbers || q.Field != nil || q.Digits
+		if req.Intersect && (q.Age != nil || q.Phone) || t.textOnly && (q.Field != nil || q.Digits) {
+			fail()
+			return
+		}
 		qs[i] = lookup{q, make(map[*wordData][]byte)}
 		if len(q.Skip) > 0 {
+			masks++
+			hasHome = true
+		}
+	}
+	if req.Intersect {
+		masks = 1
+		if hasHome {
 			masks++
 		}
 	}
@@ -162,35 +174,12 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 	buf := work[:length]
 	out := buf
 	for _, s := range parts {
-		if needNumbers {
-			select {
-			case <-s.done:
-			case <-r.Context().Done():
-				return
-			}
-		}
-		select {
-		case pairWorkers <- struct{}{}:
-		case <-r.Context().Done():
+		n := (s.n + 31) / 32 * 4 * masks
+		if !s.batchMasks(r.Context(), qs, out[:n], req.Intersect, hasHome, work[length:]) {
+			fail()
 			return
 		}
-		size := (s.n + 31) / 32 * 4
-		for k := range qs {
-			q := &qs[k]
-			mask := out[:size]
-			out = out[size:]
-			var home []byte
-			if len(q.Skip) > 0 {
-				home = out[:size]
-				out = out[size:]
-			}
-			if !s.apply(q, mask, home) {
-				<-pairWorkers
-				fail()
-				return
-			}
-		}
-		<-pairWorkers
+		out = out[n:]
 	}
 	if length >= 128 {
 		if sparse := sparseWords(buf, work[length:]); sparse != nil {
@@ -202,6 +191,84 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(length))
 	w.Write(buf)
+}
+
+// A conjunction has two possible answers per row. Without an address,
+// every predicate must match another column. With a visible address, each
+// predicate may also match that address. Keep those answers separate until
+// the client applies the current merged view's address suppression bitmap.
+func (s *numericSegment) batchMasks(ctx context.Context, qs []lookup, out []byte, join, hasHome bool, scratch []byte) bool {
+	size := (s.n + 31) / 32 * 4
+	var visible, all []byte
+	if join {
+		visible = out[:size]
+		if hasHome {
+			all = out[size:]
+		}
+	}
+	for k := range qs {
+		q := &qs[k]
+		if q.Field != nil || q.Digits {
+			select {
+			case <-s.done:
+			case <-ctx.Done():
+				return false
+			}
+		}
+		var mask, home []byte
+		if join {
+			mask = scratch[:size]
+			clear(mask)
+			if len(q.Skip) > 0 {
+				home = scratch[size : 2*size]
+				clear(home)
+			}
+		} else {
+			mask = out[:size]
+			out = out[size:]
+			if len(q.Skip) > 0 {
+				home = out[:size]
+				out = out[size:]
+			}
+		}
+		select {
+		case pairWorkers <- struct{}{}:
+		case <-ctx.Done():
+			return false
+		}
+		ok := s.apply(q, mask, home)
+		<-pairWorkers
+		if !ok {
+			return false
+		}
+		if !join {
+			continue
+		}
+		var any byte
+		for i, v := range mask {
+			possible := v
+			if home != nil {
+				possible |= home[i]
+			}
+			if k > 0 {
+				v &= visible[i]
+				if all != nil {
+					possible &= all[i]
+				} else {
+					possible = v
+				}
+			}
+			visible[i] = v
+			if all != nil {
+				all[i] = possible
+			}
+			any |= possible
+		}
+		if any == 0 {
+			break
+		}
+	}
+	return true
 }
 
 // Two bounded workspaces are sufficient for the normal request pipeline.

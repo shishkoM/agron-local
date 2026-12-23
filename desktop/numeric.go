@@ -35,8 +35,9 @@ type numericSegment struct {
 	n         int
 }
 type numericTable struct {
-	byStart map[int]*numericSegment
-	catalog *wordCatalog
+	byStart  map[int]*numericSegment
+	catalog  *wordCatalog
+	textOnly bool
 }
 
 // On small devices the existing paged reader remains available.
@@ -58,7 +59,7 @@ func useColumn(d pairBlock) bool {
 	if len(d.Decimal) != 0 {
 		return dayField(d) || len(d.Decimal) == 4 && d.Decimal[3] == 0
 	}
-	if d.Width < 1 || d.Width > 7 || d.Chars == "" || string(d.Column) == `"both"` {
+	if d.Width < 1 || d.Width > 12 || d.Chars == "" || d.Width > 7 && string(d.Column) != `"both"` {
 		return false
 	}
 	for _, c := range d.Chars {
@@ -73,7 +74,12 @@ func useColumn(d pairBlock) bool {
 // zero bytes filling shorter rows. Keep padding distinct from digit zero.
 func (s *numericSegment) addShortColumn(d pairBlock, b []byte, n int) bool {
 	field, err := strconv.Atoi(string(d.Column))
-	if err != nil || field < 0 || len(b) != d.Width*n {
+	if string(d.Column) == `"both"` {
+		field = -2
+	} else if err != nil || field < 0 {
+		return false
+	}
+	if len(b) != d.Width*n {
 		return false
 	}
 	dst := s.newColumn(field, (d.Width+1)/2, n)
@@ -164,7 +170,7 @@ func (l *local) openNumbers() {
 	l.numbers = make(map[int]*numericTable)
 	var readers sync.WaitGroup
 	for i, src := range l.files {
-		if !src.Auto || !src.Packed || src.Size < 5<<20 {
+		if !src.Auto || !src.Packed {
 			continue
 		}
 		path := filepath.Join(src.folder, packName)
@@ -179,7 +185,7 @@ func (l *local) openNumbers() {
 			f.Close()
 			continue
 		}
-		l.files[i].Native = true
+		l.files[i].Native = !l.numbers[i].textOnly
 		var need int64
 		for _, seg := range meta.Segments {
 			for _, p := range seg.Parts {
@@ -192,6 +198,7 @@ func (l *local) openNumbers() {
 			if c, b := newCatalog(meta); c != nil && b+l.listRAM+l.numericRAM <= nativeBudget {
 				l.listRAM += b
 				l.files[i].Batch = true
+				l.files[i].Join = true
 				l.numbers[i].catalog = c
 				for _, seg := range meta.Segments {
 					l.numbers[i].byStart[seg.Start].fields = c.bind(r, seg.Parts)
@@ -201,7 +208,12 @@ func (l *local) openNumbers() {
 				s.listReady = make(chan struct{})
 			}
 		}
-		if l.numericRAM > 0 && len(l.numbers) == 1 {
+		if !l.files[i].Native && !l.files[i].Lists {
+			delete(l.numbers, i)
+			f.Close()
+			continue
+		}
+		if len(l.numbers) == 1 {
 			// Keep transient decode buffers from doubling the live column set.
 			// This is a soft process target, not a limit on the WebView.
 			debug.SetMemoryLimit(nativeBudget + 72<<20)
@@ -256,15 +268,17 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 				bytes += int64(seg.N*5 + 16)
 			}
 		}
-		if bytes+l.numericRAM > 816<<20 || bytes+l.numericRAM+l.listRAM > nativeBudget {
-			return false
-		}
 		t.byStart[seg.Start] = &numericSegment{done: make(chan struct{}), n: seg.N}
 	}
-	if bytes == 0 || total < 750000 {
+	if total < 750000 {
 		return false
 	}
-	l.numericRAM += bytes
+	// A text-only database, or a PC that cannot hold another set of
+	// numbers, can still answer complete word queries with the catalog.
+	t.textOnly = bytes == 0 || bytes+l.numericRAM > 816<<20 || bytes+l.numericRAM+l.listRAM > nativeBudget
+	if !t.textOnly {
+		l.numericRAM += bytes
+	}
 	l.numbers[slot] = t
 	return true
 }
@@ -278,7 +292,7 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 			defer wg.Done()
 			defer func() { <-preparation }()
 			p := t.byStart[seg.Start]
-			p.ok = seg.decode(r, nil, nil, p)
+			p.ok = !t.textOnly && seg.decode(r, nil, nil, p)
 			if p.ok {
 				for i := range p.columns {
 					p.columns[i].shrink(p.n)
@@ -291,7 +305,10 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 				p.lists = make(map[int]*listData)
 				for id, part := range seg.Parts {
 					if load := p.fields[id]; load != nil {
-						field, _ := load()
+						field, ok := load()
+						if ok && field.materialize != nil {
+							field, _ = field.materialize()
+						}
 						if field.page != nil {
 							p.lists[id] = field.page
 						}
@@ -510,7 +527,7 @@ func (c numericColumn) scan(n int, text string, mask []byte) {
 
 func (seg *numericSegment) scanDigits(q digitRequest, text string, mask, hidden []byte) {
 	for _, col := range seg.columns {
-		if q.Phone && (col.field != -2 || q.Exact && len(text) != col.width) {
+		if q.Phone && (col.field != -2 || q.Exact && (col.raw || len(text) != col.width)) {
 			continue
 		}
 		skip := false

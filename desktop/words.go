@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math/bits"
+	"strings"
 	"sync"
 )
 
@@ -17,6 +18,7 @@ type wordBlock struct {
 	Len, Raw, Count, Bits int
 	CRC, Check            uint32
 	Bank                  *int
+	Chars                 string
 }
 type wordData struct {
 	once              sync.Once
@@ -28,10 +30,11 @@ type wordData struct {
 }
 type wordCatalog struct{ keys, banks []wordData }
 type wordField struct {
-	keys   *wordData
-	page   *listData
-	codes  []byte
-	stride int
+	keys        *wordData
+	page        *listData
+	codes       []byte
+	stride      int
+	materialize readField
 }
 
 func newCatalog(m pairSource) (*wordCatalog, int64) {
@@ -217,22 +220,22 @@ func (c *wordCatalog) bind(r io.ReaderAt, parts map[int]listPage) map[int]readFi
 	result := make(map[int]readField, len(parts))
 	for id, p := range parts {
 		keys := &c.keys[p.Lex]
-		result[id] = sync.OnceValues(func() (wordField, bool) {
+		// Address vectors and posting pages can be orders of magnitude
+		// larger than their dictionaries. Resolve them only on a hit or
+		// when the background loader reaches the field.
+		payload := sync.OnceValues(func() (wordField, bool) {
 			f := wordField{keys: keys}
 			if p.Vector {
 				f.stride = p.Bytes
 				f.codes = wordBytes(r, p.At, p.Len, p.Plain, p.CRC, true)
-				if len(f.codes) != p.Plain {
-					return wordField{}, false
-				}
-			} else {
-				f.page = p.read(r)
-				if f.page == nil {
-					return wordField{}, false
-				}
+				return f, len(f.codes) == p.Plain
 			}
-			return f, keys.load(r, p.Size)
+			f.page = p.read(r)
+			return f, f.page != nil
 		})
+		result[id] = func() (wordField, bool) {
+			return wordField{keys: keys, materialize: payload}, keys.load(r, p.Size)
+		}
 	}
 	return result
 }
@@ -250,19 +253,33 @@ type lookup struct {
 	banks map[*wordData][]byte
 }
 
-func (w *wordData) hits(q *lookup, emit func(int)) {
-	if w.bank != nil {
-		bank := w.bank
-		flags, ok := q.banks[bank]
-		if !ok {
+// A shared bank can serve many segments in one request. Compute the
+// matching ordinals once, including the negative result.
+func (q *lookup) bankHits(bank *wordData) []byte {
+	if flags, ok := q.banks[bank]; ok {
+		return flags
+	}
+	var flags []byte
+	bank.hits(q, func(i int) {
+		if flags == nil {
 			flags = make([]byte, (bank.count+7)/8)
-			any := false
-			bank.hits(q, func(i int) { flags[i>>3] |= 1 << (i & 7); any = true })
-			if !any {
-				flags = nil
-			}
-			q.banks[bank] = flags
 		}
+		flags[i>>3] |= 1 << (i & 7)
+	})
+	q.banks[bank] = flags
+	return flags
+}
+
+func (w *wordData) hits(q *lookup, emit func(int)) {
+	if w.meta.Chars != "" {
+		for _, c := range q.Text {
+			if !strings.ContainsRune(w.meta.Chars, c) {
+				return
+			}
+		}
+	}
+	if w.bank != nil {
+		flags := q.bankHits(w.bank)
 		if flags == nil {
 			return
 		}

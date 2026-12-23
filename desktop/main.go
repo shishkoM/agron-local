@@ -36,6 +36,7 @@ type entry struct {
 	Skip      []string `json:"skip,omitempty"`
 	Packed    bool     `json:"packed,omitempty"`
 	Batch     bool     `json:"nativeBatch,omitempty"`
+	Join      bool     `json:"nativeJoin,omitempty"`
 	Lists     bool     `json:"nativeLists,omitempty"`
 	Native    bool     `json:"nativeDigits,omitempty"`
 	Quick     *entry   `json:"quick,omitempty"`

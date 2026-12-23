@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBatchLists(t *testing.T) {
@@ -136,5 +138,85 @@ func TestSparseFrame(t *testing.T) {
 	}
 	if sparseWords([]byte(strings.Repeat("a", 132)), b) != nil {
 		t.Fatal("expanded dense response")
+	}
+}
+
+// Exhaust all pairs of 4-bit masks. An address can contribute to either
+// term, but a blocked row must satisfy both terms outside that address.
+func TestJoinWithAddressSuppression(t *testing.T) {
+	keys := &wordData{count: 2}
+	if !keys.parse([]byte(`["a","b"]`), 2) {
+		t.Fatal("dictionary")
+	}
+	makeField := func(a, b byte) readField {
+		return func() (wordField, bool) {
+			return wordField{keys: keys, page: &listData{index: []checkpoint{{}}, count: 2, lengths: []byte{2, 2}, raw: []byte{1, a, 1, b}}}, true
+		}
+	}
+	s := numericSegment{n: 4, fields: map[int]readField{}}
+	terms := []lookup{
+		{wordCondition: wordCondition{Text: "a", Groups: []int{1, 2}, Skip: []int{2}}},
+		{wordCondition: wordCondition{Text: "b", Groups: []int{1, 2}, Skip: []int{2}}},
+	}
+	for a := byte(0); a < 16; a++ {
+		for b := byte(0); b < 16; b++ {
+			s.fields[1] = makeField(a, b)
+			for home := byte(0); home < 16; home++ {
+				s.fields[2] = makeField(home, 15-home)
+				var out, tmp [8]byte
+				if !s.batchMasks(context.Background(), terms, out[:], true, true, tmp[:]) || out[0] != a&b || out[4] != (a|home)&(b|(15-home)) {
+					t.Fatalf("a=%d b=%d home=%d got=%v", a, b, home, out)
+				}
+			}
+		}
+	}
+}
+func TestNoHitSkipsPostingsAndNumericWait(t *testing.T) {
+	keys := &wordData{count: 2}
+	if !keys.parse([]byte(`["a","b"]`), 2) {
+		t.Fatal("dictionary")
+	}
+	s := numericSegment{n: 4, done: make(chan struct{}), fields: map[int]readField{1: func() (wordField, bool) {
+		return wordField{keys: keys, materialize: func() (wordField, bool) {
+			t.Fatal("unrelated payload fetched")
+			return wordField{}, false
+		}}, true
+	}}}
+	qs := []lookup{{wordCondition: wordCondition{Text: "x", Groups: []int{1}}}, {wordCondition: wordCondition{Text: "32", Digits: true}}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	var out, tmp [4]byte
+	if !s.batchMasks(ctx, qs, out[:], true, false, tmp[:]) || out != [4]byte{} {
+		t.Fatal("unnecessary numeric scan")
+	}
+}
+
+func TestUncompressedPhoneColumn(t *testing.T) {
+	d := pairBlock{Column: []byte(`"both"`), Width: 10, Chars: "0123456789"}
+	raw := make([]byte, 40)
+	for i, v := range []string{"0503210050", "", "0032", "2300000000"} {
+		for k := range v {
+			raw[k*4+i] = v[k]
+		}
+	}
+	s := numericSegment{n: 4, ok: true}
+	if !useColumn(d) || !s.addShortColumn(d, raw, 4) {
+		t.Fatal("skipped phone")
+	}
+	for text, want := range map[string]byte{"32": 5, "23": 8, "000": 8, "050": 1, "0032": 4} {
+		var out [4]byte
+		if !s.apply(&lookup{wordCondition: wordCondition{Text: text, Digits: true}}, out[:], nil) || out[0] != want {
+			t.Fatalf("%s got %d want %d", text, out[0], want)
+		}
+	}
+}
+
+func TestReserveTextWithoutNumbers(t *testing.T) {
+	for _, digits := range [][]pairBlock{nil, {{Column: []byte("7"), Width: 3, Chars: "0123"}}} {
+		data := pairSource{Segments: []pairSegment{{Start: 0, N: 400000, Digits: digits}, {Start: 400000, N: 400000, Digits: digits}}}
+		l := local{numbers: make(map[int]*numericTable), numericRAM: 816 << 20}
+		if !l.reserveNumbers(7, data) || !l.numbers[7].textOnly || l.numericRAM != 816<<20 {
+			t.Fatal("text fallback")
+		}
 	}
 }

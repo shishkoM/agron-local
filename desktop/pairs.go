@@ -169,7 +169,7 @@ func (l *local) servePairs(w http.ResponseWriter, r *http.Request) {
 
 // Share a bounded number of CPU workers between tables, reserving
 // cores for the WebView and the interactive search.
-var pairWorkers = make(chan struct{}, max(1, min(2, max(1, runtime.GOMAXPROCS(0)/3))))
+var pairWorkers = make(chan struct{}, max(1, min(3, runtime.GOMAXPROCS(0)/2)))
 
 func (p *pairIndex) fill(src io.ReaderAt, segs []pairSegment, hints pairHints) bool {
 	skip := map[string]bool{"\"phone\"": true}

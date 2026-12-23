@@ -148,22 +148,30 @@ func includePosting(b []byte, n int, out []byte) bool {
 }
 
 func (f wordField) union(q *lookup, n int, out []byte) bool {
-	if f.page != nil {
-		ok := true
-		f.keys.hits(q, func(id int) {
-			if ok {
-				ok = includePosting(f.page.list(id), n, out)
-			}
-		})
-		return ok
-	}
 	var hits []byte
+	ok := true
 	f.keys.hits(q, func(id int) {
+		if !ok {
+			return
+		}
+		if f.materialize != nil {
+			f, ok = f.materialize()
+			if !ok {
+				return
+			}
+		}
+		if f.page != nil {
+			ok = includePosting(f.page.list(id), n, out)
+			return
+		}
 		if hits == nil {
 			hits = make([]byte, f.keys.count)
 		}
 		hits[id] = 1
 	})
+	if !ok {
+		return false
+	}
 	if hits == nil {
 		return true
 	}

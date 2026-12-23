@@ -17,6 +17,7 @@ import (
 // Appending one sort order does not rewrite any of the search data.
 const packName = "Agron.agpack"
 const packMagic = "AGPACK01"
+const quickKind = 3
 const recordSize = 8 + 8 + 32 + 32 + 1 + 8 + 4
 
 type record struct {
@@ -69,7 +70,7 @@ func scanPack(f *os.File) ([]record, int64, error) {
 		if _, err = f.ReadAt(b[:], pos); err != nil {
 			return nil, 0, err
 		}
-		if binary.LittleEndian.Uint32(b[89:]) != crc32.ChecksumIEEE(b[:89]) || b[80] > 2 {
+		if binary.LittleEndian.Uint32(b[89:]) != crc32.ChecksumIEEE(b[:89]) || b[80] > quickKind {
 			return nil, 0, badPack
 		}
 		r := record{offset: pos + recordSize, size: int64(binary.LittleEndian.Uint64(b[:])), modified: int64(binary.LittleEndian.Uint64(b[8:])), kind: b[80]}
@@ -87,7 +88,7 @@ func scanPack(f *os.File) ([]record, int64, error) {
 	}
 	return records, pos, nil
 }
-func (l *local) addRecord(info os.FileInfo, dir string, r record) entry {
+func (l *local) addRecord(info os.FileInfo, dir string, r, quick record) entry {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, d := range l.files {
@@ -98,7 +99,12 @@ func (l *local) addRecord(info os.FileInfo, dir string, r record) entry {
 	d := entry{Name: r.name(), Size: r.size, Modified: r.modified, Auto: r.kind == 0, Slot: len(l.files), Packed: true, folder: dir, info: info, offset: r.offset, scope: r.scope}
 	if d.Auto {
 		d.quickName = "agron-" + hex.EncodeToString(r.scope[:16]) + ".agfast"
-		if i, err := os.Lstat(filepath.Join(dir, d.quickName)); err == nil && i.Mode().IsRegular() {
+		if quick.kind == quickKind {
+			q := quickEntry(d, info, quick, len(l.files))
+			l.files = append(l.files, q)
+			d.Quick = &q
+			d.Slot = len(l.files)
+		} else if i, err := os.Lstat(filepath.Join(dir, d.quickName)); err == nil && i.Mode().IsRegular() {
 			q := entry{Name: d.quickName, Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), folder: dir, info: i}
 			l.files = append(l.files, q)
 			d.Quick = &q
@@ -124,15 +130,26 @@ func (l *local) loadPack(dir string) {
 		return
 	}
 	// Retain only the last complete version of each source or column order.
-	last := make(map[[32]byte]int)
+	// A table and its derived postings share a scope, but have independent lifetimes.
+	last, derived := make(map[[32]byte]int), make(map[[32]byte]int)
 	for i, r := range rows {
-		last[r.scope] = i
-	}
-	live := make([]record, 0, len(last))
-	for i, r := range rows {
-		if last[r.scope] == i {
-			live = append(live, r)
+		if r.kind == quickKind {
+			derived[r.scope] = i
+		} else {
+			last[r.scope] = i
 		}
+	}
+	live := make([]record, 0, len(last)+len(derived))
+	for i, r := range rows {
+		if r.kind == quickKind {
+			k, ok := last[r.scope]
+			if !ok || derived[r.scope] != i || rows[k].kind != 0 || rows[k].identity != r.identity {
+				continue
+			}
+		} else if last[r.scope] != i {
+			continue
+		}
+		live = append(live, r)
 	}
 	if len(live) < len(rows) {
 		if replacement, err := compactPack(path, info, live); err == nil {
@@ -144,8 +161,21 @@ func (l *local) loadPack(dir string) {
 			}
 		}
 	}
+	quick := make(map[[32]byte]record)
 	for _, r := range live {
-		l.addRecord(info, dir, r)
+		if r.kind == quickKind {
+			quick[r.scope] = r
+		}
+	}
+	for _, r := range live {
+		if r.kind == quickKind {
+			continue
+		}
+		q := quick[r.scope]
+		if r.kind == 0 {
+			q = l.migrateQuick(dir, info, r, q)
+		}
+		l.addRecord(info, dir, r, q)
 	}
 }
 
@@ -257,7 +287,7 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 	matched := false
 	for i := len(rows) - 1; i >= 0; i-- {
 		old := rows[i]
-		if old.scope != r.scope {
+		if old.kind == quickKind || old.scope != r.scope {
 			continue
 		}
 		// An idle upgrade must not supersede a newer source or mapping.
@@ -275,7 +305,7 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 		if old.digest == r.digest && old.size == size {
 			// The stored bytes may have been damaged since creation.
 			if equalRange(f, old.offset, tmp, size) {
-				return l.addRecord(info, dir, old), nil
+				return l.addRecord(info, dir, old, record{}), nil
 			}
 		}
 		break
@@ -283,30 +313,34 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 	if origin != "" && !matched {
 		return entry{}, badPack
 	}
-	if info.Size() != end {
-		if err = f.Truncate(end); err != nil {
-			return entry{}, err
-		}
-	}
-	if _, err = f.Seek(end, io.SeekStart); err != nil {
-		return entry{}, err
-	}
 	r.offset = end + recordSize
-	if _, err = f.Write(r.header()); err == nil {
-		_, err = io.CopyN(f, io.NewSectionReader(tmp, 0, size), size)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err != nil {
-		_ = f.Truncate(end)
+	if err = writeRecord(f, r, end, io.NewSectionReader(tmp, 0, size)); err != nil {
 		return entry{}, err
 	}
 	info, err = f.Stat()
 	if err != nil {
 		return entry{}, err
 	}
-	return l.addRecord(info, dir, r), nil
+	return l.addRecord(info, dir, r, record{}), nil
+}
+func writeRecord(f *os.File, r record, end int64, src io.Reader) error {
+	if err := f.Truncate(end); err != nil {
+		return err
+	}
+	if _, err := f.Seek(end, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := f.Write(r.header())
+	if err == nil {
+		_, err = io.CopyN(f, src, r.size)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err != nil {
+		_ = f.Truncate(end)
+	}
+	return err
 }
 func equalRange(f *os.File, offset int64, tmp *os.File, size int64) bool {
 	var a, b [65536]byte
