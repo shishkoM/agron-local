@@ -176,6 +176,8 @@ func init() {
 	}
 	mem.Size = uint32(unsafe.Sizeof(mem))
 	if ok, _, _ := kernel.NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&mem))); ok != 0 {
-		nativeBudget = min(nativeBudget, int64(mem.Total/7), int64(mem.Free/3))
+		// The shared catalog replaces multiple worker caches. Reserve no more
+        // than a sixth of installed RAM and a third of currently free RAM.
+        nativeBudget = min(nativeBudget, int64(mem.Total/6), int64(mem.Free/3))
 	}
 }

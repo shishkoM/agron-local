@@ -418,7 +418,8 @@ func (c *numericColumn) shrink(n int) {
 	// bytes: one value on every populated row and FF for every gap.
 	// Keep its population bitmap, and leave the variable low planes intact.
 	// Variable-width, right-padded short text has different null semantics.
-	if !c.raw && !c.dense && k > 0 {
+	var populated byte
+ if !c.raw && !c.dense && k > 0 {
 		block := c.bytes[(k-1)*n : k*n]
 		value := byte(255)
 		ok := true
@@ -445,7 +446,7 @@ func (c *numericColumn) shrink(n int) {
 					c.present[i>>3] |= 1 << (i & 7)
 				}
 			}
-			block[0] = value
+			populated = value
 			k--
 		}
 	}
@@ -456,7 +457,8 @@ func (c *numericColumn) shrink(n int) {
 	for i := range c.fixed {
 		c.fixed[i] = c.bytes[(k+i)*n]
 	}
-	data := make([]byte, k*n+16)
+	if c.present!=nil {c.fixed[0]=populated}
+ data := make([]byte, k*n+16)
 	copy(data, c.bytes[:k*n])
 	c.bytes = data
 }
