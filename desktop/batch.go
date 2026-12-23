@@ -61,11 +61,15 @@ func (s *numericSegment) apply(q *lookup, mask, home []byte) bool {
 		return false
 	}
 	for _, id := range q.Groups {
-		read:=s.fields[id]
-  if read==nil {continue}
-  f,ok:=read()
-  if !ok{return false}
-  dest := mask
+		read := s.fields[id]
+		if read == nil {
+			continue
+		}
+		f, ok := read()
+		if !ok {
+			return false
+		}
+		dest := mask
 		if slices.Contains(q.Skip, id) {
 			dest = home
 		}
@@ -108,14 +112,14 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 	}
 	qs := make([]lookup, len(req.Terms))
 	masks := len(req.Terms)
- needNumbers:=false
+	needNumbers := false
 	for i, q := range req.Terms {
 		if !q.valid() {
 			fail()
 			return
 		}
-		needNumbers=needNumbers||q.Field!=nil||q.Digits
- qs[i] = lookup{q, make(map[*wordData][]byte)}
+		needNumbers = needNumbers || q.Field != nil || q.Digits
+		qs[i] = lookup{q, make(map[*wordData][]byte)}
 		if len(q.Skip) > 0 {
 			masks++
 		}
@@ -159,11 +163,12 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 	out := buf
 	for _, s := range parts {
 		if needNumbers {
-   select{
-    case <-s.done:
-    case <-r.Context().Done():return
-   }
-  }
+			select {
+			case <-s.done:
+			case <-r.Context().Done():
+				return
+			}
+		}
 		select {
 		case pairWorkers <- struct{}{}:
 		case <-r.Context().Done():
