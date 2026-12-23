@@ -47,8 +47,7 @@ main.wrap{padding:14px 18px 0;display:flex;flex:1;min-height:0;flex-direction:co
 #filters .actions{margin:0;order:3;display:flex;gap:6px}
 #filters .actions button{min-height:39px}
 #filters.tableFilters .actions{display:none}
-#filters:not(.show) #filterBody{display:contents}
-#filters:not(.show) #filterBody>:not(#fieldStrip),#fieldStrip:has(#dynamic:empty){display:none}
+#filters:not(.show) #filterBody,#fieldStrip:has(#dynamic:empty){display:none}
 #fieldStrip{order:1;flex:1 1 240px;min-width:0;display:flex;align-items:center;gap:3px}
 #filters #fieldStrip button{padding:0;min-width:25px;height:36px;color:var(--accent)}
 #fieldStrip button:disabled{opacity:.32;cursor:default;background:transparent}
@@ -60,11 +59,22 @@ main.wrap{padding:14px 18px 0;display:flex;flex:1;min-height:0;flex-direction:co
 #filters #dynamic .filled input{padding-block:12px 0;border-color:var(--focus)}
 #filters #dynamic label.filled:focus-within{z-index:2}
 #filters.show #filterBody{order:5;flex:1 1 100%;display:flex;flex-wrap:wrap;gap:4px 18px;align-items:baseline;border-top:1px solid var(--line);padding-top:9px}
-#filters.show #fieldStrip{order:0;flex-basis:100%}
-#filters.show #dynamic,#dynamic.crowded{flex-wrap:wrap;overflow:visible}
-#filters.show #dynamic label,#dynamic.crowded label{position:relative;inset:auto}
-#dynamic.crowded label.filled{order:-1}
-#filters.show #fieldStrip button,#fieldStrip:has(.crowded) button,#fieldStrip.fits button{display:none}
+#filters #dynamic{flex-wrap:nowrap;overflow-x:auto}
+#dynamic.crowded label.filled{position:relative;inset:auto;box-shadow:none}
+#filters #fieldStrip.fits button{display:none}
+#filters #fieldStrip{flex:1 1 0;min-width:138px}
+#filters #quick{min-width:min(180px,28vw);max-width:min(40vw,540px)}
+@media(min-width:761px){
+  #filters:not(.show) #searchForm{flex-wrap:nowrap}
+  #filters #searchForm>button{white-space:nowrap;flex:none}
+  #filters #searchForm{column-gap:6px}
+  #filters.show #filterBody{align-items:center}
+}
+#filters .actions,#filters #fieldStrip,#filters #quick{margin:0}
+.linkSources{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px;margin:8px 0 13px}
+.linkSources label{display:grid;min-width:0;gap:4px;font-weight:600}
+.linkSources select{min-width:0;width:100%;text-overflow:ellipsis}
+#mbody .cardline b{white-space:pre-line;overflow-wrap:anywhere}
 #custom:not(:empty){flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
 #filters.show #compatRow small{display:none}
 #filters.show .check{margin-top:4px;font-size:.92rem}
@@ -155,7 +165,8 @@ footer{min-height:36px;justify-content:flex-start;gap:15px;margin:0 2px;font-siz
 
 @media(max-width:760px){
   #filters #fieldStrip{order:5;flex-basis:100%}
-  #filters #quick{flex:1 1 180px}
+  #filters.show #filterBody{order:6}
+  #filters #quick{flex:1 1 135px;max-width:100%}
 }
 #sheetBar #sheetColumns{padding-inline:9px;color:var(--accent);font-size:.94rem;margin-inline-end:6px}
 .columnChoices{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:6px 12px}

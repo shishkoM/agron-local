@@ -161,7 +161,8 @@ function anotherSource(item){
       w.querySelectorAll('select')[1].value='equal';
     }
     $('exact').checked=true;
-    $('filters').classList.add('show');$('mobileFilters').setAttribute('aria-expanded','true');
+    if(inp)inp.scrollIntoView({block:'nearest',inline:'nearest'});
+    else{$('filters').classList.add('show');$('mobileFilters').setAttribute('aria-expanded','true')}
     searchNow(true);
     $('files').scrollIntoView({block:'start'});
   },'search');
@@ -749,7 +750,7 @@ function display(item,k){
      return [a.city||street,a.city?street:''];
    }
    case 'contact':return [get('phone')||get('email'),get('phone')?get('email'):''];
-   case 'born':{const years=calculatedAge(r,m);return [years?'גיל '+years:get('born'),years?get('born'):'']}
+   case 'born':{const years=ageLabel(get('born'),get('death'));return [years?'גיל '+years:get('born'),years?get('born'):'']}
    case 'src':return [dbs[item.s].label,''];
    case 'empty':return ['',''];
    default:return [r[+k.slice(5)],''];
@@ -859,34 +860,26 @@ async function copyText(t){
     if(document.execCommand('copy')){a.remove();toast('הועתק ללוח')}else toast('אפשר להעתיק את הטקסט המסומן');
   }
 }
-function details(pos,selected=null,goBack=null,view=null,member=null){
+function details(pos,selected=null,goBack=null,view=null,member=null,choices={}){
   const group=selected||rows[pos];if(!group)return;
-  if(group.members){
-    prioritizeHome(group);
-    if(member==null){
-      member=group.members.findIndex(entry=>itemHome(entry,maps[entry.s]).address);
-      if(member<0&&group.members.some(entry=>maps[entry.s].address!=null))
-        member=group.members.findIndex(entry=>{
-          const a=itemHome(entry,maps[entry.s]);
-          return a.street||a.city;
-        });
-      if(member<0)member=0;
-    }
-  }
-  const item=group.members?.[member]||group;
+  if(group.members)prioritizeHome(group);
+  const merged=group.members&&member==null;
+  const item=group.members?.[member??0]||group;
   stopLinks();
-  const reopen=()=>details(pos,group,goBack,view,member);
-  const r=item.row,m=maps[item.s],v=k=>value(r,m,k),meta=dbs[item.s];
+  const reopen=()=>details(pos,group,goBack,view,member,choices);
+  const r=item.row,m=maps[item.s],meta=dbs[item.s];
+  const combined=merged?sheetFields(dbs,maps,-1,[...new Set(group.members.map(entry=>entry.s))]):null;
+  const v=k=>merged?group.members.map(x=>value(x.row,maps[x.s],k)).find(hasCellValue)||'':value(r,m,k);
   pop('פרטי רשומה');
   if(group.members){
     const label=el('label','sourcePicker','הצגת הפרטים לפי מקור');
-    const picker=select(group.members.map((m,i)=>[i,dbs[m.s].label]),member,'מקור הרשומה');
-    picker.onchange=()=>details(pos,group,goBack,view,Number(picker.value));
+    const picker=select([['','כל המקורות יחד'],...group.members.map((m,i)=>[i,dbs[m.s].label])],member??'','מקור הרשומה');
+    picker.onchange=()=>details(pos,group,goBack,view,picker.value===''?null:Number(picker.value),choices);
     label.append(picker);body.append(label);
   }
   const title=displayName(r,m)||v('place')||home(r,m,itemHome(item,m))||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
-  const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
-  addLinks(item,reopen);
+  const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',merged?group.members.map(x=>dbs[x.s].label).join(' · '):meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
+  addLinks(item,reopen,group.members,choices);
   if(v('booth')||v('place')||v('dest')){
     const spot=el('div','spot'),pin=el('i'),main=el('div');pin.append(icon('pin'));
     main.append(el('strong',null,[v('booth')?'קלפי '+v('booth'):'',v('place')].filter(Boolean).join(' · ')||'מקום ההצבעה'));
@@ -902,18 +895,23 @@ function details(pos,selected=null,goBack=null,view=null,member=null){
     parts.push(key+' — '+val);
     const a=el('div','cardline');a.append(el('span',null,key),textLine('b',val),btn('','square',()=>copyText(val),'copy','העתקת '+key));body.append(a);
   };
-  const complete=group.homeMembers&&group.homeMembers!==group.members;
-  if(complete){
-    // Use the same address for the card, its copy button and the table.
-    for(const mapped of ['address',...homeFields,'entrance','postalCode']){
-      const idx=new Map(group.homeMembers.map(({s})=>[s,maps[s][mapped]]));
-      const [line]=sheetValues({mapped,idx},group);
-      if(line)add(fields[mapped][0],line.text);
+  if(merged){
+    const full=new Map(group.members.map(({s})=>[s,maps[s].address]));
+    if([...full.values()].some(i=>i!=null))combined.push({mapped:'address',idx:full,label:fields.address[0]});
+    for(const field of combined){
+      if(field.src)continue;
+      const lines=sheetValues(field,group);
+      const shown=[...new Set(lines.map(line=>displayField(field.mapped,line.text)).filter(hasCellValue))];
+      if(!shown.length)continue;
+      add(field.label,shown.join('\n'));
+      if(field.mapped==='born'||field.mapped==='death'){
+        const dates=[...new Set(lines.map(line=>hebrew(line.text)).filter(Boolean))];
+        if(dates.length)add(field.mapped==='born'?'תאריך לידה עברי':'תאריך פטירה עברי',dates.join('\n'));
+      }
     }
-  }
+  }else{
   meta.cols.forEach((c,i)=>{
     if(i===m.age)return;
-    if(complete&&residenceFields.some(k=>m[k]===i))return;
     if(i===m.address){
       const location=itemHome(item,m);
       add(fields.address[0],location.address);
@@ -932,6 +930,7 @@ function details(pos,selected=null,goBack=null,view=null,member=null){
       }
     }
   });
+  }
   const step=delta=>view?sheetDetails(view,pos+delta):details(pos+delta);
   const prev=btn('','square outlined',()=>step(-1),'right','רשומה קודמת'),next=btn('','square outlined',()=>step(1),'left','רשומה הבאה');
   prev.disabled=pos===0||!!view&&view!==sheet;next.disabled=pos>=(view?view.n:rows.length)-1||!!view&&view!==sheet;
@@ -1031,29 +1030,48 @@ function stopLinks(){
   if(linkState){linkState=null;post({op:'cancelLink'})}
 }
 modal.addEventListener('close',()=>{if(!modal.open)stopLinks()});
-function addLinks(item,back){
+function preferredMember(members,building){
+  const pattern=building?/elector|אלקטור/i:/agron|אגרון/i;
+  const named=members.findIndex(({s})=>pattern.test([dbs[s].origin,dbs[s].label].join(' ')));
+  if(named>=0)return named;
+  const usable=members.findIndex(({s,row})=>Object.keys(relNames).some(k=>
+    (k==='building')===building&&!linkReason(k,row,maps[s])));
+  return Math.max(0,usable);
+}
+function addLinks(item,back,members=[item],choices={}){
   const panel=el('div','links'),row=el('div','linkheader');
   row.append(icon('people'),el('strong',null,'קרובים ושכנים'),el('div','grow'));
-  const saved=dbs[item.s]?.accelerated?.relations,m=maps[item.s];
-  const fastFamily=sameLinkMap(saved,m,false),fastAddress=sameLinkMap(saved,m,true);
-  if(fastFamily||fastAddress)row.append(el('small','kinBadge',fastFamily&&fastAddress?'אינדקס פעיל':fastAddress?'אינדקס שכנים':'אינדקס משפחה'));
-  const controls=el('div','choices');
-  const msg=el('div','linkmsg');
+  const sources=el('div','linkSources'),controls=el('div','choices'),msg=el('div','linkmsg');
   msg.hidden=true;msg.setAttribute('role','status');
-  for(const [kind,title] of Object.entries(relNames)){
-    const why=linkReason(kind,item.row,maps[item.s]);
-    const b=btn(title,'relbtn',()=>{
-      if(why){
-        msg.textContent=why+' ניתן לבדוק את השדות ב״שיוך עמודות״.';
-        msg.hidden=false;return;
-      }
-      openLinks(item,kind,back);
-    });
-    b.dataset.link=kind;
-    if(why){b.classList.add('noData');b.title=why}
-    controls.append(b);
+  function draw(){
+    msg.hidden=true;empty(controls);row.querySelector('.kinBadge')?.remove();
+    const family=members[choices.family],building=members[choices.building];
+    const fast=(x,addr)=>sameLinkMap(dbs[x.s]?.accelerated?.relations,maps[x.s],addr);
+    const a=fast(family,false),b=fast(building,true);
+    if(a||b)row.append(el('small','kinBadge',a&&b?'אינדקס פעיל':b?'אינדקס שכנים':'אינדקס משפחה'));
+    for(const [kind,title] of Object.entries(relNames)){
+      const entry=kind==='building'?building:family;
+      const why=linkReason(kind,entry.row,maps[entry.s]);
+      const button=btn(title,'relbtn',()=>{
+        if(why){msg.textContent=why+' ניתן לבדוק את השדות ב״שיוך עמודות״.';msg.hidden=false;return}
+        openLinks(entry,kind,back);
+      });
+      button.dataset.link=kind;
+      button.title=why||dbs[entry.s].label;
+      if(why)button.classList.add('noData');
+      controls.append(button);
+    }
   }
-  panel.append(row,controls,msg);body.append(panel);
+  for(const [key,title] of [['family','מקור לקרובים'],['building','מקור לשכנים']]){
+    choices[key]??=preferredMember(members,key==='building');
+    if(members.length<2)continue;
+    const label=el('label',null,title);
+    const picker=select(members.map((m,i)=>[i,dbs[m.s].label]),choices[key],title);
+    picker.onchange=()=>{choices[key]=Number(picker.value);draw()};
+    label.append(picker);sources.append(label);
+  }
+  panel.append(row);if(members.length>1)panel.append(sources);
+  panel.append(controls,msg);body.append(panel);draw();
 }
 function recordTitle(item){
   const m=maps[item.s];

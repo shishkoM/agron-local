@@ -15,7 +15,7 @@ const fields={
   born:['תאריך לידה','birth_date','birthday','יום הולדת','dob','date of birth','ת לידה'],
   age:['גיל','age'],
   gender:['מין','gender','sex','מגדר'],
-  death:['תאריך פטירה','death_date','date of death'],
+  death:['תאריך פטירה','death_date','date of death','ת פטירה','תאריך פטירתו','date_death','dod'],
   booth:['מספר קלפי','קלפי','מס קלפי','מספר הקלפי','סמל קלפי','קלפי מספר','kalpi','kalpi number','ballot','ballot_number','ballot_box_number','polling station number','station number','booth','polling_station_id','kalpi_no','מספר קלפי ביישוב'],
   place:['מקום הצבעה','שם הקלפי','מקום קלפי','מקום הקלפי','שם מקום הקלפי','מקום ההצבעה','מיקום הצבעה','מיקום הקלפי','שם מקום הצבעה','מיקום קלפי','אתר הקלפי','אתר קלפי','שם אתר','מקום הקלפי שם המקום','שם מבנה','שם מוסד','מקום','polling_station','voting_place','station_name','ballot_location','kalpi_name','ballot_name','polling_place','polling_station_name'],
   dest:['כתובת הקלפי','כתובת קלפי','כתובת מקום ההצבעה','כתובת אתר הקלפי','כתובת הצבעה','כתובת מקום הצבעה','כתובת אתר','מען הקלפי','polling_address','station_address','polling_station_address','ballot_address','voting_address','kalpi_address'],
@@ -107,10 +107,26 @@ function parseDate(s){
   const date=new Date(+y,+mo-1,+d,12);
   if(+y>999&&date.getFullYear()===+y&&date.getMonth()+1===+mo&&date.getDate()===+d)return date;
 }
+function ageMonths(b,ref){
+  if(!b||!ref)return -1;
+  return (ref.getFullYear()-b.getFullYear())*12+ref.getMonth()-b.getMonth()-Number(ref.getDate()<b.getDate());
+}
 function ageOf(birth,ref=new Date()){
-  const b=parseDate(birth);if(!b||!ref)return '';
-  const years=ref.getFullYear()-b.getFullYear()-Number(ref.getMonth()<b.getMonth()||ref.getMonth()===b.getMonth()&&ref.getDate()<b.getDate());
-  return years<0?'':String(years);
+  const n=ageMonths(parseDate(birth),ref);
+  return n<0?'':String(Math.floor(n/12));
+}
+// Keep the numeric year predicate independent of the localized cell label.
+function ageLabel(raw,until,now=new Date()){
+  const b=parseDate(raw),end=until?parseDate(until):now;
+  let label='';
+  if(b&&end){
+    const n=ageMonths(b,end);
+    if(n<0)return '';
+    const years=Math.floor(n/12),months=n%12;
+    label=months?(years?years+(months>2?' ו־':' ו'):'')+
+      (months===1?'חודש':months===2?'חודשיים':months+' חודשים'):String(years);
+  }else label=duration(raw,until,now);
+  return label&&until?label+' – בפטירה':label;
 }
 function calculatedAge(row,m,now=new Date()){
   const death=value(row,m,'death');
@@ -244,22 +260,26 @@ function displayField(k,raw){
   if(k==='gender')return /^(?:m|male)$/i.test(raw)?'זכר':/^(?:f|female)$/i.test(raw)?'נקבה':raw;
   return raw;
 }
-function duration(raw,until){
+function duration(raw,until,today=new Date()){
   // A year-only record is an estimate. Never invent a day for calendar conversion.
   const partial=v=>{
     const match=String(v||'').trim().match(/^(\d{4})(?:-(\d{1,2}))?$/);
     if(!match||+match[1]<1000||match[2]&&(+match[2]<1||+match[2]>12))return;
     return new Date(+match[1],Number(match[2]||1)-1,1,12);
   };
-  const start=parseDate(raw),end=until?parseDate(until):new Date();
+  const start=parseDate(raw),end=until?parseDate(until):today;
   const b=start||partial(raw),now=end||partial(until);
   if(!b||!now)return '';
-  const total=(now.getFullYear()-b.getFullYear())*12+now.getMonth()-b.getMonth()-Number(now.getDate()<b.getDate());
+  const total=ageMonths(b,now);
   if(total<0||total>1451)return '';
   const y=Math.floor(total/12),m=total%12;
   const year=y===1?'שנה':y===2?'שנתיים':y+' שנים';
   const month=m===1?'חודש':m===2?'חודשיים':m+' חודשים';
-  if(!start||!end)return 'כ־'+(y?year:month);
+  if(!start||!end){
+    const yearOnly=x=>/^\d{4}$/.test(String(x).trim());
+    if(yearOnly(raw)||yearOnly(until))return 'כ־'+(now.getFullYear()-b.getFullYear())+' שנים';
+    return 'כ־'+(y?year+(m?(m>2?' ו־':' ו')+month:''):month);
+  }
   return y?(m?year+(m>2?' ו־':' ו')+month:year):month;
 }
 

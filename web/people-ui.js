@@ -121,7 +121,7 @@ function sheetText(field,item){
     return itemHome(item,maps[s])[field.mapped];
   if(field.src)return dbs[s].label;
   const idx=field.idx.get(s);
-  if(field.mapped==='age')return calculatedAge(row,maps[s]);
+  if(field.mapped==='age')return ageLabel(value(row,maps[s],'born'),value(row,maps[s],'death'));
   if(field.mapped==='person')return displayName(row,maps[s]);
   const raw=idx!=null?row[idx]??'':'';
   return field.mapped==='number'?displayIdentity(raw):raw;
@@ -134,6 +134,25 @@ function sheetValues(field,item){
   prioritizeHome(item);
   const values=new Map(),address=residenceFields.includes(field.mapped);
   const members=address?item.homeMembers:item.members;
+  // A death date from another source belongs to the merged person too.
+  if(field.mapped==='age'){
+    const dates=new Map();
+    for(const {s,row} of members){
+      const until=value(row,maps[s],'death');
+      if(hasCellValue(until))dates.set(until,dbs[s].label);
+    }
+    if(dates.size){
+      for(const {s,row} of members){
+        const born=value(row,maps[s],'born'),death=value(row,maps[s],'death');
+        const ends=death?[death]:dates.size===1?[...dates.keys()]:[];
+        for(const until of ends){
+          const text=ageLabel(born,until);
+          if(text)values.set(text,{text,title:[...new Set([dbs[s].label,dates.get(until)])].join(', ')});
+        }
+      }
+      return [...values.values()];
+    }
+  }
   for(const member of members){
     const text=sheetText(field,member);
     if(!hasCellValue(text))continue;

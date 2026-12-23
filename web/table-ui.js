@@ -111,7 +111,7 @@ function measureSheet(v){
   let width=v.pin;
   for(const f of v.columns){
     f.offset=width;
-    f.width=savedWidths.get(f.key)||Math.round(size*(f.src?16:f.mapped==='person'?13:clamp(Math.max(7.6,f.label.length*.54+2.6),7.6,18)));
+    f.width=savedWidths.get(f.key)||Math.round(size*(f.src?16:f.mapped==='age'?14:f.mapped==='person'?13:clamp(Math.max(7.6,f.label.length*.54+2.6),7.6,18)));
     width+=f.width;
   }
   if(width<sheetFrame.clientWidth&&v.columns.length){

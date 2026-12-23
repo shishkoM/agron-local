@@ -33,13 +33,12 @@ function sizeSearchFields(){
     label.style.setProperty('--after',(4+after)+'px');
   }
   strip.classList.toggle('fits',total+1<=strip.clientWidth);
-  // When there is no longer space for an empty input between pinned ones,
-  // let fields wrap instead of covering each other.
+  // Release pinned fields before they overlap. Keep a single scrolling rail.
   fieldRail.classList.toggle('crowded',filled>0&&filled+maxEmpty>available&&total+1>strip.clientWidth);
   fieldArrows();
 }
 function slideFields(direction){
-  const active=[...fieldRail.querySelectorAll('.filled')].reduce((w,label)=>w+label.offsetWidth+7,0);
+  const active=fieldRail.classList.contains('crowded')?0:[...fieldRail.querySelectorAll('.filled')].reduce((w,label)=>w+label.offsetWidth+7,0);
   fieldRail.scrollBy({left:direction*Math.max(100,(fieldRail.clientWidth-active)*.72),behavior:'smooth'});
 }
 $('fieldsBack').onclick=()=>slideFields(1);
