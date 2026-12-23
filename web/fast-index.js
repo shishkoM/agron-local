@@ -1211,20 +1211,30 @@ async function* indexedBlocks(t,plan,indices,packed=false,blocked=null){
   const idx=t.indexFile;
   const {segments,omit=[]}=idx.meta;
   if(idx.quick)quickPlan(idx,plan);
-  const parallel=plan.numeric&&parallelNumbers(idx,plan);
-  const words=typeof parallelWords==='function'&&parallelWords(idx,plan);
-  const token=(parallel||words)&&generation;
+  let native=typeof localBatch==='function'&&localBatch(idx,plan);
+  let parallel=!native&&plan.numeric&&parallelNumbers(idx,plan);
+  let words=!native&&typeof parallelWords==='function'&&parallelWords(idx,plan);
+  const token=(native||parallel||words)&&generation;
   let until=0,batch,base;
   try{
     for(let k=0;k<segments.length;k++){
       if(k===until){
         base=k;
+        if(native){
+          const ready=await native.prepare(k);
+          if(token!==generation)return;
+          if(!ready){
+            native.close();native=null;
+            parallel=plan.numeric&&parallelNumbers(idx,plan,k);
+            words=parallelWords(idx,plan,k);
+          }
+        }
         if(parallel||words){
           if(parallel&&words)await Promise.all([parallel(k),words(k)]);
           else await (parallel||words)(k);
           if(token!==generation)return;
         }
-        const window=words||plan.numeric?1:plan.ranges?(plan.number?.prefix&&plan.number.q.length<3?1:32):k?12:1;
+        const window=native||words||plan.numeric?1:plan.ranges?(plan.number?.prefix&&plan.number.q.length<3?1:32):k?12:1;
         until=Math.min(segments.length,k+window);
         if(plan.ranges&&segments[k].formatted)until=k+1;
         batch=intersectBatch(idx,segments.slice(k,until),plan);
@@ -1310,5 +1320,5 @@ async function* indexedBlocks(t,plan,indices,packed=false,blocked=null){
         yield {pos,length,data,via:'diskCheck'};
       }
     }
-  }finally{idx.readAhead=null}
+  }finally{if(native)native.close();idx.readAhead=null}
 }

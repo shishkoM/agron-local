@@ -2,6 +2,7 @@ package main
 
 import (
  "encoding/json"
+ "io"
  "net/http"
  "slices"
  "strconv"
@@ -29,7 +30,7 @@ func (s *numericSegment) apply(q *lookup,mask,home []byte)bool{
  }
  if q.Digits{
   if !s.ok{return false}
-  s.scanDigits(digitRequest{Phone:q.Phone,Exact:q.Exact,Skip:q.Skip},q.Text,mask)
+  s.scanDigits(digitRequest{Phone:q.Phone,Exact:q.Exact,Skip:q.Skip},q.Text,mask,home)
  }
  for j:=s.n;j<len(mask)*8;j++{
   mask[j>>3]&=^byte(1<<(j&7))

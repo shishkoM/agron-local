@@ -349,7 +349,7 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		mask := out[j*size : (j+1)*size]
-		seg.scanDigits(q,text,mask)
+		seg.scanDigits(q,text,mask,nil)
 		for n := seg.n; n < size*8; n++ {
 			mask[n>>3] &= ^byte(1 << (n & 7))
 		}
@@ -378,7 +378,7 @@ func scanNumber(b []byte, n int, text string, mask []byte) {
 	}
 }
 
-func (seg *numericSegment)scanDigits(q digitRequest,text string,mask []byte){
+func (seg *numericSegment)scanDigits(q digitRequest,text string,mask,hidden []byte){
 		for _, col := range seg.columns {
 			if q.Phone && (col.field != -2 || q.Exact && len(text) != col.width) {
 				continue
@@ -392,6 +392,7 @@ func (seg *numericSegment)scanDigits(q digitRequest,text string,mask []byte){
 			}
 			if !skip {
 				scanNumber(col.bytes, seg.n, text, mask)
+			}else if hidden!=nil{scanNumber(col.bytes,seg.n,text,hidden)
 			}
 		}
 		if !q.Phone {
@@ -405,6 +406,7 @@ func (seg *numericSegment)scanDigits(q digitRequest,text string,mask []byte){
 				}
 				if !skip {
 					c.scan(text, mask)
+				}else if hidden!=nil{c.scan(text,hidden)
 				}
 			}
 		}

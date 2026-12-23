@@ -1,0 +1,103 @@
+// Local-only binary replies contain one mask per condition plus a separate
+// mask for suppressed addresses. The ordinary planner still owns intersections,
+// quick words, row verification and the order of the merged result.
+const batchReads=new Set();
+function abortBatches(){
+  for(const ctrl of batchReads)ctrl.abort();
+  batchReads.clear();
+}
+function eligibleBatch(idx){
+  return !!idx?.file?.nativeBatch&&!!idx.file.localBase&&idx.meta?.compact>=2;
+}
+function batchTerms(idx,plan){
+  if(!eligibleBatch(idx)||plan.ranges)return;
+  const {meta}=idx,terms=[],groups=quickGroups(meta);
+  const fields=plan.tests.flatMap(q=>q.any?q.any.flat():[q]);
+  for(const q of [...fields,...plan.required,...plan.phrases||[]]){
+    if(q.quickMask||q.verify)continue;
+    if(q.quickPair||q.blank||q.field!=null||q.age||q.special)return;
+    const word=wordRequest(meta,q);
+    const text=q.phoneOnly?q.alias:word?.text;
+    if(!text||text.length>80||!/^[א-ת0-9a-z ]+$/.test(text))return;
+    const digits=!!(q.phoneOnly||q.free&&q.raw&&/^\d{1,12}$/.test(q.raw));
+    if(q.free&&q.raw&&!digits&&!/^[א-ת]+$/.test(q.raw))return;
+    if(digits){
+      if(!/^\d{1,12}$/.test(text)||!q.phoneOnly&&q.alias&&q.alias!==text)return;
+      if(!meta.segments.every(seg=>seg.digits.every(part=>
+        q.phoneOnly&&part.column!=='phone'&&part.column!=='both'||nativeDecimal(part))))return;
+    }
+    const use=q.phoneOnly?[]:word.groups||groups;
+    if(use.length>96)return;
+    if(meta.home&&use.some(k=>homeKeys.includes(k))){
+      if(!meta.segments.every(seg=>use.every(k=>{
+        const p=seg.parts[k];
+        if(!p?.vector)return true;
+        const chars=meta.lex[p.lex].chars;
+        return chars!=null&&/^[א-ת0-9a-z ._:/@+-]*$/.test(chars)&&!/ /.test(text);
+      })))return;
+    }
+    const skip=Array.from(word?.skip||[]);
+    terms.push({q,query:{text,groups:use,skip,digits,phone:!!q.phoneOnly,exact:!!q.exact||q.anchor==='equal',edge:q.edge||''}});
+  }
+  if(terms.length&&terms.length<=8)return terms;
+}
+
+async function readBatch(idx,segments,queries,controller){
+  const stride=queries.reduce((n,q)=>n+1+Number(!!q.skip?.length),0);
+  const n=segments.reduce((sum,seg)=>sum+4*Math.ceil(seg.n/32)*stride,0);
+  const response=await fetch(idx.file.localBase+'batch?i='+idx.file.slot,{
+    method:'POST',headers:{'X-Index':'agron-v10'},signal:controller.signal,
+    body:JSON.stringify({start:segments[0].start,count:segments.length,terms:queries})});
+  if(!response.ok)throw Error('batch unavailable');
+  const data=await response.arrayBuffer();
+  if(data.byteLength!==n)throw Error('incomplete batch');
+  requestedBytes+=n;
+  return data;
+}
+
+function localBatch(idx,plan){
+  const terms=batchTerms(idx,plan);
+  if(!terms)return;
+  const queries=terms.map(t=>t.query),segs=idx.meta.segments;
+  const ctrl=new AbortController();
+  batchReads.add(ctrl);
+  let next=0,at=0,data,end=0;
+  const pending=[];
+  function submit(){
+    if(next>=segs.length||ctrl.signal.aborted)return;
+    const start=next;
+    next=Math.min(segs.length,next+(next?12:1));
+    pending.push({end:next,run:readBatch(idx,segs.slice(start,next),queries,ctrl).catch(()=>null)});
+  }
+  plan.lanes=2;
+  return {
+    async prepare(k){
+      if(k===end){
+        if(!pending.length)submit();
+        if(k)submit();
+        const job=pending.shift();
+        if(!job)return false;
+        data=await job.run;
+        if(!data)return false;
+        end=job.end;at=0;
+      }
+      const seg=segs[k],size=Math.ceil(seg.n/32);
+      for(const {q,query} of terms){
+        const mask=new Uint32Array(data,at,size);
+        at+=size*4;
+        if(query.skip.length){
+          const suppressed=new Uint32Array(data,at,size);
+          mergeVisible(mask,suppressed,seg,q.hidden.blocked);
+          at+=size*4;
+        }
+        q.prepared={seg,mask,complete:true};
+      }
+      return true;
+    },
+    close(){
+      ctrl.abort();batchReads.delete(ctrl);
+      for(const {q} of terms)q.prepared=null;
+      pending.length=0;data=null;
+    }
+  };
+}

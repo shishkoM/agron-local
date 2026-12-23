@@ -518,11 +518,11 @@ async function process(msg,token){
     return;
   }
   if(msg.op==='preparePool'){
-    prepareNumberPool(msg.paused);
+    if(!collections.every(t=>eligibleBatch(t.indexFile)))prepareNumberPool(msg.paused);
     if(!msg.paused)for(const t of collections)if(t.indexFile?.quick)warmQuick(t.indexFile).catch(()=>{});
     return;
   }
-  if(msg.op==='warmWords')return warmWords();
+  if(msg.op==='warmWords')return collections.every(t=>eligibleBatch(t.indexFile))?undefined:warmWords();
   if(msg.op==='columnSeeds')return columnSeeds(msg);
   if(msg.op==='checkColumns')return checkColumns(msg);
   if(msg.op==='buildPeople')return buildPeople(msg);

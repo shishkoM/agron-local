@@ -3,6 +3,7 @@
 // separately marked sample of name matches may precede the first block.
 let numberPool=null,parallelUnavailable=false,numberTicket=0;
 function cancelNumbers(){
+  if(typeof abortBatches==='function')abortBatches();
   if(!numberPool?.pending.size)return;
   // A later keystroke replaces every queued segment of the old search.
   for(const lane of numberPool.lanes)lane.postMessage({op:'cancelTickets',through:numberTicket});
@@ -26,7 +27,7 @@ function prepareNumberPool(paused=false){
   const total=indexes.reduce((n,i)=>n+i.meta.total,0);
   // Reserve most logical CPUs for the UI, other processes and system I/O.
   const cores=navigator.hardwareConcurrency||4;
-  const count=Math.min(navigator.deviceMemory>=8?3:2,Math.max(1,Math.floor(cores/3)),
+  const count=Math.min(indexes.every(i=>i.file.nativeBatch)?1:navigator.deviceMemory>=8?3:2,Math.max(1,Math.floor(cores/3)),
     indexes.reduce((n,i)=>n+i.meta.segments.length,0));
   if(total<750000||count<1)return null;
   const pool=numberPool={lanes:[],pending:new Map(),owners:new Map()};
@@ -66,7 +67,7 @@ function prepareNumberPool(paused=false){
     return pool;
   }catch{fail();return null}
 }
-function parallelNumbers(idx,plan){
+function parallelNumbers(idx,plan,begin=0){
   if(!plan.numeric||!idx.file.localBase||plan.ranges)return;
   // Reuse the resident columns for multiple numeric terms. Limit queued
   // masks even for unusually long queries. Extra terms use the main reader.
@@ -75,7 +76,7 @@ function parallelNumbers(idx,plan){
   plan.lanes=pool.lanes.length;
   const future=new Map();
   const terms=plan.digitTerms.slice(0,4),keys=terms.map(wordMaskKey);
-  let next=0;
+  let next=begin;
   return async k=>{
     while(next<segments.length&&next<k+(k?2:1)*pool.lanes.length&&pool===numberPool){
       const seg=segments[next++],{owner,slot}=pool.owners.get(seg);
@@ -187,7 +188,7 @@ async function numericMessage(msg){
         pageRoom+=idx.pageRoom;
       }
     }
-    warmDigits(msg.count,room+pageRoom);
+    if(!collections.every(t=>t.indexFile.file.nativeBatch))warmDigits(msg.count,room+pageRoom);
     return;
   }
   if(msg.op==='wordSearch')return wordMessage(msg);
@@ -294,13 +295,14 @@ async function nameMasks(pool,idx,seg,words,keys,groups,anchor){
 // dictionaries. These masks are a subset of the free search, never a count
 // or a complete result. Retain each finished mask for the exhaustive pass.
 async function initialNameHits(sources,words,active,show,scanned){
-  const pool=prepareNumberPool(true);
-  if(!pool||pool.lanes.length<2)return;
-  const queues=pool.lanes.map(()=>[]),until=performance.now()+330;
+  const local=typeof eligibleBatch==='function'&&sources.length&&sources.every(s=>eligibleBatch(collections[s].indexFile));
+  const pool=local?null:prepareNumberPool(true);
+  if(!local&&(!pool||pool.lanes.length<2))return;
+  const queues=local?[[],[]]:pool.lanes.map(()=>[]),until=performance.now()+330;
   const sourcesWithNames=[];
   for(const s of sources){
     const idx=collections[s].indexFile;
-    if(!idx?.meta.compact||!pool.owners.has(idx.meta.segments[0]))continue;
+    if(!idx?.meta.compact||!local&&!pool.owners.has(idx.meta.segments[0]))continue;
     const groups=nameGroups(idx.meta),segs=idx.meta.segments;
     if(!groups.length)continue;
     const keys=words.map(nameTerm=>wordMaskKey({nameTerm,groups}));
@@ -313,14 +315,23 @@ async function initialNameHits(sources,words,active,show,scanned){
     const seg=segs[j%2?segs.length-1-(j>>1):j>>1];
     if(seg===scanned)continue;
     if(!words.every(chars=>groups.some(id=>seg.parts[id]&&!skipTerms(idx,seg.parts[id],{chars}))))continue;
-    queues[pool.owners.get(seg).owner].push({t,seg});
+    queues[local?j%2:pool.owners.get(seg).owner].push({t,seg});
   }
   let winner;
   async function probe(queue){
     for(const {t,seg} of queue){
-      if(winner||!active()||numberPool!==pool||performance.now()>=until)return;
+      if(winner||!active()||!local&&numberPool!==pool||performance.now()>=until)return;
       const {s,idx,groups,keys}=t;
-      const masks=await nameMasks(pool,idx,seg,words,keys,groups);
+      let masks;
+      if(local){
+        const ctrl=new AbortController();
+        batchReads.add(ctrl);
+        try{
+          const data=await readBatch(idx,[seg],words.map(text=>({text,groups})),ctrl);
+          const n=Math.ceil(seg.n/32);
+          masks=words.map((_,i)=>new Uint32Array(data,4*i*n,n));
+        }catch{return}finally{batchReads.delete(ctrl)}
+      }else masks=await nameMasks(pool,idx,seg,words,keys,groups);
       if(!active()||!masks)return;
       if(winner||!masks[0]||!masks[1])return;
       const hits=[];
@@ -343,7 +354,7 @@ async function initialNameHits(sources,words,active,show,scanned){
   await Promise.all(queues.map(probe));
   return winner;
 }
-function parallelWords(idx,plan){
+function parallelWords(idx,plan,begin=0){
   const {meta}=idx,segs=meta.segments;
   if(!idx.file.localBase||!meta.compact||segs.length<3||plan.ranges)return;
   const terms=[];
@@ -392,7 +403,7 @@ function parallelWords(idx,plan){
   const narrow=terms.length===2&&terms.every(t=>t.nameKey&&/^[א-ת]{2,}$/.test(t.request.text));
   const words=terms.map(t=>t.request.text);
   const future=new Map(),limit=pool.lanes.length*2;
-  let next=0,misses=0;
+  let next=begin,misses=0;
   async function byName(seg,anchor){
     const fields=names.filter(id=>seg.parts[id]&&!skipTerms(idx,seg.parts[id],terms[anchor].q));
     if(!fields.length){
