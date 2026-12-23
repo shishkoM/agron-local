@@ -35,6 +35,7 @@ type entry struct {
 	Auto      bool     `json:"managed,omitempty"`
 	Skip      []string `json:"skip,omitempty"`
 	Packed    bool     `json:"packed,omitempty"`
+	Native    bool     `json:"nativeDigits,omitempty"`
 	Quick     *entry   `json:"quick,omitempty"`
 	quickName string
 	scope     [32]byte
@@ -49,6 +50,8 @@ type local struct {
 	mu         sync.RWMutex
 	files      []entry
 	packMu     sync.Mutex
+	numbers    map[int]*numericTable
+	numericRAM int64
 	pairs      map[int]*pairIndex
 	pairBytes  int
 	settingsMu sync.Mutex
@@ -317,8 +320,8 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data := append([]entry{}, l.files...)
 		l.mu.RUnlock()
 		json.NewEncoder(w).Encode(data)
-	case "GET pairs":
-		l.servePairs(w, r)
+	case "POST digits":
+		l.searchNumbers(w, r)
 	case "GET read":
 		l.read(w, r)
 	case "POST sources":
@@ -368,6 +371,7 @@ func run() error {
 	if err = l.discover(); err != nil {
 		return err
 	}
+	l.openNumbers()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err

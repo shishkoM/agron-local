@@ -27,9 +27,12 @@ type pairBlock struct {
 	CRC                             uint32
 	Decimal                         []int64
 }
-type pairGroup struct{ Numbers []pairBlock }
+type pairGroup struct {
+	Numbers []pairBlock
+	Prefix string
+}
 type pairSegment struct {
-	N               int
+	N, Start        int
 	Digits, Numbers []pairBlock
 	Routes          []pairGroup
 }
@@ -162,7 +165,7 @@ func (l *local) servePairs(w http.ResponseWriter, r *http.Request) {
 
 // Share a bounded number of CPU workers between tables, reserving
 // cores for the WebView and the interactive search.
-var pairWorkers = make(chan struct{}, max(1, min(7, runtime.GOMAXPROCS(0)-2)))
+var pairWorkers = make(chan struct{}, max(1, min(2, max(1, runtime.GOMAXPROCS(0)/3))))
 
 func (p *pairIndex) fill(src io.ReaderAt, segs []pairSegment, hints pairHints) bool {
 	skip := map[string]bool{"\"phone\"": true}
@@ -212,7 +215,10 @@ func (p *pairIndex) fill(src io.ReaderAt, segs []pairSegment, hints pairHints) b
 // Numeric blocks are adjacent in the standard layout. One read replaces
 // thousands of small reads of individual sorted identifier pages.
 func (s pairSegment) generate(src io.ReaderAt, skip map[string]bool, raw []uint32) bool {
-	groups := append([]pairGroup{{s.Numbers}}, s.Routes...)
+	return s.decode(src,skip,raw,nil)
+}
+func (s pairSegment) decode(src io.ReaderAt, skip map[string]bool, raw []uint32, native *numericSegment) bool {
+	groups := append([]pairGroup{{Numbers:s.Numbers}}, s.Routes...)
 	lo, hi := int64(1<<62), int64(0)
 	bound := func(b pairBlock) bool {
 		if b.At < 8 || b.At > 1<<56 || b.Len < 1 || b.Len > b.Plain || b.Plain > 64<<20 {
@@ -223,7 +229,7 @@ func (s pairSegment) generate(src io.ReaderAt, skip map[string]bool, raw []uint3
 		return true
 	}
 	for _, d := range s.Digits {
-		if !skip[string(d.Column)] && !bound(d) {
+		if !skip[string(d.Column)] && (native==nil || useColumn(d)) && !bound(d) {
 			return false
 		}
 	}
@@ -280,7 +286,7 @@ func (s pairSegment) generate(src io.ReaderAt, skip map[string]bool, raw []uint3
 		return buf[:b.Plain]
 	}
 	for _, d := range s.Digits {
-		if skip[string(d.Column)] {
+		if skip[string(d.Column)] || native!=nil && !useColumn(d) {
 			continue
 		}
 		if d.Width < 1 || d.Width > 128 || d.Plain != d.Width*s.N {
@@ -291,7 +297,9 @@ func (s pairSegment) generate(src io.ReaderAt, skip map[string]bool, raw []uint3
 			return false
 		}
 		if len(d.Decimal) > 0 {
-			if !d.addDecimals(b, s.N, raw) {
+			if native!=nil {
+				if !native.addColumn(d, b, s.N) {return false}
+			} else if !d.addDecimals(b, s.N, raw) {
 				return false
 			}
 			continue
@@ -307,9 +315,14 @@ func (s pairSegment) generate(src io.ReaderAt, skip map[string]bool, raw []uint3
 	}
 	var codes [8192]uint32
 	for _, g := range groups {
+		var dst []byte
+		if len(g.Numbers)>0 && native!=nil {
+			for _,c:=range g.Prefix { if c<'a'||c>'z'{return false} }
+			dst=native.newColumn(-1,5,s.N)
+		}
 		for _, d := range g.Numbers {
 			b := read(d)
-			if b == nil || !d.addIDs(b, codes[:d.Count*2], s.N, raw) {
+			if b == nil || !d.decodeIDs(b, codes[:d.Count*2], s.N, raw, dst) {
 				return false
 			}
 		}
@@ -374,6 +387,9 @@ func (d pairBlock) addDecimals(b []byte, n int, raw []uint32) bool {
 	return used == count
 }
 func (d pairBlock) addIDs(b []byte, codes []uint32, rows int, raw []uint32) bool {
+	return d.decodeIDs(b,codes,rows,raw,nil)
+}
+func (d pairBlock) decodeIDs(b []byte, codes []uint32, rows int, raw []uint32,dst []byte) bool {
 	if d.Delta != 0 {
 		var key, row int64
 		for i := 0; i < d.Count; i++ {
@@ -427,6 +443,16 @@ func (d pairBlock) addIDs(b []byte, codes []uint32, rows int, raw []uint32) bool
 		row := int(codes[d.Count+i])
 		if row >= rows || key < 10 || key >= 2000000000 {
 			return false
+		}
+		if dst!=nil {
+			at:=row
+			for key>=1000 {
+				dst[at]=bcd[key%100]
+				at+=rows
+				key/=100
+			}
+			if key>=100 {dst[at]=bcd[key-100]} else {dst[at]=0xf0|byte(key-10)}
+			continue
 		}
 		for ; key >= 100; key /= 10 {
 			raw[(row/32)*100+int(key%100)] |= 1 << (row & 31)
