@@ -7,7 +7,7 @@ const digits=path.join(root,'dist/digits.wasm');
 fs.mkdirSync(path.dirname(digits),{recursive:true});
 require('node:child_process').execFileSync(process.execPath,
   [path.join(root,'node_modules/wabt/bin/wat2wasm'),'web/digits.wat','-o',digits],{cwd:root});
-const modules='loader local-worker disk archive file-stream common speed hebrew-scan codec relations free-index parallel fast-index quick people columns order search'.split(' ');
+const modules='loader local-worker disk archive file-stream common speed hebrew-scan codec relations free-index parallel fast-index quick slim people columns order search'.split(' ');
 const work=require('esbuild').buildSync({
   stdin:{contents:web(modules.map(x=>x+'.js').join(' ')),sourcefile:'worker.js',resolveDir:root},
   bundle:true,platform:'browser',format:'iife',target:'es2021',minify:true,write:false,

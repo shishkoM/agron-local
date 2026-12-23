@@ -508,6 +508,7 @@ async function search(msg,token){
   send({tag:'found',total:shown,data,capped});
 }
 async function process(msg,token){
+  if(msg.op==='buildSlim')return buildSlim(msg.file);
   if(msg.op==='buildQuick')return buildQuick(msg.file,msg.skip);
   if(msg.op==='attachQuick'){
     for(const t of collections){

@@ -37,6 +37,7 @@ type entry struct {
 	Packed    bool     `json:"packed,omitempty"`
 	Quick     *entry   `json:"quick,omitempty"`
 	quickName string
+	scope     [32]byte
 	offset    int64
 	info      os.FileInfo
 	folder    string
@@ -228,7 +229,7 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 func (l *local) save(r *http.Request) (entry, error) {
 	bad := errors.New("invalid index")
 	src, ok := l.bySlot(r.URL.Query().Get("i"))
-	if !ok || strings.EqualFold(filepath.Ext(src.Name), ".agidx") || r.ContentLength < 24 || r.Header.Get("X-Index") != "agron-v10" {
+	if !ok || (!src.Packed && strings.EqualFold(filepath.Ext(src.Name), ".agidx")) || r.ContentLength < 24 || r.Header.Get("X-Index") != "agron-v10" {
 		return entry{}, bad
 	}
 	dir, err := l.indexFolder()
@@ -263,18 +264,26 @@ func (l *local) save(r *http.Request) (entry, error) {
 		return entry{}, bad
 	}
 	var m struct {
-		Version  int
-		Kind     string
-		Identity string
-		Total    int64
+		Version    int
+		Origin     string
+		SourceSize int64
+		Kind       string
+		Identity   string
+		Total      int64
 	}
 	if json.Unmarshal(doc, &m) != nil || len(m.Identity) != 64 || m.Total < 0 {
 		return entry{}, bad
 	}
-	if m.Version != 2 && (m.Kind != "" || m.Version < 3 || m.Version > 4) {
+	key := r.Header.Get("X-Index-Scope")
+	if src.Packed {
+		if !src.Auto || m.Kind != "" || m.Version != 5 || m.Origin != src.Name || m.SourceSize != src.Size || size >= src.Size {
+			return entry{}, bad
+		}
+		key = hex.EncodeToString(src.scope[:])
+	} else if m.Origin != "" || m.Version != 2 && (m.Kind != "" || m.Version < 3 || m.Version > 4) {
 		return entry{}, bad
 	}
-	return l.appendIndex(dir, tmp, m.Kind, m.Identity, r.Header.Get("X-Index-Scope"), h.Sum(nil), size)
+	return l.appendIndex(dir, tmp, m.Kind, m.Identity, key, h.Sum(nil), size, m.Origin)
 }
 func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

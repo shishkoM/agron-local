@@ -115,9 +115,84 @@ function asciiColumn(buf,width,positions,planes=false){
   }
   if(!planes)return {text:idxDecoder.decode(buf),width,positions,weight:buf.length+extra};
 }
+// Reversible fixed-width decimal and YYYY-MM-DD blocks. An optional
+// presence bitmap distinguishes an empty cell from literal zeroes.
+// Use a 31-day grid (no timezone, leap-year or date normalization).
+function packDecimal(raw,rows,width){
+  if(width<3||width>12||rows<256||raw.length!==rows*width)return;
+  const values=new Float64Array(rows);
+  let lo=Infinity,hi=0,count=0,date;
+  for(let i=0;i<rows;i++){
+    if(!raw[i]){
+      for(let j=1;j<width;j++)if(raw[j*rows+i])return;
+      continue;
+    }
+    if(!count)date=width===10&&raw[4*rows+i]===45;
+    let value=0;
+    for(let j=0;j<width;j++){
+      const c=raw[j*rows+i];
+      if(date&&(j===4||j===7)){if(c!==45)return;continue}
+      if((c-48>>>0)>9)return;
+      value=value*10+(c-48);
+    }
+    if(date){
+      const day=value%100,month=Math.floor(value/100)%100;
+      if(!day||day>31||!month||month>12)return;
+      value=(Math.floor(value/10000)*12+month-1)*31+day-1;
+    }
+    lo=Math.min(lo,value);hi=Math.max(hi,value);
+    values[i]=value;count++;
+  }
+  if(!count||hi-lo>0xffffffff)return;
+  const bits=32-Math.clz32(hi-lo),offset=count===rows?0:Math.ceil(rows/8);
+  const data=new Uint8Array(Math.max(1,offset+Math.ceil(bits*count/8)));
+  let bit=0;
+  for(let i=0;i<rows;i++)if(raw[i]){
+    if(offset)data[i>>>3]|=1<<(i&7);
+    if(bits)putPacked(data,offset,bit,bits,values[i]-lo);
+    bit+=bits;
+  }
+  return {data,decimal:[lo,bits,count,Number(date)]};
+}
+function unpackDecimal(data,part,rows){
+  const {width,plain,decimal}=part,[lo,bits,count,date]=decimal;
+  const offset=count===rows?0:Math.ceil(rows/8);
+  checkIndex(Number.isInteger(rows)&&rows>0&&rows<=524288&&width>=3&&width<=12&&plain===width*rows&&
+    Number.isSafeInteger(lo)&&lo>=0&&Number.isInteger(bits)&&bits>=0&&bits<=32&&
+    Number.isInteger(count)&&count>0&&count<=rows&&(date===0||date===1&&width===10)&&
+    data.length===Math.max(1,offset+Math.ceil(bits*count/8)));
+  const out=new Uint8Array(plain),limit=date?3720000:10**width;
+  let used=0;
+  for(let i=0;i<rows;i++){
+    if(offset&&!(data[i>>>3]&(1<<(i&7))))continue;
+    let v=lo+(bits?getPacked(data,offset,used*bits,bits):0);
+    checkIndex(v<limit);used++;
+    let j=width;
+    if(date){
+      const day=v%31+1,m=Math.floor(v/31),month=m%12+1;
+      out[9*rows+i]=48+day%10;out[8*rows+i]=48+(day/10|0);
+      out[7*rows+i]=45;out[6*rows+i]=48+month%10;
+      out[5*rows+i]=48+(month/10|0);out[4*rows+i]=45;
+      v=Math.floor(m/12);j=4;
+    }
+    // Split two digits at a time. Some fixed prefixes exceed uint32.
+    for(;j>1;j-=2){
+      const pair=v%100;
+      out[(j-1)*rows+i]=48+pair%10;
+      out[(j-2)*rows+i]=48+(pair/10|0);
+      v=Math.floor(v/100);
+    }
+    if(j)out[i]=48+v;
+  }
+  checkIndex(used===count);
+  return out;
+}
+function digitBytes(bytes,part,rows){
+  return part.decimal?unpackDecimal(bytes,part,rows):part.len===part.plain?bytes:unpackBytes(bytes,part.plain);
+}
 function digitColumn(idx,seg,part,bytes){
   checkIndex(indexCheck(bytes)===part.crc);
-  return decodedColumn(idx,seg,part,part.len===part.plain?bytes:unpackBytes(bytes,part.plain));
+  return decodedColumn(idx,seg,part,digitBytes(bytes,part,seg.n));
 }
 function decodedColumn(idx,seg,part,raw){
   let ref;
@@ -432,7 +507,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
       };
       const cached=cachedNumber(idx,part);
       if(cached)add(cached);
-      else if(stale&&typeof DecompressionStream==='function'&&part.plain>=262144&&
+      else if(!part.decimal&&stale&&typeof DecompressionStream==='function'&&part.plain>=262144&&
         part.plain<=remaining&&part.plain>part.len&&(part.width<=32||part.chars!=null)){
         remaining-=part.plain;
         jobs.push({at:part.at,n:part.len,apply:b=>{
@@ -574,7 +649,7 @@ async function warmDictionary(idx,lex,cycle){
   checkIndex(lex.at>=0&&lex.len>0&&lex.at+lex.len<=idx.file.size);
   const input=new Uint8Array(await idx.file.slice(lex.at,lex.at+lex.len).arrayBuffer());
   if(warmPaused||cycle!==warmCycle||idx.keyBytes.has(lex))return;
-  const bytes=await dictionaryBytes(input,lex);
+  const bytes=await dictionaryBytes(input,lex,idx);
   if(warmPaused||cycle!==warmCycle||idx.keyBytes.has(lex)||size>idx.keyRoom)return;
   idx.keyBytes.set(lex,bytes);idx.keyRoom-=size;
 }
@@ -588,7 +663,7 @@ async function warmColumn(idx,seg,part,cycle){
   const stale=()=>warmPaused||cycle!==warmCycle||cachedNumber(idx,part);
   if(stale())return;
   checkIndex(indexCheck(bytes)===part.crc);
-  const raw=part.len===part.plain?bytes:part.plain<=maxWordBytes?
+  const raw=part.decimal?unpackDecimal(bytes,part,seg.n):part.len===part.plain?bytes:part.plain<=maxWordBytes?
     await inflateKeys(bytes,part.plain):unpackBytes(bytes,part.plain);
   if(!stale())decodedColumn(idx,seg,part,raw);
 }
@@ -615,7 +690,7 @@ async function warmSegment(idx,seg,seen,cycle){
       seen.add(lex);
       read(lex.at,lex.len,bytes=>work.push(async()=>{
         if(stopped()||idx.keyBytes.has(lex))return;
-        const data=await dictionaryBytes(bytes,lex);
+        const data=await dictionaryBytes(bytes,lex,idx);
         if(!stopped()&&!idx.keyBytes.has(lex)&&size<=idx.keyRoom){
           // Make verified bytes available immediately. Convert to the
           // smaller representation only after the other lexicons are ready.
@@ -701,7 +776,7 @@ function warmDigits(lanes=1,reserved=0){
     for(const seg of idx.meta.segments)steps.push(()=>{
       for(const part of Object.values(seg.parts)){
         const lex=idx.meta.lex[part.lex],data=idx.keyBytes.get(lex);
-        if(!data||seen.has(lex)||!directDictionary(part,lex)||data.text!==undefined)continue;
+        if(!data||lex.basis||seen.has(lex)||!directDictionary(part,lex)||data.text!==undefined)continue;
         seen.add(lex);
         const dense=denseKeys(data,part.size);
         if(dense){idx.keyBytes.set(lex,dense);idx.keyRoom+=data.length-dense.weight}

@@ -359,7 +359,100 @@ let nativeInflate=true;
 // separately. Framing them as one gzip member lets the native decoder check
 // both while it produces the bytes (RFC 1952). Nothing is written to disk.
 const gzipHeader=Uint8Array.of(31,139,8,0,0,0,0,0,0,255);
-function dictionaryBytes(input,lex){
+// A shared dictionary stores the exact, quoted UTF-8 labels once. Ranges
+// include a trailing comma, so a selection can reconstruct the old JSON
+// byte-for-byte without creating a JS string for every selected label.
+const bankCache=new WeakMap();
+function readBank(idx,bank){
+  const cached=bankCache.get(bank);
+  if(cached)return cached;
+  const b=indexSlice(idx.file,bank.at,bank.len);
+  const raw=bank.raw===bank.len?b:unpackBytes(b,bank.raw);
+  return parseBank(raw,bank);
+}
+function parseBank(raw,bank){
+  checkIndex(indexCheck(raw)===bank.crc&&raw[0]===91&&raw.at(-1)===93);
+  const offsets=new Uint32Array(bank.count+1);
+  let n=0;
+  for(let j=1;j<raw.length;j++){
+    if(raw[j]!==34)continue;
+    checkIndex(n<bank.count);
+    offsets[n++]=j;
+    j=raw.indexOf(34,j+1);
+    checkIndex(j>=0&&(raw[j+1]===44||j===raw.length-2));j++;
+  }
+  checkIndex(n===bank.count);
+  offsets[n]=raw.length;
+  const ref={raw,offsets};
+  bankCache.set(bank,ref);
+  return ref;
+}
+function selectedLabels(idx,lex,bytes){
+  const bank=lex.basis,{raw,offsets}=readBank(idx,bank);
+  const {count,bits}=lex;
+  checkIndex(indexCheck(bytes)===lex.check&&bytes.length===Math.ceil((bits?bits*count:bank.count)/8));
+  const out=new Uint8Array(lex.raw);
+  let pos=1,seen=0;
+  out[0]=91;
+  function add(id){
+    checkIndex(id<bank.count);
+    const lo=offsets[id],end=offsets[id+1];
+    checkIndex(pos+end-lo<=out.length&&++seen<=count);
+    for(let j=lo;j<end;j++)out[pos++]=raw[j];
+    out[pos-1]=44;
+  }
+  if(bits){
+    for(let i=0;i<count;i++)add(getPacked(bytes,0,i*bits,bits));
+  }else{
+    for(let j=0;j<bytes.length;j++)for(let x=bytes[j];x;x&=x-1)
+      add(j*8+31-Math.clz32(x&-x));
+  }
+  checkIndex(pos===out.length&&seen===count);
+  out[pos-1]=93;
+  checkIndex(indexCheck(out)===lex.crc);
+  return out;
+}
+// Search a shared dictionary once per predicate, then translate its hits
+// to each segment's local posting numbers. The bitmap case visits one byte
+// per eight labels, without rebuilding the original UTF-8 dictionary.
+function bankSelection(idx,lex,input){
+  const bank=lex.basis,ref=readBank(idx,bank);
+  checkIndex(indexCheck(input)===lex.check&&
+    input.length===Math.ceil((lex.bits?lex.bits*lex.count:bank.count)/8));
+  return {ref,input:input.slice(),length:input.length};
+}
+const bytePop=new Uint8Array(256);
+for(let i=1;i<256;i++)bytePop[i]=bytePop[i>>>1]+(i&1);
+function bankMatches({ref,input},lex,size,cond){
+  const bank=lex.basis;
+  checkIndex(lex.count===size);
+  let hits=cond.cache.get(bank);
+  if(!hits){
+    const ids=byteMatches(ref.raw,bank.count,cond)??matchingKeys(idxDecoder.decode(ref.raw),bank.count,cond);
+    hits=new Uint8Array(Math.ceil(bank.count/8));
+    for(const i of ids)hits[i>>>3]|=1<<(i&7);
+    cond.cache.set(bank,hits);
+  }
+  const result=[];
+  if(lex.bits){
+    for(let i=0;i<size;i++){
+      const id=getPacked(input,0,i*lex.bits,lex.bits);
+      checkIndex(id<bank.count);
+      if(hits[id>>>3]&(1<<(id&7)))result.push(i);
+    }
+  }else{
+    let rank=0;
+    for(let i=0;i<input.length;i++){
+      const b=input[i];
+      for(let x=b&hits[i];x;x&=x-1)result.push(rank+bytePop[b&((x&-x)-1)]);
+      rank+=bytePop[b];
+    }
+    checkIndex(rank===size);
+  }
+  return result;
+}
+function dictionaryBytes(input,lex,idx){
+  if(lex.basis)return Promise.resolve(bankSelection(idx,lex,input));
   checkIndex(Number.isInteger(lex.crc)&&lex.crc>=0&&lex.crc<=0xffffffff);
   if(lex.raw)return inflateKeys(input,lex.raw,lex.crc);
   checkIndex(indexCheck(input)===lex.crc);
@@ -406,6 +499,7 @@ async function inflateKeys(input,size,crc,limit=maxWordBytes){
 }
 function lexiconText(idx,lex,prepared){
   let bytes=prepared?.get(lex.at)??indexSlice(idx.file,lex.at,lex.len);
+  if(lex.basis)return idxDecoder.decode(selectedLabels(idx,lex,bytes));
   if(lex.raw)bytes=unpackBytes(bytes,lex.raw);
   checkIndex(indexCheck(bytes)===lex.crc);
   return idxDecoder.decode(bytes);

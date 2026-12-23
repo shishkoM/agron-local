@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -94,7 +95,7 @@ func (l *local) addRecord(info os.FileInfo, dir string, r record) entry {
 			return d
 		}
 	}
-	d := entry{Name: r.name(), Size: r.size, Modified: r.modified, Auto: r.kind == 0, Slot: len(l.files), Packed: true, folder: dir, info: info, offset: r.offset}
+	d := entry{Name: r.name(), Size: r.size, Modified: r.modified, Auto: r.kind == 0, Slot: len(l.files), Packed: true, folder: dir, info: info, offset: r.offset, scope: r.scope}
 	if d.Auto {
 		d.quickName = "agron-" + hex.EncodeToString(r.scope[:16]) + ".agfast"
 		if i, err := os.Lstat(filepath.Join(dir, d.quickName)); err == nil && i.Mode().IsRegular() {
@@ -191,7 +192,7 @@ func compactPack(path string, info os.FileInfo, live []record) (os.FileInfo, err
 	}
 	return os.Stat(path)
 }
-func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string, digest []byte, size int64) (entry, error) {
+func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string, digest []byte, size int64, origin string) (entry, error) {
 	l.packMu.Lock()
 	defer l.packMu.Unlock()
 	r := record{size: size, modified: time.Now().UnixMilli()}
@@ -220,9 +221,13 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 		copy(r.scope[:], scope)
 	}
 	path := filepath.Join(dir, packName)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
-	fresh := err == nil
-	if os.IsExist(err) {
+	var f *os.File
+	var err error
+	if origin == "" {
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	}
+	fresh := f != nil
+	if origin != "" || os.IsExist(err) {
 		info, e := os.Lstat(path)
 		if e != nil || !info.Mode().IsRegular() {
 			return entry{}, badPack
@@ -249,10 +254,23 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 	if err != nil {
 		return entry{}, err
 	}
+	matched := false
 	for i := len(rows) - 1; i >= 0; i-- {
 		old := rows[i]
 		if old.scope != r.scope {
 			continue
+		}
+		// An idle upgrade must not supersede a newer source or mapping.
+		matched = true
+		if origin != "" {
+			if old.kind != 0 || old.name() != origin || old.identity != r.identity || old.size <= size {
+				return entry{}, badPack
+			}
+			// Verify even the posting pages copied without decoding.
+			hash := sha256.New()
+			if _, err = io.CopyN(hash, io.NewSectionReader(f, old.offset, old.size), old.size); err != nil || !bytes.Equal(hash.Sum(nil), old.digest[:]) {
+				return entry{}, badPack
+			}
 		}
 		if old.digest == r.digest && old.size == size {
 			// The stored bytes may have been damaged since creation.
@@ -261,6 +279,9 @@ func (l *local) appendIndex(dir string, tmp *os.File, kind, identity, key string
 			}
 		}
 		break
+	}
+	if origin != "" && !matched {
+		return entry{}, badPack
 	}
 	if info.Size() != end {
 		if err = f.Truncate(end); err != nil {

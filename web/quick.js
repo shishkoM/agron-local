@@ -123,7 +123,7 @@ function quickDigits(idx,seg,skip,places=[],pairs=true){
     if(!quickColumn(part)&&part.column!=='phone'||part.width>128)continue;
     jobs.push({at:part.at,n:part.len,apply:bytes=>{
       checkIndex(indexCheck(bytes)===part.crc&&part.plain===part.width*seg.n);
-      const b=part.len===part.plain?bytes:unpackBytes(bytes,part.plain);
+      const b=digitBytes(bytes,part,seg.n);
       places[column]=digitPlaces(b,seg.n,part.width);
       if(!pairs||skip.has(part.column))return;
       for(let j=seg.n;j<b.length;j+=seg.n)for(let i=0;i<seg.n;i++){
@@ -149,7 +149,8 @@ async function buildQuick(input,excluded=[]){
   const file=asFile(input),meta=readIndex(file);
   checkIndex(quickEligible(file,meta.total)&&meta.compact>=2);
   const idx={file,meta,cache:new Map(),used:0,limit:32*1048576};
-  const cap=Math.min(quickLimit,Math.floor(file.size/2))-2*1048576;
+  const initial=meta.sourceSize||file.size;
+  const cap=Math.min(quickLimit,Math.floor(initial/2))-2*1048576;
   const words=quickWords(idx),groups=quickGroups(meta),parts=[],blocks=[];
   const match=quickMatcher(words),skip=new Set(meta.home?[]:excluded);
   let size=8;
@@ -168,7 +169,7 @@ async function buildQuick(input,excluded=[]){
     s.digits.every(p=>p.column==='phone'||quickColumn(p))&&
     (s.routes||[]).every(g=>!g.prefix||/^[a-z]+$/.test(g.prefix)));
   const bins=allowPairs?Array.from({length:100},()=>new Uint32Array(stride)):null;
-  const budget=Math.min(cap,Math.floor(file.size/16),24*1048576);
+  const budget=Math.min(cap,Math.floor(initial/16),24*1048576);
   let offset=0,stored=0;
   const places=[];
   const terms=words.map(text=>({text,chunks:[],rows:[],size:0,plain:0}));
@@ -242,9 +243,9 @@ async function buildQuick(input,excluded=[]){
 }
 function quickDirectory(idx,record){
   const file=asFile({...record,localBase:idx.file.localBase});
-  checkIndex(file.size>=24&&file.size<=quickLimit&&file.size<=idx.file.size/2);
+  checkIndex(file.size>=24&&file.size<=quickLimit&&file.size<=(idx.meta.sourceSize||idx.file.size)/2);
   const {meta,end}=indexHeader(file);
-  checkIndex(meta.version===1&&meta.format===3&&Array.isArray(meta.skip)&&meta.skip.every(Number.isInteger)&&meta.identity===idx.meta.identity&&meta.source===idx.file.name&&
+  checkIndex(meta.version===1&&meta.format===3&&Array.isArray(meta.skip)&&meta.skip.every(Number.isInteger)&&meta.identity===idx.meta.identity&&(meta.source===idx.file.name||idx.meta.origin&&meta.source===idx.meta.origin)&&
     Array.isArray(meta.blocks)&&meta.blocks.length<=196);
   const map=new Map();
   let pos=8;

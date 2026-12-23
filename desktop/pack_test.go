@@ -191,3 +191,57 @@ func TestDerivedPostingsBindToPackWithoutRewritingIt(t *testing.T) {
 	}
 	t.Fatal("missing table")
 }
+
+func TestRepackRequiresLiveSourceAndLeavesOldSlotsReadable(t *testing.T) {
+	l := example(t)
+	save := func(slot int, b []byte, scope string) (entry, error) {
+		req := httptest.NewRequest("POST", "http://"+l.host+l.base+"save?i="+strconv.Itoa(slot), bytes.NewReader(b))
+		req.Header.Set("X-Index", "agron-v10")
+		req.Header.Set("X-Index-Scope", strings.Repeat(scope, 64))
+		return l.save(req)
+	}
+	b := companionVersion("a", "3")
+	full := append(append(append([]byte{}, b[:8]...), make([]byte, 1024)...), b[8:]...)
+	old, err := save(0, full, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(original entry, id string, extra int) (entry, error) {
+		doc := []byte(`{"version":5,"origin":"` + original.Name + `","sourceSize":` + strconv.FormatInt(original.Size, 10) + `,"identity":"` + strings.Repeat(id, 64) + `","total":1}`)
+		slim := append([]byte("AGLOCAL8"), make([]byte, extra)...)
+		slim = append(slim, doc...)
+		slim = binary.LittleEndian.AppendUint32(slim, uint32(len(doc)))
+		slim = binary.LittleEndian.AppendUint32(slim, crc32.ChecksumIEEE(doc))
+		slim = append(slim, []byte("AGLOCAL8")...)
+		return save(original.Slot, slim, "b")
+	}
+	if _, err = replace(old, "c", 0); err == nil {
+		t.Fatal("changed identity accepted")
+	}
+	if _, err = replace(old, "a", len(full)); err == nil {
+		t.Fatal("larger replacement accepted")
+	}
+	slim, err := replace(old, "a", 0)
+	if err != nil || slim.scope != old.scope || slim.Size >= old.Size {
+		t.Fatal("repack failed", err)
+	}
+	if !fitsQuickBudget(slim, old.Size/2) || fitsQuickBudget(slim, old.Size/2+1) || fitsQuickBudget(old, old.Size/2+1) {
+		t.Fatal("accelerator budget changed after repack")
+	}
+	if _, err = replace(old, "a", 0); err == nil {
+		t.Fatal("stale rewrite accepted")
+	}
+	w := httptest.NewRecorder()
+	l.read(w, httptest.NewRequest("GET", "http://local/read?i="+strconv.Itoa(old.Slot)+"&r=0-"+strconv.Itoa(len(full)), nil))
+	if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), full) {
+		t.Fatal("repack invalidated an active reader")
+	}
+	next := &local{root: l.root}
+	if err = next.discover(); err != nil || len(next.files) != 2 || next.files[1].Name != slim.Name {
+		t.Fatal("wrong entry after restart", err)
+	}
+	stat, err := os.Stat(filepath.Join(l.root, "Indexes", packName))
+	if err != nil || stat.Size() != int64(len(packMagic)+recordSize)+slim.Size {
+		t.Fatal("old bytes not reclaimed", err)
+	}
+}

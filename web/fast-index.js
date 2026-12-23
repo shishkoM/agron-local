@@ -332,17 +332,42 @@ function indexHeader(file){
   checkIndex(indexCheck(doc)===dv.getUint32(4,true));
   return {meta:JSON.parse(idxDecoder.decode(doc)),end};
 }
-function readIndex(file){
+function readIndex(file,layout){
   const {meta,end}=indexHeader(file);
+  const slim=meta.version===5;
+  if(slim){
+    checkIndex(meta.compact===2||meta.compact===3);
+    meta.version=meta.compact===3?4:3;
+    checkIndex(typeof meta.origin==='string'&&/^agron-auto-[0-9a-f]{32}\.agidx$/.test(meta.origin));
+    checkIndex(Number.isSafeInteger(meta.sourceSize)&&meta.sourceSize>file.size);
+  }else checkIndex(!meta.origin&&!meta.banks&&!meta.sourceSize);
   checkIndex((meta.version===idxVersion||meta.version===2||meta.version===3||meta.version===4)&&Array.isArray(meta.segments)&&Array.isArray(meta.ids)&&Array.isArray(meta.keys));
   if(meta.version===4)checkIndex(meta.compact===3&&Array.isArray(meta.home)&&meta.home.length===5&&
     meta.ids.includes(meta.home[0])&&meta.home.every(i=>i===null||Number.isInteger(i)&&i>=0));
   else checkIndex(!meta.home);
-  const blocks=[];
+  const blocks=layout||[];
+  if(slim){
+    let room=32*1048576;
+    checkIndex(Array.isArray(meta.banks)&&meta.banks.length<=32);
+    for(const bank of meta.banks){
+      checkIndex(!bank.info&&Number.isInteger(bank.count)&&bank.count>0&&bank.count<=262144&&
+        Number.isInteger(bank.raw)&&bank.raw>=bank.len&&bank.raw<=12*1048576);
+      room-=bank.raw+4*(bank.count+1);checkIndex(room>=0);
+      blocks.push(bank);
+    }
+  }
   if(meta.version>=2){
     checkIndex(Array.isArray(meta.lex));
     for(const lex of meta.lex){
       checkIndex(Number.isSafeInteger(lex.len)&&lex.len>0&&lex.info==null);
+      checkIndex(!lex.basis);
+      if(lex.bank!=null){
+        const bank=meta.banks?.[lex.bank];
+        checkIndex(slim&&Number.isInteger(lex.bank)&&bank&&Number.isInteger(lex.count)&&lex.count>0&&lex.count<=bank.count&&
+          Number.isInteger(lex.raw)&&lex.raw>0&&lex.raw<=12*1048576&&
+          (lex.bits===0||lex.bits===32-Math.clz32(bank.count-1)));
+        lex.basis=bank;
+      }
       blocks.push(lex);
     }
   }
@@ -372,7 +397,7 @@ function readIndex(file){
     if(meta.compact){
       checkIndex(Array.isArray(seg.digits));
       for(const p of seg.digits){
-        checkIndex(!p.info&&Number.isInteger(p.width)&&p.width>0&&p.plain>=p.len&&p.plain<268435456&&
+        checkIndex((!p.decimal||slim&&Array.isArray(p.decimal))&&!p.info&&Number.isInteger(p.width)&&p.width>0&&p.plain>=p.len&&p.plain<268435456&&
           (p.width>32||p.plain===p.width*seg.n));
         blocks.push(p);
       }
@@ -426,8 +451,8 @@ function describeIndex({file,meta,automatic,persistent,profile,quick}){
     for(const part of segment.numbers||[])numericSize+=part.len;
     for(const route of segment.routes||[])for(const part of route.numbers)numericSize+=part.len;
   }
-  const build=typeof quickEligible==='function'&&!quick&&meta.compact>=2&&quickEligible(file,meta.total);
-  return {build:build?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
+  const eligible=typeof quickEligible==='function'&&meta.compact>=2&&quickEligible(file,meta.total);
+  return {slim:eligible&&!meta.origin?file:null,build:eligible&&!quick?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
 // Reuse an existing compact index without moving or rewriting its postings.
@@ -1018,7 +1043,7 @@ async function prepareKeys(idx,parts,cond,dirs){
     if(!bytes){
       const input=dirs.get(lex.at);
       if(!input||(lex.raw||lex.len)>maxWordBytes)continue;
-      bytes=await dictionaryBytes(input,lex);
+      bytes=await dictionaryBytes(input,lex,idx);
       if(cond.stale?.())return null;
     }
     if(bytes.text!==undefined){
@@ -1028,7 +1053,8 @@ async function prepareKeys(idx,parts,cond,dirs){
     if(idx.keyRoom>=bytes.length&&!idx.keyBytes.has(lex)){
       idx.keyBytes.set(lex,bytes);idx.keyRoom-=bytes.length;
     }
-    const ids=byteMatches(bytes,part.size,cond)??matchingKeys(idxDecoder.decode(bytes),part.size,cond);
+    const ids=lex.basis?bankMatches(bytes,lex,part.size,cond):
+      byteMatches(bytes,part.size,cond)??matchingKeys(idxDecoder.decode(bytes),part.size,cond);
     selected.set(lex,ids);
   }
   return selected;

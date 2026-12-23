@@ -1713,3 +1713,89 @@ test('per-position digit hints cannot exclude a real substring and avoid impossi
   assert.equal(calls,1);
   assert.equal(mask[0],2);
 });
+
+function slimContext(){
+  const db=quickContext();
+  vm.runInContext(read('web/slim.js'),db);
+  db.setTimeout=setTimeout;
+  return db;
+}
+function transpose(values,width){
+  return Uint8Array.from({length:width*values.length},(_,i)=>
+    values[i%values.length].charCodeAt(Math.floor(i/values.length))||0);
+}
+test('decimal blocks reproduce the original bytes including blanks, large prefixes and 32-bit deltas',()=>{
+  const db=slimContext(),n=519;
+  for(const labels of [
+    ['000','000'],['','000','001','900'],['0000000000','4294967295',''],
+    ['999123456789','999999999999','999000000000'],
+    ['0000-01-01','0001-02-29','2024-12-31','','9999-12-31'],
+    ['0500000000','0599999999','','0501234567']
+  ]){
+    const values=Array.from({length:n},(_,i)=>labels[i%labels.length]);
+    const width=Math.max(...labels.map(x=>x.length)),raw=transpose(values,width);
+    const {data,decimal}=db.packDecimal(raw,n,width);
+    const part={decimal,width,len:data.length,plain:raw.length};
+    assert.ok(data.length<raw.length);
+    assert.deepEqual(Buffer.from(db.digitBytes(data,part,n)),Buffer.from(raw));
+    assert.throws(()=>db.digitBytes(data.subarray(1),part,n));
+    assert.throws(()=>db.digitBytes(data,{...part,decimal:[0,33,n,0]},n));
+  }
+});
+test('mixed widths, malformed dates, non-digits and unrepresentable ranges keep the original codec',()=>{
+  const db=slimContext();
+  for(const values of [['00','123'],['2001-12-31','2011/01/01'],['2002-00-15'],['2002-01-32'],
+    ['001','01-'],['999999999999','000000000000'],['123','\0\x31\x32']]){
+    const n=256,width=Math.max(...values.map(x=>x.length));
+    assert.equal(db.packDecimal(transpose(Array.from({length:n},(_,j)=>values[j%values.length]),width),n,width),undefined);
+  }
+});
+test('shared UTF-8 labels retain exact order, remap direct matches and detect damaged pages',async()=>{
+  const db=slimContext(),words=['','א','אב','אור','בית','ג','ד','ה','ו','ז','ח','ט','י','כ','ל','מ','aa','bb'].sort();
+  const codes=new Map(words.map((s,i)=>[s,i])),raw=new TextEncoder().encode(JSON.stringify(words));
+  const bank={at:0,count:words.length,raw:raw.length,len:raw.length,crc:db.indexCheck(raw)};
+  const idx={file:{bytes:raw,size:raw.length}};
+  for(const keys of [words.filter((_,i)=>i%3!==1),['','בית','ג','אור','אב'],['אב']]){
+    const {bits,data}=db.labelCodes(keys,codes);
+    const plain=new TextEncoder().encode(JSON.stringify(keys));
+    const lex={basis:bank,bits,count:keys.length,raw:plain.length,crc:db.indexCheck(plain),check:db.indexCheck(data)};
+    assert.equal(!!bits,keys.length<10);
+    assert.deepEqual(Buffer.from(db.selectedLabels(idx,lex,data)),Buffer.from(plain));
+    const bytes=await db.dictionaryBytes(data,lex,idx);
+    for(const chars of ['א','אב','בית','a','ז','none'])for(const exact of [true,false]){
+      const cond={chars,exact,cache:new WeakMap()};
+      const ids=db.bankMatches(bytes,lex,keys.length,cond);
+      assert.deepEqual(Array.from(ids),keys.flatMap((k,i)=>(exact?k===chars:k.includes(chars))?[i]:[]));
+    }
+    data[0]^=1;
+    assert.throws(()=>db.selectedLabels(idx,lex,data));
+    assert.throws(()=>db.bankSelection(idx,lex,data));
+  }
+  raw[3]^=1;
+  assert.throws(()=>db.readBank(idx,{...bank}));
+});
+test('repacked managed segments reopen with the original source binding and intact numeric scan',async()=>{
+  const db=slimContext(),n=5104,width=10;
+  const values=Array.from({length:n},(_,i)=>i%7?'05'+String((i*7919)%100000000).padStart(8,'0'):'');
+  const raw=transpose(values,width),start={at:8,len:raw.length,width,column:1,plain:raw.length,crc:db.indexCheck(raw)};
+  const meta={version:3,compact:2,segments:[{n,start:0,digits:[start],parts:{}}],keys:[],ids:[],lex:[],total:n};
+  const doc=new TextEncoder().encode(JSON.stringify(meta)),tail=new DataView(new ArrayBuffer(8));
+  tail.setUint32(0,doc.length,true);tail.setUint32(4,db.indexCheck(doc),true);
+  const file=await companion(new Blob(['AGLOCAL8',raw,doc,tail.buffer,'AGLOCAL8']));
+  file.slice=(a,b)=>new Blob([file.bytes.slice(a,b)]);
+  file.name='agron-auto-'+'a'.repeat(32)+'.agidx';
+  const layout=[],prior=db.readIndex(file,layout);
+  const after=await companion(await db.slimCompanion(file,prior,layout));
+  assert.ok(after.size<file.size/2);
+  const loaded=db.readIndex(after),seg=loaded.segments[0],part=seg.digits[0];
+  assert.equal(loaded.origin,file.name);
+  assert.equal(loaded.sourceSize,file.size);
+  assert.equal(loaded.version,3);
+  assert.deepEqual(Buffer.from(db.digitBytes(after.bytes.slice(part.at,part.at+part.len),part,n)),Buffer.from(raw));
+  const idx={file:after,meta:loaded,used:0,limit:0,cache:new Map()};
+  const hints=[];
+  db.quickDigits(idx,seg,new Set(),hints,false);
+  assert.equal(db.possibleDigits(hints[0],'05'),true);
+  after.bytes[part.at]^=1;
+  assert.throws(()=>db.quickDigits(idx,seg,new Set(),[],false));
+});

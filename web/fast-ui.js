@@ -247,7 +247,10 @@ function showLocalStorage(){
   }
   const quick=dbs.reduce((n,t)=>n+(t.accelerated?.quickSize||0),0);
   if(quick)body.append(textLine('p','אינדקס עזר לחיפוש · ‎.agfast · '+inlineSize(quick)));
-  if(quickJob)body.append(textLine('p','מכין אינדקס עזר ברקע. אפשר להמשיך לחפש.'));
+  if(quickJob)body.append(textLine('p',quickJob.compacting?
+    'דוחס את האינדקס ברקע. אפשר להמשיך לחפש.':'מכין אינדקס עזר ברקע. אפשר להמשיך לחפש.'));
+  const saved=dbs.reduce((n,t)=>n+(t.accelerated?.saved||0),0);
+  if(saved)body.append(textLine('p','בהפעלה הבאה התוכנה תפנה את העותק הקודם. החיסכון הצפוי הוא '+inlineSize(saved)+'.'));
   if(!oldCompanions.length)return;
   const size=oldCompanions.reduce((n,f)=>n+f.size,0);
   const ready=dbs.every(t=>t.slot==null||t.accelerated?.packed&&t.accelerated.persistent)&&

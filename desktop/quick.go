@@ -11,13 +11,47 @@ import (
 	"path/filepath"
 )
 
-// Optional derived postings. Keep the original pack readable by older
-// releases and replace only this table's accelerator when its digest changes.
+// Compaction should neither grow nor invalidate the original allowance.
+// Only open the source header if this request needs the old size.
+func fitsQuickBudget(src entry, size int64) bool {
+	if size <= src.Size/2 {
+		return true
+	}
+	f, err := os.Open(filepath.Join(src.folder, packName))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(current, src.info) || current.Size() < src.offset+src.Size {
+		return false
+	}
+	var tail [16]byte
+	end := src.offset + src.Size - 16
+	if _, err = f.ReadAt(tail[:], end); err != nil || string(tail[8:]) != "AGLOCAL8" {
+		return false
+	}
+	n := int64(binary.LittleEndian.Uint32(tail[:4]))
+	if n < 1 || n > 128<<20 || n > src.Size-24 {
+		return false
+	}
+	data := make([]byte, n)
+	var meta struct {
+		Version    int
+		SourceSize int64
+	}
+	if _, err = f.ReadAt(data, end-n); err != nil || crc32.ChecksumIEEE(data) != binary.LittleEndian.Uint32(tail[4:]) || json.Unmarshal(data, &meta) != nil {
+		return false
+	}
+	return meta.Version == 5 && size <= meta.SourceSize/2
+}
+
+// Optional derived postings. Replace only the requesting table's accelerator.
 func (l *local) saveQuick(r *http.Request) (entry, error) {
 	bad := errors.New("invalid accelerator")
 	src, ok := l.bySlot(r.URL.Query().Get("i"))
 	if !ok || !src.Packed || !src.Auto || src.quickName == "" || r.Header.Get("X-Index") != "agron-v10" ||
-		r.ContentLength < 24 || r.ContentLength > src.Size/2 || r.ContentLength > 256<<20 {
+		r.ContentLength < 24 || r.ContentLength > 256<<20 || !fitsQuickBudget(src, r.ContentLength) {
 		return entry{}, bad
 	}
 	dir, err := l.indexFolder()

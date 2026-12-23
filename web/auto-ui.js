@@ -44,13 +44,14 @@ const triedQuick=new Set();
 function queueQuick(){
   clearTimeout(quickTimer);
   if(!portableMode||quickJob||demo||!executor)return;
-  const target=dbs.find(t=>t.accelerated?.build&&!triedQuick.has(t.accelerated.name));
+  const accel=dbs.find(t=>t.accelerated?.build&&!triedQuick.has(t.accelerated.name));
+  const target=accel||dbs.find(t=>t.accelerated?.slim&&!triedQuick.has('slim:'+t.accelerated.name));
   if(!target)return;
   quickTimer=setTimeout(()=>{
     if(waiting||pending||editing||autoJob||indexJob||peopleJob?.worker){queueQuick();return}
-    if(!dbs.includes(target)||!target.accelerated?.build)return;
     const live=target.accelerated;
-    triedQuick.add(live.name);
+    if(!dbs.includes(target)||!(accel?live?.build:live?.slim))return;
+    triedQuick.add(accel?live.name:'slim:'+live.name);
     try{
       const w=quickJob=makeWorker();
       const stop=()=>{
@@ -59,12 +60,20 @@ function queueQuick(){
       };
       w.onerror=stop;
       w.onmessage=({data:d})=>{
+        if(d.tag==='slimDone'&&d.name===live.name){
+          live.slim=null;
+          if(d.item){notePacked(d.item);live.saved=live.size-d.item.size}
+        }
         if(d.tag==='quickDone'&&d.name===live.name){
           live.build=null;live.quickSize=d.quick.size;
           post({...d,op:'attachQuick'});
         }
         stop();
       };
+      if(!accel){
+        w.compacting=true;
+        w.postMessage({op:'buildSlim',file:live.slim});return;
+      }
       const map=maps[dbs.indexOf(target)];
       w.postMessage({op:'buildQuick',file:live.build,skip:residenceFields.map(k=>map[k]).filter(Number.isInteger)});
     }catch{quickJob?.terminate();quickJob=null;queueQuick()}

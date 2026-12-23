@@ -520,7 +520,7 @@ async function readWordAhead({slot,start,queries,ticket}){
            !directKeys(part,lex,conditions[i]))continue;
         room-=lex.raw;
         decoded.set(lex,null);
-        work.push(dictionaryBytes(input,lex).then(bytes=>{
+        work.push(dictionaryBytes(input,lex,idx).then(bytes=>{
           if(ticket<=cancelledThrough)return;
           decoded.set(lex,bytes);
         }));
