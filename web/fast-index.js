@@ -452,7 +452,9 @@ function describeIndex({file,meta,automatic,persistent,profile,quick}){
     for(const route of segment.routes||[])for(const part of route.numbers)numericSize+=part.len;
   }
   const eligible=typeof quickEligible==='function'&&meta.compact>=2&&quickEligible(file,meta.total);
-  return {slim:eligible&&!meta.origin?file:null,build:eligible&&!quick?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
+  return {slim:eligible&&!meta.origin?file:null,originalSize:meta.sourceSize,
+    pairBytes:quick?.split?meta.segments.reduce((n,s)=>n+Math.ceil(s.n/32)*400,0):0,
+    build:eligible&&(!quick||quick.upgrade)?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
 // Reuse an existing compact index without moving or rewriting its postings.

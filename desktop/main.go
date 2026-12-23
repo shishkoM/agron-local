@@ -49,6 +49,8 @@ type local struct {
 	mu         sync.RWMutex
 	files      []entry
 	packMu     sync.Mutex
+	pairs      map[int]*pairIndex
+	pairBytes  int
 	settingsMu sync.Mutex
 }
 
@@ -315,6 +317,8 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data := append([]entry{}, l.files...)
 		l.mu.RUnlock()
 		json.NewEncoder(w).Encode(data)
+	case "GET pairs":
+		l.servePairs(w, r)
 	case "GET read":
 		l.read(w, r)
 	case "POST sources":
@@ -363,6 +367,11 @@ func run() error {
 	l := &local{root: filepath.Dir(p)}
 	if err = l.discover(); err != nil {
 		return err
+	}
+	for _, src := range l.files {
+		if src.Quick != nil {
+			go l.primePairs(src)
+		}
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

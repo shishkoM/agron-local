@@ -239,18 +239,37 @@ let oldCompanions=[],packedSizes=new Map();
 function notePacked(item){
   if(item.packed)packedSizes.set(item.slot,item.size+93);
 }
+// Refresh only the existing status area. Keep focus and the rest of
+// the open index dialog intact as the background jobs change.
+function refreshStorageStatus(){
+  refreshIndexButton();
+  const host=$('storageStatus');
+  if(!host)return;
+  const live=dbs.map(t=>t.accelerated).filter(Boolean);
+  const n=key=>live.reduce((sum,item)=>sum+(item[key]||0),0);
+  const bytes=Array.from(packedSizes.values()).reduce((a,b)=>a+b,8);
+  const saved=n('saved'),quick=n('quickSize');
+  const finished=live.reduce((sum,item)=>sum+(item.originalSize?item.originalSize-item.size:0),0);
+  const superseded=live.reduce((sum,item)=>sum+(item.saved?item.size+93:0),0);
+  const line=msg=>host.append(textLine('p',msg));
+  host.replaceChildren();
+  if(packedSizes.size)line('אינדקס ראשי · Agron.agpack · '+inlineSize(bytes));
+  if(quickJob?.compacting)line('דוחס את האינדקס הראשי · '+quickJob.targetTable.label);
+  else if(live.some(x=>x.slim&&!x.slimFailed))line('דחיסת האינדקס הראשי ממתינה ברקע.');
+  if(finished)line('הדחיסה שכבר נכנסה לתוקף חסכה '+inlineSize(finished)+'.');
+  if(saved)line('העותק הקודם עדיין בשימוש. בפתיחה הבאה הגודל הצפוי הוא '+inlineSize(bytes-superseded)+' והחיסכון הנוסף הוא '+inlineSize(saved)+'.');
+  if(live.some(x=>x.unchanged))line('חלק מהטבלאות כבר שמורות בגודל הקטן יותר.');
+  if(live.some(x=>x.slimFailed))line('דחיסת האינדקס הראשי לא הושלמה. האינדקס הקיים נשמר. בדקו מקום פנוי והרשאת כתיבה בכונן.');
+  if(quick)line('קובצי עזר · ‎.agfast · '+inlineSize(quick));
+  if(quickJob&&!quickJob.compacting)line((quickJob.targetTable.accelerated?.quickSize?'מקטין את אינדקס העזר':'מכין אינדקס עזר')+' · '+quickJob.targetTable.label);
+  else if(live.some(x=>x.build&&!x.quickFailed))line('הכנת קובצי העזר ממתינה ברקע.');
+  if(live.some(x=>x.kept))line('קובץ העזר הקודם נשמר כי לא נמצאה חלופה קטנה שמתאימה למחשב הזה.');
+  if(live.some(x=>x.quickFailed))line('עדכון קובצי העזר לא הושלם. אפשר להמשיך לחפש באינדקס הראשי.');
+}
 function showLocalStorage(){
   if(!portableMode||!dbs.some(t=>t.slot!=null))return;
-  if(packedSizes.size){
-    const bytes=Array.from(packedSizes.values()).reduce((a,b)=>a+b,8);
-    body.append(textLine('p','קובץ משותף · Indexes / Agron.agpack · '+inlineSize(bytes)));
-  }
-  const quick=dbs.reduce((n,t)=>n+(t.accelerated?.quickSize||0),0);
-  if(quick)body.append(textLine('p','אינדקס עזר לחיפוש · ‎.agfast · '+inlineSize(quick)));
-  if(quickJob)body.append(textLine('p',quickJob.compacting?
-    'דוחס את האינדקס ברקע. אפשר להמשיך לחפש.':'מכין אינדקס עזר ברקע. אפשר להמשיך לחפש.'));
-  const saved=dbs.reduce((n,t)=>n+(t.accelerated?.saved||0),0);
-  if(saved)body.append(textLine('p','בהפעלה הבאה התוכנה תפנה את העותק הקודם. החיסכון הצפוי הוא '+inlineSize(saved)+'.'));
+  const host=el('div');host.id='storageStatus';host.setAttribute('aria-live','polite');
+  body.append(host);refreshStorageStatus();
   if(!oldCompanions.length)return;
   const size=oldCompanions.reduce((n,f)=>n+f.size,0);
   const ready=dbs.every(t=>t.slot==null||t.accelerated?.packed&&t.accelerated.persistent)&&

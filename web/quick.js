@@ -116,7 +116,7 @@ function digitPlaces(bytes,rows,width){
   }
   return result;
 }
-function quickDigits(idx,seg,skip,places=[],pairs=true){
+function quickDigits(idx,seg,skip,places=[],pairs=true,address=null){
   const stride=Math.ceil(seg.n/32),bits=pairs?new Uint32Array(100*stride):null,jobs=[];
   for(const [column,part] of seg.digits.entries()){
     places[column]=null;
@@ -125,10 +125,14 @@ function quickDigits(idx,seg,skip,places=[],pairs=true){
       checkIndex(indexCheck(bytes)===part.crc&&part.plain===part.width*seg.n);
       const b=digitBytes(bytes,part,seg.n);
       places[column]=digitPlaces(b,seg.n,part.width);
-      if(!pairs||skip.has(part.column))return;
+      // Normalized phone aliases participate in longer phone searches only.
+      // Keep their position hints, but use the same pair scope as the launcher.
+      if(part.column==='phone')return;
+      const target=skip.has(part.column)?address:bits;
+      if(!target)return;
       for(let j=seg.n;j<b.length;j+=seg.n)for(let i=0;i<seg.n;i++){
         const a=b[j-seg.n+i]-48,d=b[j+i]-48;
-        if((a>>>0)<10&&(d>>>0)<10)bits[(10*a+d)*stride+(i>>>5)]|=1<<(i&31);
+        if((a>>>0)<10&&(d>>>0)<10)target[(10*a+d)*stride+(i>>>5)]|=1<<(i&31);
       }
     }});
   }
@@ -145,7 +149,7 @@ function quickDigits(idx,seg,skip,places=[],pairs=true){
   gatherRanges(idx.file,jobs);
   return bits;
 }
-async function buildQuick(input,excluded=[]){
+async function buildQuick(input,excluded=[],previous=0,available=quickLimit){
   const file=asFile(input),meta=readIndex(file);
   checkIndex(quickEligible(file,meta.total)&&meta.compact>=2);
   const idx={file,meta,cache:new Map(),used:0,limit:32*1048576};
@@ -165,16 +169,29 @@ async function buildQuick(input,excluded=[]){
   // column scan justifies the space. Store each pair contiguously.
   const numeric=meta.segments.reduce((n,s)=>n+s.digits.filter(quickColumn).reduce((m,p)=>m+p.len,0),0);
   const allowPairs=stride*400<=cap&&stride*400<=(navigator.deviceMemory>=8?256:96)*1048576&&
-    numeric>=stride*200&&meta.segments.every(s=>
+    (previous||numeric>=stride*200)&&meta.segments.every(s=>
     s.digits.every(p=>p.column==='phone'||quickColumn(p))&&
     (s.routes||[]).every(g=>!g.prefix||/^[a-z]+$/.test(g.prefix)));
+  // When updating an existing accelerator, retain its fast pair path
+  // if this machine cannot allocate a full replacement.
+  const split=allowPairs&&stride*400<=available&&meta.segments.every(seg=>
+    [seg,...seg.routes||[]].every(g=>(g.numbers||[]).every(b=>b.count>0&&b.count<=4096&&b.plain>=b.len)));
+  if(previous&&!split)return postMessage({tag:'quickKept',name:file.name});
   const bins=allowPairs?Array.from({length:100},()=>new Uint32Array(stride)):null;
+  // Keep superseded address fields separate. A compact page for these
+  // fields lets a merged search apply visibility with just a bitmap AND.
+  const homes=split&&skip.size&&stride*800<=(navigator.deviceMemory>=8?256:96)*1048576?
+    Array.from({length:100},()=>new Uint32Array(stride)):null;
   const budget=Math.min(cap,Math.floor(initial/16),24*1048576);
   let offset=0,stored=0;
-  const places=[];
+  const places=[],replay=[];
   const terms=words.map(text=>({text,chunks:[],rows:[],size:0,plain:0}));
   for(const [k,seg] of meta.segments.entries()){
-    const pairs=quickDigits(idx,seg,skip,places[k]=[],!!bins),width=Math.ceil(seg.n/32);
+    const width=Math.ceil(seg.n/32),home=homes?new Uint32Array(100*width):null;
+    const pairs=quickDigits(idx,seg,skip,places[k]=[],!!bins,home);
+    // Only the dictionary contribution belongs on disk. The launcher
+    // must reproduce the numeric bits exactly before serving any of them.
+    if(split){replay.push(indexCheck(new Uint8Array(pairs.buffer)));pairs.fill(0)}
     if(!bins&&(!terms.length||budget<=0)){await waitTick();continue}
     // One read per segment for all lexical terms, with a bounded page cache.
     const jobs=[],data=new Map(),add=rangeCollector(jobs,16*1048576);
@@ -193,7 +210,8 @@ async function buildQuick(input,excluded=[]){
     for(const group of groups){
       const p=seg.parts[group];if(!p)continue;
       const dir=loadCompactDirectory(idx,p,data);
-      if(pairs&&!skip.has(group))dictionaryPairs(idx,seg,p,dir,pairs,width);
+      const dest=skip.has(group)?home:pairs;
+      if(dest)dictionaryPairs(idx,seg,p,dir,dest,width);
       // Drop lower-ranked words first under pressure. Never persist a
       // partially populated word even when a later group exceeds budget.
       while(terms.length&&stored>budget*2)stored-=terms.pop().size;
@@ -211,14 +229,25 @@ async function buildQuick(input,excluded=[]){
     }
     if(bins){
       for(let i=0;i<100;i++)bins[i].set(pairs.subarray(i*width,(i+1)*width),offset);
+      if(homes)for(let i=0;i<100;i++)homes[i].set(home.subarray(i*width,(i+1)*width),offset);
       offset+=width;
     }
     idx.packed=null;await waitTick();
   }
   if(bins)for(let i=0;i<100;i++){
     const raw=new Uint8Array(bins[i].buffer);
-    const [bytes]=compactBytes(raw);
-    write(String(i).padStart(2,'0'),bytes,{numeric:true});bins[i]=null;
+    let [bytes]=compactBytes(raw),address=0;
+    if(homes){
+      const [extra]=compactBytes(new Uint8Array(homes[i].buffer));
+      homes[i]=null;
+      // Only accept cheap pages. Reserve full space for remaining pairs.
+      if(extra.length<=Math.min(131072,raw.length/8)&&size+bytes.length+extra.length+(99-i)*raw.length<=cap){
+        const both=new Uint8Array(bytes.length+extra.length);
+        both.set(bytes);both.set(extra,bytes.length);
+        address=extra.length;bytes=both;
+      }
+    }
+    write(String(i).padStart(2,'0'),bytes,{numeric:true,address:address||undefined});bins[i]=null;
     if(!(i&7))await waitTick();
   }
   const hints=JSON.stringify(places).length<524288?places:null;
@@ -232,20 +261,21 @@ async function buildQuick(input,excluded=[]){
     for(const chunk of chunks){data.set(chunk,pos);pos+=chunk.length}
     if(write(text,data,{rows}))remaining-=n;
   }
-  const doc=idxEncoder.encode(JSON.stringify({version:1,format:3,hints,skip:[...skip],source:file.name,identity:meta.identity,blocks}));
+  const doc=idxEncoder.encode(JSON.stringify({version:1,format:split?4:3,replay,hints,skip:[...skip],source:file.name,identity:meta.identity,blocks}));
   checkIndex(doc.length+16<=2*1048576);
   const tail=new DataView(new ArrayBuffer(16));
   tail.setUint32(0,doc.length,true);tail.setUint32(4,indexCheck(doc),true);
   const body=new Blob([indexMagic,...parts,doc,tail.buffer.slice(0,8),indexMagic]);
+  if(previous&&body.size>=previous)return postMessage({tag:'quickKept',name:file.name});
   const res=await fetch(file.localBase+'quick?i='+file.slot,{method:'POST',body,headers:{'X-Index':'agron-v10'}});
   checkIndex(res.ok);
-  postMessage({tag:'quickDone',name:file.name,quick:await res.json()});
+  postMessage({tag:'quickDone',name:file.name,pairBytes:split?stride*400:0,quick:await res.json()});
 }
 function quickDirectory(idx,record){
   const file=asFile({...record,localBase:idx.file.localBase});
   checkIndex(file.size>=24&&file.size<=quickLimit&&file.size<=(idx.meta.sourceSize||idx.file.size)/2);
   const {meta,end}=indexHeader(file);
-  checkIndex(meta.version===1&&meta.format===3&&Array.isArray(meta.skip)&&meta.skip.every(Number.isInteger)&&meta.identity===idx.meta.identity&&(meta.source===idx.file.name||idx.meta.origin&&meta.source===idx.meta.origin)&&
+  checkIndex(meta.version===1&&(meta.format===3||meta.format===4)&&Array.isArray(meta.skip)&&meta.skip.every(Number.isInteger)&&meta.identity===idx.meta.identity&&(meta.source===idx.file.name||idx.meta.origin&&meta.source===idx.meta.origin)&&
     Array.isArray(meta.blocks)&&meta.blocks.length<=196);
   const map=new Map();
   let pos=8;
@@ -267,7 +297,9 @@ function quickDirectory(idx,record){
     for(const [k,row] of meta.hints.entries())for(const [j,hint] of row.entries())
       segs[k].digits[j].places=hint;
   }
-  return {file,map,skip:new Set(meta.skip)};
+  const split=meta.format===4&&meta.blocks.some(p=>p.numeric);
+  if(split)checkIndex(Array.isArray(meta.replay)&&meta.replay.length===idx.meta.segments.length);
+  return {file,map,skip:new Set(meta.skip),split,upgrade:meta.format===3&&meta.blocks.some(p=>p.numeric)};
 }
 function quickData(idx,p,input){
   const cached=idx.cache.get(p);
@@ -278,13 +310,29 @@ function quickData(idx,p,input){
   let at=0;
   if(p.numeric){
     const n=segments.reduce((sum,s)=>sum+Math.ceil(s.n/32),0);
-    checkIndex(n*400<=quickLimit&&bytes.length<=n*4);
-    const data=bytes.length===n*4?bytes:unpackBytes(bytes,n*4);
+    const extra=p.address||0,len=bytes.length-extra;
+    checkIndex(n*400<=quickLimit&&Number.isInteger(extra)&&extra>=0&&extra<=131072&&
+      (!extra||idx.quick.split)&&len>0&&len<=n*4);
+    const home=extra?unpackBytes(bytes.subarray(len),n*4):null;
+    if(home)dirs.home=new Map();
+    const data=len===n*4?bytes.slice(0,len):unpackBytes(bytes.subarray(0,len),n*4);
+    if(idx.quick.split){
+      // A partial page is never a result. Fail over to the regular index
+      // if the native cache is unavailable or still preparing this table.
+      const x=new XMLHttpRequest();
+      x.open('GET',idx.file.localBase+'pairs?i='+idx.quick.file.slot+'&k='+p.key,false);
+      x.responseType='arraybuffer';x.send();
+      checkIndex(x.status===200&&x.response?.byteLength===data.length);
+      requestedBytes+=data.length;
+      const d=new Uint32Array(data.buffer,data.byteOffset,n),bits=new Uint32Array(x.response);
+      for(let i=0;i<n;i++)d[i]|=bits[i];
+    }
     for(const seg of segments){
       const len=Math.ceil(seg.n/32);
+      if(home)dirs.home.set(seg,new Uint32Array(home.buffer,at,len));
       dirs.set(seg,new Uint32Array(data.buffer,data.byteOffset+at,len));at+=len*4;
     }
-    return keepDirectory(idx,p,{dirs,weight:data.byteLength+segments.length*128}).dirs;
+    return keepDirectory(idx,p,{dirs,weight:data.byteLength+(home?.byteLength||0)+segments.length*128}).dirs;
   }
   let used=0;
   for(const [k,group,len] of p.rows){
@@ -334,13 +382,20 @@ function quickPlan(idx,plan){
     if(!loaded.has(p)){
       if(loaded.size>=3)continue;
       try{loaded.set(p,quickData(idx,p))}
-      catch{idx.quick.map.delete(text);continue}
+      catch{if(!p.numeric||!idx.quick.split)idx.quick.map.delete(text);continue}
     }
     const dirs=loaded.get(p);
     if(p.numeric){
       const skip=idx.quick.skip;
       if(!skip.size)q.quickMask=seg=>dirs.get(seg).slice();
-      else{
+      else if(dirs.home&&(!q.hidden||q.hidden.skip.size===skip.size)){
+        q.quickMask=seg=>{
+          const mask=dirs.get(seg).slice(),home=dirs.home.get(seg);
+          if(q.hidden?.blocked)mergeVisible(mask,home,seg,q.hidden.blocked);
+          else for(let i=0;i<mask.length;i++)mask[i]|=home[i];
+          return mask;
+        };
+      }else{
         q.quickPair=dirs;q.quickSkip=skip;
         q.groups=quickGroups(idx.meta).filter(id=>skip.has(id));
       }

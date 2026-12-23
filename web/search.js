@@ -509,7 +509,7 @@ async function search(msg,token){
 }
 async function process(msg,token){
   if(msg.op==='buildSlim')return buildSlim(msg.file);
-  if(msg.op==='buildQuick')return buildQuick(msg.file,msg.skip);
+  if(msg.op==='buildQuick')return buildQuick(msg.file,msg.skip,msg.previous,msg.available);
   if(msg.op==='attachQuick'){
     for(const t of collections){
       const idx=t.indexFile;

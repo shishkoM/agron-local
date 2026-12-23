@@ -44,8 +44,9 @@ const triedQuick=new Set();
 function queueQuick(){
   clearTimeout(quickTimer);
   if(!portableMode||quickJob||demo||!executor)return;
-  const accel=dbs.find(t=>t.accelerated?.build&&!triedQuick.has(t.accelerated.name));
-  const target=accel||dbs.find(t=>t.accelerated?.slim&&!triedQuick.has('slim:'+t.accelerated.name));
+  const primary=dbs.find(t=>t.accelerated?.slim&&!triedQuick.has('slim:'+t.accelerated.name));
+  const target=primary||dbs.find(t=>t.accelerated?.build&&!triedQuick.has(t.accelerated.name));
+  const accel=!primary;
   if(!target)return;
   quickTimer=setTimeout(()=>{
     if(waiting||pending||editing||autoJob||indexJob||peopleJob?.worker){queueQuick();return}
@@ -54,29 +55,41 @@ function queueQuick(){
     triedQuick.add(accel?live.name:'slim:'+live.name);
     try{
       const w=quickJob=makeWorker();
-      const stop=()=>{
+      w.compacting=!accel;
+      w.targetTable=target;
+      refreshStorageStatus();
+      const stop=failed=>{
         w.terminate();
-        if(quickJob===w){quickJob=null;queueQuick()}
+        if(quickJob!==w)return;
+        if(failed)live[accel?'quickFailed':'slimFailed']=true;
+        quickJob=null;
+        refreshStorageStatus();queueQuick();
       };
-      w.onerror=stop;
+      w.onerror=()=>stop(true);
       w.onmessage=({data:d})=>{
         if(d.tag==='slimDone'&&d.name===live.name){
           live.slim=null;
           if(d.item){notePacked(d.item);live.saved=live.size-d.item.size}
-        }
-        if(d.tag==='quickDone'&&d.name===live.name){
-          live.build=null;live.quickSize=d.quick.size;
+          else live.unchanged=true;
+        }else if(d.tag==='quickKept'&&d.name===live.name){
+          live.build=null;live.kept=true;
+        }else if(d.tag==='quickDone'&&d.name===live.name){
+          live.build=null;live.quickSize=d.quick.size;live.pairBytes=d.pairBytes;
           post({...d,op:'attachQuick'});
-        }
-        stop();
+        }else return stop(true);
+        stop(false);
       };
       if(!accel){
-        w.compacting=true;
         w.postMessage({op:'buildSlim',file:live.slim});return;
       }
       const map=maps[dbs.indexOf(target)];
-      w.postMessage({op:'buildQuick',file:live.build,skip:residenceFields.map(k=>map[k]).filter(Number.isInteger)});
-    }catch{quickJob?.terminate();quickJob=null;queueQuick()}
+      const available=dbs.reduce((room,t)=>room-(t.accelerated?.pairBytes||0),256*1048576);
+      w.postMessage({op:'buildQuick',file:live.build,previous:live.quickSize,available,
+        skip:residenceFields.map(k=>map[k]).filter(Number.isInteger)});
+    }catch{
+      live[accel?'quickFailed':'slimFailed']=true;
+      quickJob?.terminate();quickJob=null;refreshStorageStatus();queueQuick();
+    }
   },2500);
 }
 function stopAutomatic(clear=false){
@@ -232,6 +245,11 @@ function automaticMessage(){
     const step=j.phase==='lookup'?'בודק אינדקס':j.phase==='build'?'מכין אינדקס ברקע':j.phase==='save'?'שומר אינדקס':'מפעיל אינדקס';
     return step+suffix+' · '+(dbs[s]?.label||j.label)+detail+' · אפשר לחפש כעת';
   }
+  if(quickJob&&items.includes(quickJob.targetTable)){
+    const step=quickJob.compacting?'דוחס את האינדקס הראשי':quickJob.targetTable.accelerated?.quickSize?'מקטין את אינדקס העזר':'מכין אינדקס עזר';
+    return step+' · '+quickJob.targetTable.label+' · אפשר להמשיך לחפש';
+  }
+  if(items.some(t=>t.accelerated?.saved))return 'האינדקס הראשי נדחס. המקום יתפנה בפתיחה הבאה.';
   if(items.some(t=>autoFailures.has(autoKey(t))))return 'הכנת חלק מהאינדקסים נכשלה. החיפוש במקורות אלה ימשיך בסריקה.';
   if(items.some(t=>t.accelerated?.automatic&&!t.accelerated.persistent))return 'אינדקס זמני פעיל. השמירה לא הצליחה ולכן האינדקס ייבנה שוב בפתיחה הבאה.';
   if(!items.some(t=>t.accelerated?.automatic))return '';

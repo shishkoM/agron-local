@@ -1630,12 +1630,16 @@ test('all 100 digit pairs preserve separators, leading zeroes, ID sentinels, dup
     digits.push({at:bytes.length,plain:b.length,len:b.length,width:3,column,crc:db.indexCheck(b)});
     bytes.push(...b);
   }
+  const alias=new Uint8Array(n*2).fill(55);
+  digits.push({at:bytes.length,plain:alias.length,len:alias.length,width:2,column:'phone',crc:db.indexCheck(alias)});
+  bytes.push(...alias);
   const codes=['0175','123','001','2356','8','998','10'];
   const b=new Uint8Array(Float64Array.from(codes,(v,i)=>Number('1'+v)*vm.runInContext('idStride',db)+i).buffer);
   const seg={n,digits,numbers:[{at:bytes.length,len:b.length,crc:db.indexCheck(b)}]};
   bytes.push(...b);
   const idx={file:{bytes:Uint8Array.from(bytes)}};
-  const bits=db.quickDigits(idx,seg,new Set([1]));
+  const hints=[],bits=db.quickDigits(idx,seg,new Set([1]),hints);
+  assert.deepEqual(Array.from(hints[2]),[128,128]);
   const names=['x22','21 20','abab','0033','3-2'],rows=[0,1,0,4,3,1,2];
   db.dictionaryPairs(idx,seg,{vector:true},{names,codes:rows},bits,1);
   for(let i=0;i<100;i++){
@@ -1798,4 +1802,55 @@ test('repacked managed segments reopen with the original source binding and inta
   assert.equal(db.possibleDigits(hints[0],'05'),true);
   after.bytes[part.at]^=1;
   assert.throws(()=>db.quickDigits(idx,seg,new Set(),[],false));
+});
+
+test('partial pair pages require native completion, preserve visibility and retry on a later query',()=>{
+  const db=quickContext(),seg={start:0,n:6,parts:{}};
+  const extra=db.deflateSync(Uint8Array.of(12,0,0,0));
+  const bytes=Uint8Array.of(1,0,0,0,...extra);
+  const p={key:'12',at:0,len:bytes.length,address:extra.length,numeric:true,crc:db.indexCheck(bytes)};
+  const idx={file:{localBase:'http://local/'},meta:{segments:[seg],ids:[]},cache:new Map(),used:0,
+    quick:{split:true,map:new Map([['12',p]]),file:{slot:3,bytes,size:bytes.length},skip:new Set([3,4])}};
+  let ok=false;
+  db.requestedBytes=0;
+  db.XMLHttpRequest=class{
+    open(method,path,async){assert.deepEqual([method,path,async],['GET','http://local/pairs?i=3&k=12',false])}
+    send(){this.status=ok?200:503;this.response=Uint32Array.of(2).buffer}
+  };
+  const run=skip=>{
+    const q={raw:'12',free:true,hidden:skip?{skip:new Set(skip),blocked:Uint32Array.of(4)}:null};
+    db.quickPlan(idx,{required:[q],tests:[],numeric:true,digitTerms:[q]});
+    return q;
+  };
+  assert.equal(run().quickMask,undefined);
+  assert.equal(idx.cache.size,0);
+  assert.equal(idx.quick.map.size,1);
+  ok=true;
+  assert.equal(run().quickMask(seg)[0],15);
+  assert.equal(run([3,4]).quickMask(seg)[0],11);
+  assert.equal(run([3]).quickMask,undefined);
+  assert.ok(run([3]).quickPair);
+  assert.equal(run([5]).quickPair,undefined);
+  idx.cache.clear();bytes[0]^=1;
+  assert.equal(run().quickMask,undefined);
+});
+test('background maintenance repacks the primary companion first and updates the existing status',()=>{
+  const table={label:'table',accelerated:{name:'old',size:550,slim:{},build:{},quickSize:300}};
+  const jobs=[],events=[],timers=[];
+  const db=vm.createContext({document:{documentElement:{dataset:{portable:'1'}}},
+    location:{hostname:'127.0.0.1',protocol:'http:',href:'http://127.0.0.1/x/'},URL,
+    dbs:[table],maps:[{}],executor:{},demo:false,waiting:false,pending:null,editing:false,indexJob:null,peopleJob:null,
+    setTimeout:f=>timers.push(f),clearTimeout(){},makeWorker:()=>({terminate(){},postMessage(m){jobs.push([m.op,this])}}),
+    loadViewPrefs:async()=>{},fetch:async()=>({ok:true,json:async()=>[]}),load(){},post(){},notePacked(){},refreshStorageStatus(){events.push('updated')}});
+  vm.runInContext(read('web/common.js')+'\n'+read('web/auto-ui.js'),db);
+  db.queueQuick();timers.shift()();
+  assert.equal(jobs[0][0],'buildSlim');
+  jobs[0][1].onmessage({data:{tag:'slimDone',name:'old',item:{size:320}}});
+  assert.equal(table.accelerated.saved,230);
+  timers.shift()();
+  assert.equal(jobs[1][0],'buildQuick');
+  jobs[1][1].onmessage({data:{tag:'quickDone',name:'old',quick:{size:40}}});
+  assert.equal(table.accelerated.quickSize,40);
+  assert.equal(timers.length,0);
+  assert.equal(events.length,4);
 });

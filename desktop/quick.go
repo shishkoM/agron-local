@@ -26,21 +26,11 @@ func fitsQuickBudget(src entry, size int64) bool {
 	if err != nil || !os.SameFile(current, src.info) || current.Size() < src.offset+src.Size {
 		return false
 	}
-	var tail [16]byte
-	end := src.offset + src.Size - 16
-	if _, err = f.ReadAt(tail[:], end); err != nil || string(tail[8:]) != "AGLOCAL8" {
-		return false
-	}
-	n := int64(binary.LittleEndian.Uint32(tail[:4]))
-	if n < 1 || n > 128<<20 || n > src.Size-24 {
-		return false
-	}
-	data := make([]byte, n)
 	var meta struct {
 		Version    int
 		SourceSize int64
 	}
-	if _, err = f.ReadAt(data, end-n); err != nil || crc32.ChecksumIEEE(data) != binary.LittleEndian.Uint32(tail[4:]) || json.Unmarshal(data, &meta) != nil {
+	if !pairHeader(io.NewSectionReader(f, src.offset, src.Size), src.Size, 128<<20, &meta) {
 		return false
 	}
 	return meta.Version == 5 && size <= meta.SourceSize/2
@@ -113,5 +103,7 @@ func (l *local) saveQuick(r *http.Request) (entry, error) {
 	q := entry{Name: src.quickName, Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), folder: dir, info: i}
 	l.files = append(l.files, q)
 	l.files[src.Slot].Quick = &q
+	src.Quick = &q
+	go l.primePairs(src)
 	return q, nil
 }
