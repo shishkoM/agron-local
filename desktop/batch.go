@@ -1,6 +1,7 @@
 package main
 
 import (
+"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,11 +11,13 @@ import (
 )
 
 func (q wordCondition) valid() bool {
-	if q.Edge=="blank" || q.Edge=="missing" {return q.Text=="" && !q.Integer && !q.Digits && len(q.Groups)<=96 && len(q.Skip)==0}
- if q.Text == "" || len(q.Text) > 256 || strings.IndexByte(q.Text, 0) >= 0 || len(q.Groups) > 96 || len(q.Skip) > 32 {
+	if q.Edge == "blank" || q.Edge == "missing" {
+		return q.Text == "" && !q.Integer && !q.Digits && len(q.Groups) <= 96 && len(q.Skip) == 0
+	}
+	if q.Text == "" || len(q.Text) > 256 || strings.IndexByte(q.Text, 0) >= 0 || len(q.Groups) > 96 || len(q.Skip) > 32 {
 		return false
 	}
-	if q.Digits || q.Integer || q.Field!=nil {
+	if q.Digits || q.Integer || q.Field != nil {
 		if len(q.Text) > 12 {
 			return false
 		}
@@ -24,29 +27,40 @@ func (q wordCondition) valid() bool {
 			}
 		}
 	}
-	return q.Edge=="prefix" && q.Field!=nil || q.Edge == "" || q.Edge == "start" || q.Edge == "end"
+	return q.Edge == "prefix" && q.Field != nil || q.Edge == "" || q.Edge == "start" || q.Edge == "end"
 }
 func (s *numericSegment) apply(q *lookup, mask, home []byte) bool {
-	if q.Field!=nil {
-  if !s.ok || *q.Field<0 {return false}
-  if q.Age!=nil {
-   for _,c:=range s.days {
-    if c.field==*q.Field && c.rows==nil {c.ages(*q.Age,mask);return true}
-   }
-  }else{
-   for _,c:=range s.columns {
-    if c.field==*q.Field && c.dense {
-     if q.Edge!="blank" {
-      if q.Exact||q.Edge=="prefix"{c.anchored(s.n,q.Text,q.Exact,mask)}else{c.scan(s.n,q.Text,mask)}
-     }
-     for j:=s.n;j<len(mask)*8;j++ {mask[j>>3]&= ^byte(1<<(j&7))}
-     return true
-    }
-   }
-  }
-  return false
- }
- for _, id := range q.Groups {
+	if q.Field != nil {
+		if !s.ok || *q.Field < 0 {
+			return false
+		}
+		if q.Age != nil {
+			for _, c := range s.days {
+				if c.field == *q.Field && c.rows == nil {
+					c.ages(*q.Age, mask)
+					return true
+				}
+			}
+		} else {
+			for _, c := range s.columns {
+				if c.field == *q.Field && c.dense {
+					if q.Edge != "blank" {
+						if q.Exact || q.Edge == "prefix" {
+							c.anchored(s.n, q.Text, q.Exact, mask)
+						} else {
+							c.scan(s.n, q.Text, mask)
+						}
+					}
+					for j := s.n; j < len(mask)*8; j++ {
+						mask[j>>3] &= ^byte(1 << (j & 7))
+					}
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, id := range q.Groups {
 		f, ok := s.fields[id]
 		if !ok {
 			if s.expected[id] {
@@ -123,7 +137,11 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 		fail()
 		return
 	}
-	buf := make([]byte, length)
+	var work []byte
+ select {case work=<-batchBuffers: default:}
+ if cap(work)<2*length {work=make([]byte,2*length)}else{work=work[:2*length];clear(work[:length])}
+ defer func(){if cap(work)<=4<<20 {select{case batchBuffers<-work:default:}}}()
+ buf:=work[:length]
 	out := buf
 	for _, s := range parts {
 		select {
@@ -154,7 +172,43 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 		}
 		<-pairWorkers
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
+	if length>=128 {
+  if sparse:=sparseWords(buf,work[length:]);sparse!=nil{
+   w.Header().Set("X-Mask","sparse")
+   buf=sparse;length=len(buf)
+  }
+ }
+ w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(length))
 	w.Write(buf)
+}
+
+// Two bounded workspaces are sufficient for the normal request pipeline.
+// Sparse frames contain one bitmap per 32 words, then only the nonzero
+// words in ascending order. A dense result travels unmodified.
+var batchBuffers=make(chan []byte,2)
+func sparseWords(src,dst []byte) []byte{
+ size:=len(src)
+ if size%4!=0 || len(dst)<size {return nil}
+ j:=0
+ for i:=0;i<size; {
+  head:=j
+  j+=4
+  if j>=size{return nil}
+  var flags uint32
+  end:=min(i+128,size)
+  for bit:=uint32(1);i<end;bit<<=1{
+   v:=binary.LittleEndian.Uint32(src[i:])
+   i+=4
+   if v!=0 {
+    if j+4>=size{return nil}
+    flags|=bit
+    binary.LittleEndian.PutUint32(dst[j:],v)
+    j+=4
+   }
+  }
+  binary.LittleEndian.PutUint32(dst[head:],flags)
+ }
+ if j>=size-size/8{return nil}
+ return dst[:j]
 }

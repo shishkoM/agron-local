@@ -230,12 +230,12 @@ func (c *wordCatalog) readFields(r io.ReaderAt, s pairSegment, lists map[int]*li
 }
 
 type wordCondition struct {
-	Text                 string
-	Edge                 string
-	Groups, Skip         []int
+	Text                          string
+	Edge                          string
+	Groups, Skip                  []int
 	Digits, Phone, Exact, Integer bool
- Field *int
- Age *ageFilter
+	Field                         *int
+	Age                           *ageFilter
 }
 type lookup struct {
 	wordCondition
@@ -277,21 +277,29 @@ func (w *wordData) hits(q *lookup, emit func(int)) {
 		return
 	}
 	// Numeric-only dictionaries accept zero-padded forms of the same
- // house or booth number. Other alphabets stay with the existing matcher.
- if q.Integer || q.Edge=="blank" || q.Edge=="missing" {
-  for pos,id:=0,0;pos<len(w.labels);id++ {
-   n:=bytes.IndexByte(w.labels[pos:],0)
-   if n<0{return}
-   key:=w.labels[pos:pos+n]
-   pos+=n+1
-   if q.Integer {
-    for len(key)>1 && key[0]=='0' {key=key[1:]}
-    if string(key)==q.Text {emit(id)}
-   } else if len(key)==0 || q.Edge=="missing" && len(bytes.Trim(key," "))==0 {emit(id)}
-  }
-  return
- }
- needle := []byte(q.Text)
+	// house or booth number. Other alphabets stay with the existing matcher.
+	if q.Integer || q.Edge == "blank" || q.Edge == "missing" {
+		for pos, id := 0, 0; pos < len(w.labels); id++ {
+			n := bytes.IndexByte(w.labels[pos:], 0)
+			if n < 0 {
+				return
+			}
+			key := w.labels[pos : pos+n]
+			pos += n + 1
+			if q.Integer {
+				for len(key) > 1 && key[0] == '0' {
+					key = key[1:]
+				}
+				if string(key) == q.Text {
+					emit(id)
+				}
+			} else if len(key) == 0 || q.Edge == "missing" && len(bytes.Trim(key, " ")) == 0 {
+				emit(id)
+			}
+		}
+		return
+	}
+	needle := []byte(q.Text)
 	if len(needle) == 0 {
 		return
 	}

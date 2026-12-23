@@ -319,7 +319,9 @@ async function initialNameHits(sources,words,active,show,scanned){
   }
   let winner;
   async function probe(queue){
-    for(const {t,seg} of queue){
+    // The native full pass is already active. Probe only the two ends
+    // of each source instead of serially searching the entire table twice.
+    for(const {t,seg} of local?queue.slice(0,2*sourcesWithNames.length):queue){
       if(winner||!active()||!local&&numberPool!==pool||performance.now()>=until)return;
       const {s,idx,groups,keys}=t;
       let masks;

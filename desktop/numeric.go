@@ -1,7 +1,7 @@
 package main
 
 import (
-"bytes"
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,11 +17,12 @@ import (
 // of per-query hits. Each byte is two decimal digits, low pairs first. F is
 // a missing digit, so a match cannot cross a blank or a number boundary.
 type numericColumn struct {
-	field int
- dense,raw bool
- fixed []byte
- width int
-	bytes []byte
+	field      int
+	dense, raw bool
+	fixed []byte
+ present []byte
+	width      int
+	bytes      []byte
 }
 type numericSegment struct {
 	fields    map[int]wordField
@@ -77,11 +78,11 @@ func (s *numericSegment) addShortColumn(d pairBlock, b []byte, n int) bool {
 		return false
 	}
 	dst := s.newColumn(field, (d.Width+1)/2, n)
-	c:=&s.columns[len(s.columns)-1]
- c.dense=bytes.IndexByte(b[:n],0)<0
- c.raw=true
- c.width=d.Width
- for plane := 0; plane < d.Width; plane++ {
+	c := &s.columns[len(s.columns)-1]
+	c.dense = bytes.IndexByte(b[:n], 0) < 0
+	c.raw = true
+	c.width = d.Width
+	for plane := 0; plane < d.Width; plane++ {
 		at := plane / 2 * n
 		shift := 4 * (plane % 2)
 		for i, c := range b[(d.Width-1-plane)*n : (d.Width-plane)*n] {
@@ -126,7 +127,7 @@ func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
 	width := (d.Width + 1) / 2
 	dst := s.newColumn(field, width, n)
 	s.columns[len(s.columns)-1].width = d.Width
- s.columns[len(s.columns)-1].dense=count==n
+	s.columns[len(s.columns)-1].dense = count == n
 	values := b[offset:]
 	used := 0
 	for i := 0; i < n; i++ {
@@ -231,7 +232,10 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 				if count < 1 || count > int64(seg.N) {
 					return false
 				}
-				bytes+=count;if d.Decimal[1]>8{bytes+=count}
+				bytes += count
+				if d.Decimal[1] > 8 {
+					bytes += count
+				}
 				if count < int64(seg.N) {
 					bytes += 4 * count
 				}
@@ -274,9 +278,11 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 			p := t.byStart[seg.Start]
 			p.ok = seg.decode(r, nil, nil, p)
 			if p.ok {
-     for i:=range p.columns {p.columns[i].shrink(p.n)}
-    }else{
-     p.columns = nil
+				for i := range p.columns {
+					p.columns[i].shrink(p.n)
+				}
+			} else {
+				p.columns = nil
 			}
 			close(p.done)
 			if p.listReady != nil {
@@ -372,55 +378,94 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 	w.Write(out)
 }
 
-func (c numericColumn) anchored(n int,text string,exact bool,mask []byte){
- if len(text)>c.width || exact && !c.raw && len(text)!=c.width {return}
- // The variable-length columns are left aligned and padded on the right.
- var q [16]byte
- for i:=0;i<len(text);i++ {
-  k:=c.width-1-i; shift:=4*(k&1)
-  q[k/2]|=(text[i]-48)<<shift; q[8+k/2]|=15<<shift
- }
- if exact && len(text)<c.width{
-  k:=c.width-1-len(text);shift:=4*(k&1)
-  q[k/2]|=15<<shift;q[8+k/2]|=15<<shift
- }
- c.project(0,n,&q,(c.width+1)/2,mask)
+func (c numericColumn) anchored(n int, text string, exact bool, mask []byte) {
+	if len(text) > c.width || exact && !c.raw && len(text) != c.width {
+		return
+	}
+	// The variable-length columns are left aligned and padded on the right.
+	var q [16]byte
+	for i := 0; i < len(text); i++ {
+		k := c.width - 1 - i
+		shift := 4 * (k & 1)
+		q[k/2] |= (text[i] - 48) << shift
+		q[8+k/2] |= 15 << shift
+	}
+	if exact && len(text) < c.width {
+		k := c.width - 1 - len(text)
+		shift := 4 * (k & 1)
+		q[k/2] |= 15 << shift
+		q[8+k/2] |= 15 << shift
+	}
+	c.project(0, n, &q, (c.width+1)/2, mask)
 }
+
 // If every row has the same high pair (including padding), keep one
 // copy. Check these constants once per pattern, outside the SIMD loop.
-func (c *numericColumn) shrink(n int){
- if n<4096{return}
- planes:=(len(c.bytes)-16)/n
- k:=planes
- for k>0 {
+func (c *numericColumn) shrink(n int) {
+	if n < 4096 {
+		return
+	}
+	planes := (len(c.bytes) - 16) / n
+	k := planes
+	for k > 0 {
+		block := c.bytes[(k-1)*n : k*n]
+		if block[0] != block[n-1] || bytes.Count(block, block[:1]) != n {
+			break
+		}
+		k--
+	}
+	// A partially populated numeric column often has just two high
+ // bytes: one value on every populated row and FF for every gap.
+ // Keep its population bitmap, and leave the variable low planes intact.
+ // Variable-width, right-padded short text has different null semantics.
+ if !c.raw && !c.dense && k>0 {
   block:=c.bytes[(k-1)*n:k*n]
-  if block[0]!=block[n-1] || bytes.Count(block,block[:1])!=n {break}
-  k--
+  value:=byte(255)
+  ok:=true
+  for i,v:=range block {
+   if v==255 { if c.bytes[i]!=255 {ok=false;break};continue }
+   if value==255 {value=v}
+   if v!=value || c.bytes[i]==255 {ok=false;break}
+  }
+  if ok && value!=255 {
+   c.present=make([]byte,(n+7)/8)
+   for i,v:=range block{if v!=255 {c.present[i>>3]|=1<<(i&7)}}
+   block[0]=value
+   k--
+  }
  }
  if k==planes{return}
- c.fixed=make([]byte,planes-k)
- for i:=range c.fixed {c.fixed[i]=c.bytes[(k+i)*n]}
- data:=make([]byte,k*n+16)
- copy(data,c.bytes[:k*n])
- c.bytes=data
+	c.fixed = make([]byte, planes-k)
+	for i := range c.fixed {
+		c.fixed[i] = c.bytes[(k+i)*n]
+	}
+	data := make([]byte, k*n+16)
+	copy(data, c.bytes[:k*n])
+	c.bytes = data
 }
-func(c numericColumn) project(col,n int,q *[16]byte,length int,mask []byte){
- planes:=(len(c.bytes)-16)/n
- for length>0 && col+length>planes{
-  length--
-  if c.fixed[col+length-planes]&q[8+length]!=q[length]{return}
- }
- if length==0{
-  for i:=range mask {mask[i]=255}
-  return
- }
- matchBCD(&c.bytes[col*n],n,q,length,&mask[0])
+func (c numericColumn) project(col, n int, q *[16]byte, length int, mask []byte) {
+	planes := (len(c.bytes) - 16) / n
+	for length > 0 && col+length > planes {
+		length--
+		if c.fixed[col+length-planes]&q[8+length] != q[length] {
+			return
+		}
+	}
+	if length == 0 {
+		if c.present!=nil {
+   for i,b:=range c.present {mask[i]|=b}
+  }else{
+   for i:=range mask { mask[i]=255 }
+  }
+		return
+	}
+	matchBCD(&c.bytes[col*n], n, q, length, &mask[0])
 }
 func scanNumber(b []byte, n int, text string, mask []byte) {
-	numericColumn{bytes:b}.scan(n,text,mask)
+	numericColumn{bytes: b}.scan(n, text, mask)
 }
-func(c numericColumn) scan(n int,text string,mask []byte){
- width:=(len(c.bytes)-16)/n+len(c.fixed)
+func (c numericColumn) scan(n int, text string, mask []byte) {
+	width := (len(c.bytes)-16)/n + len(c.fixed)
 	for parity := 0; parity < 2; parity++ {
 		var q [16]byte
 		length := (len(text) + parity + 1) / 2
@@ -433,7 +478,7 @@ func(c numericColumn) scan(n int,text string,mask []byte){
 			q[8+at] |= 15 << shift
 		}
 		for col := 0; col+length <= width; col++ {
-			c.project(col,n,&q,length,mask)
+			c.project(col, n, &q, length, mask)
 		}
 	}
 }
@@ -451,9 +496,9 @@ func (seg *numericSegment) scanDigits(q digitRequest, text string, mask, hidden 
 			}
 		}
 		if !skip {
-			col.scan(seg.n,text,mask)
+			col.scan(seg.n, text, mask)
 		} else if hidden != nil {
-			col.scan(seg.n,text,hidden)
+			col.scan(seg.n, text, hidden)
 		}
 	}
 	if !q.Phone {

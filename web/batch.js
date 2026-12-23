@@ -62,6 +62,21 @@ function batchTerms(idx,plan){
   if(terms.length&&terms.length<=8)return terms;
 }
 
+function unpackBatch(data,n){
+  if(data.byteLength>=n||data.byteLength%4||n%4)throw Error('invalid batch');
+  const input=new Uint32Array(data),out=new Uint32Array(n/4);
+  let at=0;
+  for(let pos=0;pos<out.length;pos+=32){
+    if(at===input.length)throw Error('incomplete batch');
+    for(let b=input[at++];b;b&=b-1){
+      const dest=pos+31-Math.clz32(b&-b);
+      if(dest>=out.length||at===input.length)throw Error('invalid sparse word');
+      out[dest]=input[at++];
+    }
+  }
+  if(at!==input.length)throw Error('trailing data');
+  return out.buffer;
+}
 async function readBatch(idx,segments,queries,controller){
   const stride=queries.reduce((n,q)=>n+1+Number(!!q.skip?.length),0);
   const n=segments.reduce((sum,seg)=>sum+4*Math.ceil(seg.n/32)*stride,0);
@@ -70,8 +85,9 @@ async function readBatch(idx,segments,queries,controller){
     body:JSON.stringify({start:segments[0].start,count:segments.length,terms:queries})});
   if(!response.ok)throw Error('batch unavailable');
   const data=await response.arrayBuffer();
+  requestedBytes+=data.byteLength;
+  if(response.headers.get('X-Mask')==='sparse')return unpackBatch(data,n);
   if(data.byteLength!==n)throw Error('incomplete batch');
-  requestedBytes+=n;
   return data;
 }
 
