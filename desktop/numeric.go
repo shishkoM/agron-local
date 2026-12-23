@@ -19,8 +19,8 @@ import (
 type numericColumn struct {
 	field      int
 	dense, raw bool
-	fixed []byte
- present []byte
+	fixed      []byte
+	present    []byte
 	width      int
 	bytes      []byte
 }
@@ -415,26 +415,43 @@ func (c *numericColumn) shrink(n int) {
 		k--
 	}
 	// A partially populated numeric column often has just two high
- // bytes: one value on every populated row and FF for every gap.
- // Keep its population bitmap, and leave the variable low planes intact.
- // Variable-width, right-padded short text has different null semantics.
- if !c.raw && !c.dense && k>0 {
-  block:=c.bytes[(k-1)*n:k*n]
-  value:=byte(255)
-  ok:=true
-  for i,v:=range block {
-   if v==255 { if c.bytes[i]!=255 {ok=false;break};continue }
-   if value==255 {value=v}
-   if v!=value || c.bytes[i]==255 {ok=false;break}
-  }
-  if ok && value!=255 {
-   c.present=make([]byte,(n+7)/8)
-   for i,v:=range block{if v!=255 {c.present[i>>3]|=1<<(i&7)}}
-   block[0]=value
-   k--
-  }
- }
- if k==planes{return}
+	// bytes: one value on every populated row and FF for every gap.
+	// Keep its population bitmap, and leave the variable low planes intact.
+	// Variable-width, right-padded short text has different null semantics.
+	if !c.raw && !c.dense && k > 0 {
+		block := c.bytes[(k-1)*n : k*n]
+		value := byte(255)
+		ok := true
+		for i, v := range block {
+			if v == 255 {
+				if c.bytes[i] != 255 {
+					ok = false
+					break
+				}
+				continue
+			}
+			if value == 255 {
+				value = v
+			}
+			if v != value || c.bytes[i] == 255 {
+				ok = false
+				break
+			}
+		}
+		if ok && value != 255 {
+			c.present = make([]byte, (n+7)/8)
+			for i, v := range block {
+				if v != 255 {
+					c.present[i>>3] |= 1 << (i & 7)
+				}
+			}
+			block[0] = value
+			k--
+		}
+	}
+	if k == planes {
+		return
+	}
 	c.fixed = make([]byte, planes-k)
 	for i := range c.fixed {
 		c.fixed[i] = c.bytes[(k+i)*n]
@@ -452,11 +469,15 @@ func (c numericColumn) project(col, n int, q *[16]byte, length int, mask []byte)
 		}
 	}
 	if length == 0 {
-		if c.present!=nil {
-   for i,b:=range c.present {mask[i]|=b}
-  }else{
-   for i:=range mask { mask[i]=255 }
-  }
+		if c.present != nil {
+			for i, b := range c.present {
+				mask[i] |= b
+			}
+		} else {
+			for i := range mask {
+				mask[i] = 255
+			}
+		}
 		return
 	}
 	matchBCD(&c.bytes[col*n], n, q, length, &mask[0])

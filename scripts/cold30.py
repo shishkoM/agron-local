@@ -59,14 +59,24 @@ def measure(playwright, app, chromium, field, text, expected, typed, control=Fal
                     raise RuntimeError(f'Unexpected initial view: {layout}')
                 if idle:
                     page.wait_for_timeout(idle)
-                box = page.locator('#q' if field == 'all' else f'#dynamic [name={field}]')
+                if isinstance(field, tuple):
+                    # Set the other inputs without dispatching a partial search.
+                    # Fill the final field normally to include the real debounce.
+                    page.evaluate("""values => {
+                        for (const [name,value] of values)
+                            document.querySelector('#dynamic [name='+name+']').value=value;
+                    }""", list(zip(field[:-1], text[:-1])))
+                    last, value = field[-1], text[-1]
+                else:
+                    last, value = field, text
+                box = page.locator('#q' if last == 'all' else f'#dynamic [name={last}]')
                 if typed:
                     box.focus()
-                    for letter in text:
+                    for letter in value:
                         page.keyboard.insert_text(letter)
                         page.wait_for_timeout(70)
                 else:
-                    box.fill(text)
+                    box.fill(value)
                 page.wait_for_function('() => !waiting && inputStart===null && measurement?.end!=null')
                 result = page.evaluate('''() => {
                     const {first,end,capped,stats,ordered,sample} = measurement;
@@ -104,6 +114,7 @@ if __name__ == '__main__':
     parser.add_argument('--idle-ms', type=int, default=0, help='Optional time for background preparation')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--examples', action='store_true', help='Three free searches on sample30')
+    modes.add_argument('--combined', action='store_true', help='First search with two active fields')
     modes.add_argument('--matrix', action='store_true', help='Eight first searches including mixed and numeric terms')
     modes.add_argument('--mixed', action='store_true', help='Partial Hebrew terms with and without digits')
     modes.add_argument('--control', action='store_true', help='Same searches on phrases20.py')
@@ -121,6 +132,10 @@ if __name__ == '__main__':
     if args.matrix:
         cases += [('all', 'שמו 32', 26510), ('person', 'יעקב', 382295), ('all', '71245', 2743),
                   ('all', '55 62', 1969447), ('phone', '0501', 157826), ('all', 'יוסף יעקב', 54709)]
+    if args.combined:
+        cases = [(('city', 'house'), ('עיר', '3'), 135944),
+                 (('street', 'house'), ('יעקב', '13'), 259),
+                 (('first', 'last'), ('יעקב', 'יעקב'), 1026)]
     if args.mixed:
         cases = [('all', 'שמו 32', 26510), ('all', 'אבר 35', 38181), ('all', 'שמו', 72172)]
     if args.examples or args.control:

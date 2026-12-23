@@ -1910,3 +1910,41 @@ test('a short local list response uses the ordinary verified directory',async()=
   assert.equal(dir.checked,true);
   assert.equal(dir.pieces,undefined);
 });
+
+test('sparse batch masks keep word order and reject truncation or trailing words',()=>{
+  const db=vm.createContext({Uint32Array});
+  vm.runInContext(read('web/batch.js'),db);
+  const src=Uint32Array.of(0x80000001,42,2,1,3);
+  const got=new Uint32Array(db.unpackBatch(src.buffer,132));
+  assert.deepEqual([...got],[42,...Array(30).fill(0),2,3]);
+  for(const bad of [src.slice(0,4),Uint32Array.of(...src,1),Uint32Array.of(0,2,1),new Uint8Array(11)])
+    assert.throws(()=>db.unpackBatch(bad.buffer,132));
+});
+
+test('native integer predicates fall back on ranges and unsupported alphabets',()=>{
+  const db=vm.createContext({quickGroups:()=>[]});
+  vm.runInContext(read('web/batch.js'),db);
+  const idx={file:{localBase:'local/',nativeBatch:true},meta:{compact:2,lex:[{chars:'0123456789'}],segments:[{parts:{2:{lex:0}}}]}};
+  const plan={required:[],tests:[{special:'house',group:2,typed:'0007'}]};
+  assert.equal(db.batchTerms(idx,plan)[0].query.text,'7');
+  idx.meta.lex[0].chars+='-';
+  assert.equal(db.batchTerms(idx,plan),undefined);
+  idx.meta.lex[0].chars='0123456789';
+  plan.tests[0].typed='7א';
+  assert.equal(db.batchTerms(idx,plan),undefined);
+});
+
+test('a failed or incomplete batch leaves the regular planner in charge',async()=>{
+  for(const size of [0,3,8]){
+    const db=vm.createContext({quickGroups:()=>[],AbortController,Uint32Array,
+      fetch:async()=>({ok:!!size,headers:{get:()=>null},arrayBuffer:async()=>new ArrayBuffer(size)})});
+    vm.runInContext('let requestedBytes=0;'+read('web/batch.js'),db);
+    const idx={file:{localBase:'local/',nativeBatch:true},meta:{compact:2,lex:[{chars:'123'}],segments:[{n:4,start:0,parts:{2:{lex:0}}}]}};
+    const q={group:2,special:'booth',typed:'3'};
+    const task=db.localBatch(idx,{tests:[q],required:[]});
+    assert.equal(await task.prepare(0),false);
+    assert.equal(q.prepared,undefined);
+    task.close();
+    assert.equal(vm.runInContext('batchReads.size',db),0);
+  }
+});

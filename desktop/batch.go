@@ -1,7 +1,7 @@
 package main
 
 import (
-"encoding/binary"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -138,10 +138,25 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var work []byte
- select {case work=<-batchBuffers: default:}
- if cap(work)<2*length {work=make([]byte,2*length)}else{work=work[:2*length];clear(work[:length])}
- defer func(){if cap(work)<=4<<20 {select{case batchBuffers<-work:default:}}}()
- buf:=work[:length]
+	select {
+	case work = <-batchBuffers:
+	default:
+	}
+	if cap(work) < 2*length {
+		work = make([]byte, 2*length)
+	} else {
+		work = work[:2*length]
+		clear(work[:length])
+	}
+	defer func() {
+		if cap(work) <= 4<<20 {
+			select {
+			case batchBuffers <- work:
+			default:
+			}
+		}
+	}()
+	buf := work[:length]
 	out := buf
 	for _, s := range parts {
 		select {
@@ -172,13 +187,14 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 		}
 		<-pairWorkers
 	}
-	if length>=128 {
-  if sparse:=sparseWords(buf,work[length:]);sparse!=nil{
-   w.Header().Set("X-Mask","sparse")
-   buf=sparse;length=len(buf)
-  }
- }
- w.Header().Set("Content-Type", "application/octet-stream")
+	if length >= 128 {
+		if sparse := sparseWords(buf, work[length:]); sparse != nil {
+			w.Header().Set("X-Mask", "sparse")
+			buf = sparse
+			length = len(buf)
+		}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(length))
 	w.Write(buf)
 }
@@ -186,29 +202,38 @@ func (l *local) batch(w http.ResponseWriter, r *http.Request) {
 // Two bounded workspaces are sufficient for the normal request pipeline.
 // Sparse frames contain one bitmap per 32 words, then only the nonzero
 // words in ascending order. A dense result travels unmodified.
-var batchBuffers=make(chan []byte,2)
-func sparseWords(src,dst []byte) []byte{
- size:=len(src)
- if size%4!=0 || len(dst)<size {return nil}
- j:=0
- for i:=0;i<size; {
-  head:=j
-  j+=4
-  if j>=size{return nil}
-  var flags uint32
-  end:=min(i+128,size)
-  for bit:=uint32(1);i<end;bit<<=1{
-   v:=binary.LittleEndian.Uint32(src[i:])
-   i+=4
-   if v!=0 {
-    if j+4>=size{return nil}
-    flags|=bit
-    binary.LittleEndian.PutUint32(dst[j:],v)
-    j+=4
-   }
-  }
-  binary.LittleEndian.PutUint32(dst[head:],flags)
- }
- if j>=size-size/8{return nil}
- return dst[:j]
+var batchBuffers = make(chan []byte, 2)
+
+func sparseWords(src, dst []byte) []byte {
+	size := len(src)
+	if size%4 != 0 || len(dst) < size {
+		return nil
+	}
+	j := 0
+	for i := 0; i < size; {
+		head := j
+		j += 4
+		if j >= size {
+			return nil
+		}
+		var flags uint32
+		end := min(i+128, size)
+		for bit := uint32(1); i < end; bit <<= 1 {
+			v := binary.LittleEndian.Uint32(src[i:])
+			i += 4
+			if v != 0 {
+				if j+4 >= size {
+					return nil
+				}
+				flags |= bit
+				binary.LittleEndian.PutUint32(dst[j:], v)
+				j += 4
+			}
+		}
+		binary.LittleEndian.PutUint32(dst[head:], flags)
+	}
+	if j >= size-size/8 {
+		return nil
+	}
+	return dst[:j]
 }
