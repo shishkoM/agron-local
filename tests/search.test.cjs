@@ -1948,3 +1948,72 @@ test('a failed or incomplete batch leaves the regular planner in charge',async()
     assert.equal(vm.runInContext('batchReads.size',db),0);
   }
 });
+
+test('a packed accelerator expands only a bounded, checksummed directory',()=>{
+  const db=quickContext(),{deflateSync}=require('fflate');
+  const doc=new TextEncoder().encode(JSON.stringify({version:1,format:5,blocks:[],hints:Array(1000).fill(null)}));
+  const compressed=deflateSync(doc);
+  const bytes=new Uint8Array(24+compressed.length);
+  bytes.set(Buffer.from('AGLOCAL8'));bytes.set(compressed,8);
+  const tail=new DataView(bytes.buffer,bytes.length-16);
+  tail.setUint32(0,compressed.length,true);tail.setUint32(4,db.indexCheck(doc),true);
+  tail.setUint32(8,doc.length,true);bytes.set(Buffer.from('QZ01'),bytes.length-4);
+  const file={name:'test.agfast',packed:true,size:bytes.length,bytes};
+  assert.equal(db.indexHeader(file).meta.hints.length,1000);
+  assert.equal(db.indexHeader(file).end,8);
+  assert.throws(()=>db.indexHeader({...file,packed:false}));
+  assert.throws(()=>db.indexHeader({...file,name:'test.agidx'}));
+  tail.setUint32(8,4*1048576+1,true);
+  assert.throws(()=>db.indexHeader(file));
+  tail.setUint32(8,doc.length,true);
+  tail.setUint32(4,0,true);
+  assert.throws(()=>db.indexHeader(file));
+});
+
+test('the combined response is scoped to a segment and never reused as a single term',async()=>{
+  const requests=[];
+  const db=companionContext();
+  Object.assign(db,{AbortController,quickGroups:()=>[0,1],fetch:async(_,opts)=>{
+    const req=JSON.parse(opts.body);
+    requests.push(req);
+    return {ok:true,headers:{get:()=>null},arrayBuffer:async()=>req.start?new ArrayBuffer(1):Uint32Array.of(1,7).buffer};
+  }});
+  vm.runInContext('let requestedBytes=0;'+read('web/parallel.js')+read('web/batch.js'),db);
+  const blocked=Uint32Array.of(2);
+  const idx={file:{localBase:'local/',nativeBatch:true,nativeJoin:true,nativeDigits:true},meta:{compact:2,segments:[{start:0,n:4,digits:[]},{start:4,n:5,digits:[]}]}};
+  const required=['32','שמו'].map(raw=>({raw,free:true,hidden:{blocked,skip:new Set([1])}}));
+  const plan={required,tests:[]},task=db.localBatch(idx,plan);
+  assert.equal(await task.prepare(0),true);
+  assert.equal(requests[0].intersect,true);
+  assert.equal(requests[0].terms[0].text,'שמו');
+  assert.equal(db.intersectBatch(idx,[idx.meta.segments[0]],plan)[0].mask[0],5);
+  assert.equal(await task.prepare(1),false);
+  task.close();
+  assert.equal(plan.joined,null);
+  assert.ok(required.every(q=>!q.prepared));
+  assert.equal(vm.runInContext('batchReads.size',db),0);
+});
+
+test('compound fields join only complete conditions and decline unsupported numbers',async()=>{
+  const db=companionContext(),sent=[];
+  Object.assign(db,{AbortController,quickGroups:()=>[0,1],fetch:async(_,opts)=>{
+    const req=JSON.parse(opts.body);sent.push(req);
+    return {ok:true,headers:{get:()=>null},arrayBuffer:async()=>Uint32Array.of(3).buffer};
+  }});
+  vm.runInContext('let requestedBytes=0;'+read('web/parallel.js')+read('web/batch.js'),db);
+  const idx={file:{localBase:'local/',nativeBatch:true,nativeJoin:true},meta:{compact:2,lex:[{chars:'אב'},{chars:'0123'}],
+    segments:[{n:5,start:0,parts:{0:{lex:0},1:{lex:1}},digits:[]}]}};
+  const tests=[{group:0,chars:'אב'},{group:1,special:'house',typed:'03'}];
+  const plan={tests,required:[]};
+  const task=db.localBatch(idx,plan);
+  assert.equal(await task.prepare(0),true);
+  assert.equal(sent[0].intersect,true);
+  assert.equal(plan.joined.mask[0],3);
+  task.close();
+  tests[0].invert=true;
+  const fallback=db.localBatch(idx,plan);
+  assert.equal(await fallback.prepare(0),false);
+  assert.equal(sent[1].intersect,false);
+  fallback.close();
+  assert.equal(db.localBatch(idx,{tests:[],required:[{raw:'32',free:true}]}),undefined);
+});
