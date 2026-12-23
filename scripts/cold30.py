@@ -116,6 +116,7 @@ if __name__ == '__main__':
     modes.add_argument('--examples', action='store_true', help='Three free searches on sample30')
     modes.add_argument('--combined', action='store_true', help='First search with two active fields')
     modes.add_argument('--matrix', action='store_true', help='Eight first searches including mixed and numeric terms')
+    modes.add_argument('--broad', action='store_true', help='Broad matches and three simultaneous filters')
     modes.add_argument('--mixed', action='store_true', help='Partial Hebrew terms with and without digits')
     modes.add_argument('--control', action='store_true', help='Same searches on phrases20.py')
     modes.add_argument('--names', action='store_true', help='Two Hebrew words and one full-name fragment')
@@ -136,6 +137,18 @@ if __name__ == '__main__':
         cases = [(('city', 'house'), ('עיר', '3'), 135944),
                  (('street', 'house'), ('יעקב', '13'), 259),
                  (('first', 'last'), ('יעקב', 'יעקב'), 1026)]
+    if args.broad:
+        # Regression counts from the shared local reader on sample30.
+        cases = [('all', 'י', 15000000),
+                 ('all', '1', 15000000),
+                 ('all', '12', 11194732),
+                 ('last', 'א', 4742541),
+                 ('first', 'י', 3871062),
+                 ('all', 'אב', 1425334),
+                 ('all', 'יעקב 32 1', 203415),
+                 ('all', 'א 1', 15000000),
+                 (('first', 'city', 'house'), ('י', 'עיר', '3'), 35367),
+                 ('all', '10000123', 0)]
     if args.mixed:
         cases = [('all', 'שמו 32', 26510), ('all', 'אבר 35', 38181), ('all', 'שמו', 72172)]
     if args.examples or args.control:

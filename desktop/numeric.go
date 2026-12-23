@@ -419,7 +419,7 @@ func (c *numericColumn) shrink(n int) {
 	// Keep its population bitmap, and leave the variable low planes intact.
 	// Variable-width, right-padded short text has different null semantics.
 	var populated byte
- if !c.raw && !c.dense && k > 0 {
+	if !c.raw && !c.dense && k > 0 {
 		block := c.bytes[(k-1)*n : k*n]
 		value := byte(255)
 		ok := true
@@ -457,8 +457,10 @@ func (c *numericColumn) shrink(n int) {
 	for i := range c.fixed {
 		c.fixed[i] = c.bytes[(k+i)*n]
 	}
-	if c.present!=nil {c.fixed[0]=populated}
- data := make([]byte, k*n+16)
+	if c.present != nil {
+		c.fixed[0] = populated
+	}
+	data := make([]byte, k*n+16)
 	copy(data, c.bytes[:k*n])
 	c.bytes = data
 }
