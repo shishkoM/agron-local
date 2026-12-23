@@ -127,6 +127,9 @@ class IndexSegment{
     this.start=start;this.n=0;this.memory=0;this.groups=new Map();
     if(linksOnly)return;
     this.mapping=mapping;
+    if(numeric&&mapping.born!=null&&mapping.death!=null){
+      this.fixedAges=[];this.lastDeath=-1;
+    }
     if(numeric)this.digits=new Map();
     if(mapping.number!=null&&numeric)this.identities=[];
     if(mapping.person!=null||!numeric&&nameMapping(mapping).some(i=>i!=null)){
@@ -160,6 +163,15 @@ class IndexSegment{
       const i=this.n++;
       if(this.links)this.links.addRow(row,i);
       if(this.linksOnly)continue;
+      if(this.fixedAges){
+        const until=value(row,this.mapping,'death');
+        if(until){
+          const months=ageMonths(parseDate(value(row,this.mapping,'born')),parseDate(until));
+          this.fixedAges.push(i-this.lastDeath,Math.max(-1,months)+1);
+          this.lastDeath=i;
+          if(this.fixedAges.length>65536)this.fixedAges=null;
+        }
+      }
       if(this.names){
         const name=norm(displayName(row,this.mapping));
         if(name)for(const token of name.split(' '))this.names.add(token,i);
@@ -199,6 +211,16 @@ class IndexSegment{
   }
   async store(out){
     const desc={start:this.start,n:this.n,parts:{}};
+    if(this.fixedAges&&this.fixedAges.length<=this.n/3){
+      const bytes=new Uint8Array(this.fixedAges.length*3);
+      let at=0;
+      for(const v of this.fixedAges)at=putV(bytes,at,v);
+      if(at<=this.n/4){
+        desc.fixedAges='';
+        for(let j=0;j<at;j+=12288)
+          desc.fixedAges+=btoa(String.fromCharCode(...bytes.subarray(j,Math.min(at,j+12288))));
+      }
+    }
     for(const [tag,g] of this.groups){
       const part=await g.store(out,this.n);
       if(part)desc.parts[tag]=part;
@@ -453,7 +475,7 @@ function describeIndex({file,meta,automatic,persistent,profile,quick}){
   }
   const eligible=typeof quickEligible==='function'&&meta.compact>=2&&quickEligible(file,meta.total);
   return {slim:eligible&&!meta.origin?file:null,originalSize:meta.sourceSize,
-    pairBytes:quick?.split?meta.segments.reduce((n,s)=>n+Math.ceil(s.n/32)*400,0):0,
+    quickName:quick?.file.name,
     build:eligible&&(!quick||quick.upgrade)?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
@@ -542,7 +564,8 @@ function keepDirectory(idx,part,ref){
     idx.used-=idx.cache.get(part).weight;
     idx.cache.delete(part);
   }
-  const budget=idx.limit??(navigator.deviceMemory>=8?144:72)*1048576;
+  const readers=typeof collections==='undefined'?1:Math.max(1,collections.filter(t=>t.indexFile).length);
+  const budget=idx.limit??Math.floor((navigator.deviceMemory>=8?80:48)*1048576/readers);
   while(idx.used+weight>budget&&idx.cache.size){
     const oldest=idx.cache.keys().next().value;
     idx.used-=idx.cache.get(oldest).weight;idx.cache.delete(oldest);
@@ -747,11 +770,12 @@ function persistentPlan(t,msg,m,hidden=null){
       required.push({free:true,groups:[],raw:'',alias:phone(q),phoneOnly:true,anchor:msg.exact?'equal':null});
       continue;
     }
-    if(k==='age'&&m.death==null&&/^(0|[1-9]\d{0,3})$/.test(q)&&plainDigitField(meta,m.born)&&
+    if(k==='age'&&(m.death==null||meta.populated?.[m.death]===false||
+        meta.ageSource?.[0]===m.born&&meta.ageSource[1]===m.death&&meta.segments.every(s=>typeof s.fixedAges==='string'))&&/^(0|[1-9]\d{0,3})$/.test(q)&&plainDigitField(meta,m.born)&&
        meta.segments.every(seg=>seg.digits.some(p=>p.column===m.born&&p.width===10))){
       const now=new Date();
       required.push({...digitField(m.born,q),groups:[],age:{
-        year:now.getFullYear()-Number(q),md:(now.getMonth()+1)*100+now.getDate()
+        years:Number(q),fixed:m.death!=null,year:now.getFullYear()-Number(q),md:(now.getMonth()+1)*100+now.getDate()
       }});
       continue;
     }

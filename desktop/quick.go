@@ -103,7 +103,5 @@ func (l *local) saveQuick(r *http.Request) (entry, error) {
 	q := entry{Name: src.quickName, Size: i.Size(), Modified: i.ModTime().UnixMilli(), Slot: len(l.files), folder: dir, info: i}
 	l.files = append(l.files, q)
 	l.files[src.Slot].Quick = &q
-	src.Quick = &q
-	go l.primePairs(src)
 	return q, nil
 }

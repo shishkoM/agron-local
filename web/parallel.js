@@ -24,7 +24,9 @@ function prepareNumberPool(paused=false){
   if(numberPool||parallelUnavailable||typeof Worker==='undefined')return numberPool;
   const indexes=collections.map(t=>t.indexFile).filter(i=>i?.meta.compact&&i.file.localBase);
   const total=indexes.reduce((n,i)=>n+i.meta.total,0);
-  const count=Math.min(navigator.deviceMemory>=8?7:3,Math.max(1,(navigator.hardwareConcurrency||2)-1),
+  // Reserve most logical CPUs for the UI, other processes and system I/O.
+  const cores=navigator.hardwareConcurrency||4;
+  const count=Math.min(navigator.deviceMemory>=8?3:2,Math.max(1,Math.floor(cores/3)),
     indexes.reduce((n,i)=>n+i.meta.segments.length,0));
   if(total<750000||count<1)return null;
   const pool=numberPool={lanes:[],pending:new Map(),owners:new Map()};
@@ -43,7 +45,7 @@ function prepareNumberPool(paused=false){
         const owner=next++%count,lane=lanes[owner];
         lane.total+=seg.n;
         const {start,n,digits,numbers,routes,parts}=seg;
-        lane.segments.push({start,n,digits,numbers,routes,parts});
+        lane.segments.push({start,n,digits,numbers,routes,parts,fixedAges:seg.fixedAges});
         pool.owners.set(seg,{owner,slot:idx.file.slot});
       }
       lanes.forEach((lane,j)=>{if(lane.total)groups[j].push(lane)});
@@ -145,7 +147,7 @@ async function numericMessage(msg){
     }
     // Share spare numeric space in proportion to the actual dictionary
     // sizes. Leave at least half the original budget for numeric columns.
-    const room=Math.min(textBytes,budget/2,Math.max(budget*0.4,budget-digits));
+    const room=Math.min(textBytes,budget*.30,Math.max(budget*.13,budget-digits));
     if(room<textBytes)for(const idx of laneIndexes.values())
       idx.keyRoom=Math.floor(idx.keyRoom*room/textBytes);
     // Keep compressed posting lists only with a large memory allowance.
@@ -157,7 +159,7 @@ async function numericMessage(msg){
           .reduce((sum,p)=>sum+postingWeight(seg,p),0),0);
         idx.packed=new Map();
         idx.expanded=new Map();
-        idx.pageRoom=Math.min(bytes,Math.floor(416*1048576/msg.count)-pageRoom);
+        idx.pageRoom=Math.min(bytes,Math.floor(budget*.10)-pageRoom);
         pageRoom+=idx.pageRoom;
       }
     }

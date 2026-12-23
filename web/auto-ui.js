@@ -74,7 +74,7 @@ function queueQuick(){
         }else if(d.tag==='quickKept'&&d.name===live.name){
           live.build=null;live.kept=true;
         }else if(d.tag==='quickDone'&&d.name===live.name){
-          live.build=null;live.quickSize=d.quick.size;live.pairBytes=d.pairBytes;
+          live.build=null;live.quickSize=d.quick.size;live.quickName=d.quick.name;
           post({...d,op:'attachQuick'});
         }else return stop(true);
         stop(false);
@@ -82,10 +82,7 @@ function queueQuick(){
       if(!accel){
         w.postMessage({op:'buildSlim',file:live.slim});return;
       }
-      const map=maps[dbs.indexOf(target)];
-      const available=dbs.reduce((room,t)=>room-(t.accelerated?.pairBytes||0),256*1048576);
-      w.postMessage({op:'buildQuick',file:live.build,previous:live.quickSize,available,
-        skip:residenceFields.map(k=>map[k]).filter(Number.isInteger)});
+      w.postMessage({op:'buildQuick',file:live.build,previous:live.quickSize});
     }catch{
       live[accel?'quickFailed':'slimFailed']=true;
       quickJob?.terminate();quickJob=null;refreshStorageStatus();queueQuick();

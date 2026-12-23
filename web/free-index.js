@@ -190,9 +190,70 @@ function unpackDecimal(data,part,rows){
 function digitBytes(bytes,part,rows){
   return part.decimal?unpackDecimal(bytes,part,rows):part.len===part.plain?bytes:unpackBytes(bytes,part.plain);
 }
+// Dense calendar pages use day codes, typically one or two bytes per
+// row. Build a per-code match table once for each query instead of scanning
+// the same ten ASCII planes for every row or retaining strings for dates.
+function calendarColumn(idx,seg,part,bytes){
+  const [lo,bits,count,date]=part.decimal||[];
+  if(!date||count!==seg.n||bits>16||count<1024||part.width!==10||
+    !Number.isInteger(bits)||bits<0||!Number.isSafeInteger(lo)||lo<372000||
+    lo+2**bits>3720000||bytes.length!==Math.max(1,Math.ceil(bits*count/8)))return;
+  const codes=bits<=8?new Uint8Array(count):new Uint16Array(count);
+  let high=0;
+  for(let i=0;i<count;i++){
+    const code=bits?getPacked(bytes,0,i*bits,bits):0;
+    codes[i]=code;if(code>high)high=code;
+  }
+  const format=value=>{
+    const month=value/31|0,year=month/12|0;
+    return String(year)+'-'+String(month%12+1).padStart(2,'0')+'-'+String(value%31+1).padStart(2,'0');
+  };
+  const scan=(q,mask,prefix=false,exact=false)=>{
+    if(q.length>10||exact&&q.length!==10)return;
+    const flags=new Uint8Array(high+1);
+    let found=false;
+    if(/^\d+$/.test(q)&&!prefix){
+      if(q.length>4)return;
+      const two=Uint8Array.from({length:32},(_,n)=>Number(String(n).padStart(2,'0').includes(q)));
+      let matched=0;
+      for(let i=0,v=lo;i<=high;i++,v++){
+        if(!i||v%372===0)matched=Number(String(v/372|0).includes(q));
+        const hit=matched|two[(v/31|0)%12+1]|two[v%31+1];
+        flags[i]=hit;if(hit)found=true;
+      }
+    }else{
+      for(let i=0;i<=high;i++){
+        const text=format(lo+i);
+        if(prefix?text.startsWith(q):text.includes(q))flags[i]=found=true;
+      }
+    }
+    if(!found)return;
+    for(let i=0;i<count;i++)if(flags[codes[i]])mask[i>>>5]|=1<<(i&31);
+  };
+  const ref={dense:true,weight:codes.byteLength+256,scan,
+    anchored:(q,mask,exact)=>scan(q,mask,true,exact),
+    ages({year,md},mask){
+      // The packed representation can encode a malformed day (e.g. 31/02).
+      // Retain the ordinary parser's fallback for those entries.
+      const flags=new Uint8Array(high+1);
+      for(let y=year-1;y<=year;y++){
+        if(y<1000||y>9999)continue;
+        for(let month=1;month<=12;month++){
+          const days=new Date(y,month,0).getDate();
+          for(let day=1;day<=days;day++){
+            const code=(y*12+month-1)*31+day-1-lo;
+            if(code>=0&&code<=high&&y===year-Number(month*100+day>md))flags[code]=1;
+          }
+        }
+      }
+      for(let i=0;i<count;i++)if(flags[codes[i]])mask[i>>>5]|=1<<(i&31);
+      return true;
+    }};
+  return numericCache(idx,part,ref);
+}
 function digitColumn(idx,seg,part,bytes){
   checkIndex(indexCheck(bytes)===part.crc);
-  return decodedColumn(idx,seg,part,digitBytes(bytes,part,seg.n));
+  return calendarColumn(idx,seg,part,bytes)||decodedColumn(idx,seg,part,digitBytes(bytes,part,seg.n));
 }
 function decodedColumn(idx,seg,part,raw){
   let ref;
@@ -458,6 +519,19 @@ function possibleDigits(places,text){
   }
   return false;
 }
+function fixedAgeMatches(seg,age,mask){
+  if(!seg.fixedAges||!age.fixed)return;
+  const data=Uint8Array.from(atob(seg.fixedAges),c=>c.charCodeAt(0));
+  const cursor={p:0};
+  let row=-1;
+  while(cursor.p<data.length){
+    const gap=getV(data,cursor),months=getV(data,cursor)-1;
+    row+=gap;
+    checkIndex(gap>0&&row<seg.n&&months<120000);
+    if(months>=0&&Math.floor(months/12)===age.years)mask[row>>>5]|=1<<(row&31);
+    else mask[row>>>5]&=~(1<<(row&31));
+  }
+}
 function freeNumbers(idx,states,q,masks,stale,request){
   const jobs=[],decode=[];
   let remaining=24*1048576;
@@ -496,6 +570,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
       const add=ref=>{
         if(q.age){
           state.denseField=!!ref.ages?.(q.age,mask);
+          if(state.denseField)fixedAgeMatches(seg,q.age,mask);
           return;
         }
         const hide=q.hidden?.skip.has(part.column);
@@ -656,13 +731,14 @@ async function warmDictionary(idx,lex,cycle){
 function laneBudget(lanes){
   // A 20M-row index can have more numeric bytes than compressed disk
   // bytes. Share this ceiling across all lanes, including their dictionaries.
-  return (navigator.deviceMemory>=8&&lanes>1?2944:navigator.deviceMemory>=8?1152:navigator.deviceMemory>=4?416:128)*1048576/lanes;
+  return (navigator.deviceMemory>=8?640:navigator.deviceMemory>=4?304:112)*1048576/lanes;
 }
 async function warmColumn(idx,seg,part,cycle){
   const bytes=new Uint8Array(await idx.file.slice(part.at,part.at+part.len).arrayBuffer());
   const stale=()=>warmPaused||cycle!==warmCycle||cachedNumber(idx,part);
   if(stale())return;
   checkIndex(indexCheck(bytes)===part.crc);
+  if(calendarColumn(idx,seg,part,bytes))return;
   const raw=part.decimal?unpackDecimal(bytes,part,seg.n):part.len===part.plain?bytes:part.plain<=maxWordBytes?
     await inflateKeys(bytes,part.plain):unpackBytes(bytes,part.plain);
   if(!stale())decodedColumn(idx,seg,part,raw);
@@ -755,7 +831,7 @@ async function warmPostings(idx,seg,cycle){
 }
 function warmDigits(lanes=1,reserved=0){
   const cycle=++warmCycle,steps=[];
-  const budget=laneBudget(lanes)-reserved;
+  const budget=Math.max(0,laneBudget(lanes)-reserved);
   const sources=collections.map(t=>t.indexFile).filter(i=>i?.meta.compact&&i.file.localBase);
   const total=sources.reduce((sum,idx)=>sum+idx.meta.total,0);
   if(!total)return;
@@ -826,20 +902,13 @@ function warmDigits(lanes=1,reserved=0){
       if(idx.room<1024)break;
     }
   }
-  if(lanes>1&&navigator.deviceMemory>=8)for(const idx of sources)if(!idx.meta.quickPairs)
-    for(const seg of idx.meta.segments)steps.push(()=>warmPairs(idx,seg));
   let at=0;
   const next=async()=>{
     if(cycle!==warmCycle||at===steps.length)return;
     if(warmPaused||performance.now()-lastDigitRequest<100){setTimeout(next,100);return}
     if(!streaming&&!readingLinks&&!writingIndex){
-      // Overlap independent disk and native decoder requests. Never queue
-      // more than two idle operations on a lane ahead of a foreground search.
-      const tasks=[];
-      for(let i=0;i<(lanes>1?2:1)&&at<steps.length;i++){
-        try{tasks.push(steps[at++]())}catch{} // Foreground reads report errors.
-      }
-      await Promise.allSettled(tasks);
+      // One pending background read per worker. Foreground work wins.
+      try{await steps[at++]()}catch{}
     }
     setTimeout(next,streaming||readingLinks||writingIndex?200:4);
   };

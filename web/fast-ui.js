@@ -260,7 +260,16 @@ function refreshStorageStatus(){
   if(saved)line('העותק הקודם עדיין בשימוש. בפתיחה הבאה הגודל הצפוי הוא '+inlineSize(bytes-superseded)+' והחיסכון הנוסף הוא '+inlineSize(saved)+'.');
   if(live.some(x=>x.unchanged))line('חלק מהטבלאות כבר שמורות בגודל הקטן יותר.');
   if(live.some(x=>x.slimFailed))line('דחיסת האינדקס הראשי לא הושלמה. האינדקס הקיים נשמר. בדקו מקום פנוי והרשאת כתיבה בכונן.');
-  if(quick)line('קובצי עזר · ‎.agfast · '+inlineSize(quick));
+  if(quick){
+    line('קובצי עזר · ‎.agfast · '+inlineSize(quick));
+    for(const t of dbs){
+      const x=t.accelerated;
+      if(!x?.quickName)continue;
+      const row=el('div','auxFile');
+      row.append(textLine('span',t.label+' · '+inlineSize(x.quickSize)),textLine('bdi',x.quickName));
+      host.append(row);
+    }
+  }
   if(quickJob&&!quickJob.compacting)line((quickJob.targetTable.accelerated?.quickSize?'מקטין את אינדקס העזר':'מכין אינדקס עזר')+' · '+quickJob.targetTable.label);
   else if(live.some(x=>x.build&&!x.quickFailed))line('הכנת קובצי העזר ממתינה ברקע.');
   if(live.some(x=>x.kept))line('קובץ העזר הקודם נשמר כי לא נמצאה חלופה קטנה שמתאימה למחשב הזה.');

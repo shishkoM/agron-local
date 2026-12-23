@@ -368,11 +368,6 @@ func run() error {
 	if err = l.discover(); err != nil {
 		return err
 	}
-	for _, src := range l.files {
-		if src.Quick != nil {
-			go l.primePairs(src)
-		}
-	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return err
