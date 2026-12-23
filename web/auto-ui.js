@@ -75,6 +75,8 @@ function queueQuick(){
           live.build=null;live.kept=true;
         }else if(d.tag==='quickDone'&&d.name===live.name){
           live.build=null;live.quickSize=d.quick.size;live.quickName=d.quick.name;
+          live.quickPacked=!!d.quick.packed;
+          if(live.quickPacked)notePacked(d.quick);
           post({...d,op:'attachQuick'});
         }else return stop(true);
         stop(false);

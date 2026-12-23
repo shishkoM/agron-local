@@ -1,6 +1,6 @@
-// Local-only binary replies contain one mask per condition plus a separate
-// mask for suppressed addresses. The ordinary planner still owns intersections,
-// quick words, row verification and the order of the merged result.
+// Conclusive AND queries can share a final mask. More complex plans
+// retain one mask per predicate. Address visibility and row verification
+// always belong to the currently selected merged view.
 const batchReads=new Set();
 function abortBatches(){
   for(const ctrl of batchReads)ctrl.abort();
@@ -44,7 +44,10 @@ function batchTerms(idx,plan){
     if(digits){
       if(!/^\d{1,12}$/.test(text)||!q.phoneOnly&&q.alias&&q.alias!==text)return;
       if(!meta.segments.every(seg=>seg.digits.every(part=>
-        q.phoneOnly&&part.column!=='phone'&&part.column!=='both'||nativeDecimal(part))))return;
+        q.phoneOnly&&part.column!=='phone'&&part.column!=='both'||nativeDecimal(part)||
+        // Uncompressed phone columns may be right-padded. Exact phone
+        // predicates still need the original length-aware matcher.
+        idx.file.nativeJoin&&!q.exact&&q.anchor!=='equal'&&!part.decimal&&part.column==='both'&&part.width<=12&&/^[0-9]+$/.test(part.chars))))return;
     }
     const use=q.phoneOnly?[]:word.groups||groups;
     if(use.length>96)return;
@@ -59,6 +62,7 @@ function batchTerms(idx,plan){
     const skip=Array.from(word?.skip||[]);
     terms.push({q,query:{text,groups:use,skip,digits,phone:!!q.phoneOnly,exact:!!q.exact&&!q.edge||q.anchor==='equal',edge:q.edge||''}});
   }
+  if(!idx.file.nativeDigits&&terms.some(t=>t.query.digits||t.query.field!=null))return;
   if(terms.length&&terms.length<=8)return terms;
 }
 
@@ -77,12 +81,12 @@ function unpackBatch(data,n){
   if(at!==input.length)throw Error('trailing data');
   return out.buffer;
 }
-async function readBatch(idx,segments,queries,controller){
-  const stride=queries.reduce((n,q)=>n+1+Number(!!q.skip?.length),0);
+async function readBatch(idx,segments,queries,controller,intersect=false){
+  const stride=intersect?1+Number(queries.some(q=>q.skip?.length)):queries.reduce((n,q)=>n+1+Number(!!q.skip?.length),0);
   const n=segments.reduce((sum,seg)=>sum+4*Math.ceil(seg.n/32)*stride,0);
   const response=await fetch(idx.file.localBase+'batch?i='+idx.file.slot,{
     method:'POST',headers:{'X-Index':'agron-v10'},signal:controller.signal,
-    body:JSON.stringify({start:segments[0].start,count:segments.length,terms:queries})});
+    body:JSON.stringify({start:segments[0].start,count:segments.length,terms:queries,intersect})});
   if(!response.ok)throw Error('batch unavailable');
   const data=await response.arrayBuffer();
   requestedBytes+=data.byteLength;
@@ -94,6 +98,14 @@ async function readBatch(idx,segments,queries,controller){
 function localBatch(idx,plan){
   const terms=batchTerms(idx,plan);
   if(!terms)return;
+  // Only conclusive AND predicates can share a final bitmap.
+  // Never cache it as the answer for an individual word.
+  const blocked=terms.find(t=>t.query.skip.length)?.q.hidden?.blocked;
+  const join=!!idx.file.nativeJoin&&terms.length>1&&!plan.phrases?.length&&!plan.tests.some(q=>q.any)&&
+    terms.length===plan.required.length+plan.tests.length&&
+    terms.every(({q,query})=>!q.invert&&!q.age&&!q.phoneOnly&&
+      (!query.skip.length||blocked&&q.hidden?.blocked===blocked));
+  if(join)terms.sort((a,b)=>Number(a.query.digits||a.query.field!=null)-Number(b.query.digits||b.query.field!=null)||b.query.text.length-a.query.text.length);
   const queries=terms.map(t=>t.query),segs=idx.meta.segments;
   const ctrl=new AbortController();
   batchReads.add(ctrl);
@@ -102,15 +114,14 @@ function localBatch(idx,plan){
   function submit(){
     if(next>=segs.length||ctrl.signal.aborted)return;
     const start=next;
-    next=Math.min(segs.length,next+(next?12:1));
-    pending.push({end:next,run:readBatch(idx,segs.slice(start,next),queries,ctrl).catch(()=>null)});
+    next=Math.min(segs.length,next+(next?8:1));
+    pending.push({end:next,run:readBatch(idx,segs.slice(start,next),queries,ctrl,join).catch(()=>null)});
   }
-  plan.lanes=2;
+  plan.lanes=Math.min(3,segs.length);
   return {
     async prepare(k){
       if(k===end){
-        if(!pending.length)submit();
-        if(k)submit();
+        while(pending.length<3&&next<segs.length&&!ctrl.signal.aborted)submit();
         const job=pending.shift();
         if(!job)return false;
         data=await job.run;
@@ -118,6 +129,16 @@ function localBatch(idx,plan){
         end=job.end;at=0;
       }
       const seg=segs[k],size=Math.ceil(seg.n/32);
+      if(join){
+        const mask=new Uint32Array(data,at,size);
+        at+=size*4;
+        if(blocked){
+          mergeVisible(mask,new Uint32Array(data,at,size),seg,blocked);
+          at+=size*4;
+        }
+        plan.joined={seg,mask};
+        return true;
+      }
       for(const {q,query} of terms){
         const mask=new Uint32Array(data,at,size);
         at+=size*4;
@@ -132,7 +153,7 @@ function localBatch(idx,plan){
       return true;
     },
     close(){
-      ctrl.abort();batchReads.delete(ctrl);
+      ctrl.abort();batchReads.delete(ctrl);plan.joined=null;
       for(const {q} of terms)q.prepared=null;
       pending.length=0;data=null;
     }

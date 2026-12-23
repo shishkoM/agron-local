@@ -253,7 +253,7 @@ function refreshStorageStatus(){
   const superseded=live.reduce((sum,item)=>sum+(item.saved?item.size+93:0),0);
   const line=msg=>host.append(textLine('p',msg));
   host.replaceChildren();
-  if(packedSizes.size)line('אינדקס ראשי · Agron.agpack · '+inlineSize(bytes));
+  if(packedSizes.size)line('אינדקס מאוחד · Agron.agpack · '+inlineSize(bytes));
   if(quickJob?.compacting)line('דוחס את האינדקס הראשי · '+quickJob.targetTable.label);
   else if(live.some(x=>x.slim&&!x.slimFailed))line('דחיסת האינדקס הראשי ממתינה ברקע.');
   if(finished)line('הדחיסה שכבר נכנסה לתוקף חסכה '+inlineSize(finished)+'.');
@@ -261,19 +261,21 @@ function refreshStorageStatus(){
   if(live.some(x=>x.unchanged))line('חלק מהטבלאות כבר שמורות בגודל הקטן יותר.');
   if(live.some(x=>x.slimFailed))line('דחיסת האינדקס הראשי לא הושלמה. האינדקס הקיים נשמר. בדקו מקום פנוי והרשאת כתיבה בכונן.');
   if(quick){
-    line('קובצי עזר · ‎.agfast · '+inlineSize(quick));
+    const inside=live.reduce((sum,x)=>sum+(x.quickPacked?x.quickSize:0),0);
+    if(inside)line('מתוך הקובץ המאוחד, '+inlineSize(inside)+' משמשים להאצת החיפוש.');
+    if(quick>inside)line('קובצי עזר חיצוניים · '+inlineSize(quick-inside));
     for(const t of dbs){
       const x=t.accelerated;
-      if(!x?.quickName)continue;
+      if(!x?.quickName||x.quickPacked)continue;
       const row=el('div','auxFile');
       row.append(textLine('span',t.label+' · '+inlineSize(x.quickSize)),textLine('bdi',x.quickName));
       host.append(row);
     }
   }
   if(quickJob&&!quickJob.compacting)line((quickJob.targetTable.accelerated?.quickSize?'מקטין את אינדקס העזר':'מכין אינדקס עזר')+' · '+quickJob.targetTable.label);
-  else if(live.some(x=>x.build&&!x.quickFailed))line('הכנת קובצי העזר ממתינה ברקע.');
-  if(live.some(x=>x.kept))line('קובץ העזר הקודם נשמר כי לא נמצאה חלופה קטנה שמתאימה למחשב הזה.');
-  if(live.some(x=>x.quickFailed))line('עדכון קובצי העזר לא הושלם. אפשר להמשיך לחפש באינדקס הראשי.');
+  else if(live.some(x=>x.build&&!x.quickFailed))line('הכנת נתוני ההאצה ממתינה ברקע.');
+  if(live.some(x=>x.kept))line('נתוני ההאצה הקודמים נשמרו כי לא נמצאה חלופה קטנה שמתאימה למחשב הזה.');
+  if(live.some(x=>x.quickFailed))line('עדכון נתוני ההאצה לא הושלם. אפשר להמשיך לחפש באינדקס הראשי.');
 }
 function showLocalStorage(){
   if(!portableMode||!dbs.some(t=>t.slot!=null))return;

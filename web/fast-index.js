@@ -347,10 +347,14 @@ function indexSlice(file,start,n){
 function indexHeader(file){
   checkIndex(file.size>=24);
   const tail=indexSlice(file,file.size-16,16),dv=new DataView(tail.buffer);
-  checkIndex(idxDecoder.decode(tail.subarray(8))===indexMagic&&idxDecoder.decode(indexSlice(file,0,8))===indexMagic);
+  const packed=file.packed&&file.name.endsWith('.agfast')&&idxDecoder.decode(tail.subarray(12))==='QZ01';
+  checkIndex((packed||idxDecoder.decode(tail.subarray(8))===indexMagic)&&idxDecoder.decode(indexSlice(file,0,8))===indexMagic);
   const n=dv.getUint32(0,true),end=file.size-16-n;
-  checkIndex(n>0&&n<128*1048576);
-  const doc=indexSlice(file,end,n);
+  checkIndex(n>0&&n<128*1048576&&end>=8);
+  const size=packed?dv.getUint32(8,true):0;
+  if(packed)checkIndex(n<size&&size<=4*1048576);
+  const bytes=indexSlice(file,end,n);
+  const doc=packed?unpackBytes(bytes,size):bytes;
   checkIndex(indexCheck(doc)===dv.getUint32(4,true));
   return {meta:JSON.parse(idxDecoder.decode(doc)),end};
 }
@@ -475,7 +479,7 @@ function describeIndex({file,meta,automatic,persistent,profile,quick}){
   }
   const eligible=typeof quickEligible==='function'&&meta.compact>=2&&quickEligible(file,meta.total);
   return {slim:eligible&&!meta.origin?file:null,originalSize:meta.sourceSize,
-    quickName:quick?.file.name,
+    quickName:quick?.file.name,quickPacked:!!quick?.file.packed,
     build:eligible&&(!quick||quick.upgrade)?file:null,quickSize:quick?.file.size,packed:!!file.packed,ageSource:meta.hasAge?meta.ageSource:null,home:meta.home,homeFilled:meta.homeFilled,compact:meta.compact,size:file.size,name:file.name,numeric:meta.numeric,relations:meta.relations,automatic,persistent,profile,ids:meta.ids,phoneColumn:meta.phoneColumn,
     nameColumns:meta.nameColumns,numberColumn:meta.numberColumn,populated:meta.populated,linksOnly:meta.linksOnly,version:meta.version,relationsSize,numericSize};
 }
@@ -893,6 +897,10 @@ function anyWords(mask){
   return false;
 }
 function intersectBatch(idx,segments,plan){
+  if(plan.joined&&segments.length===1&&segments[0]===plan.joined.seg){
+    const {seg,mask}=plan.joined;
+    return [{seg,mask,none:!anyWords(mask),verify:false}];
+  }
   const states=segments.map(seg=>({seg,verify:false,mask:null,none:false}));
   function filter(items,q){
     if(!items.length)return;
