@@ -105,6 +105,7 @@ if __name__ == '__main__':
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--examples', action='store_true', help='Three free searches on sample30')
     modes.add_argument('--matrix', action='store_true', help='Eight first searches including mixed and numeric terms')
+    modes.add_argument('--mixed', action='store_true', help='Partial Hebrew terms with and without digits')
     modes.add_argument('--control', action='store_true', help='Same searches on phrases20.py')
     modes.add_argument('--names', action='store_true', help='Two Hebrew words and one full-name fragment')
     args = parser.parse_args()
@@ -120,6 +121,8 @@ if __name__ == '__main__':
     if args.matrix:
         cases += [('all', 'שמו 32', 26510), ('person', 'יעקב', 382295), ('all', '71245', 2743),
                   ('all', '55 62', 1969447), ('phone', '0501', 157826), ('all', 'יוסף יעקב', 54709)]
+    if args.mixed:
+        cases = [('all', 'שמו 32', 26510), ('all', 'אבר 35', 38181), ('all', 'שמו', 72172)]
     if args.examples or args.control:
         counts = [400000, 400000, 600000] if args.control else [0, 0, 26510]
         cases = [('all', q, n) for q, n in zip(['בת שבע', 'שמואל מאיר', 'שמו 32'], counts)]

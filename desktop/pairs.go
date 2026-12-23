@@ -298,8 +298,10 @@ func (s pairSegment) decode(src io.ReaderAt, skip map[string]bool, raw []uint32,
 		if b == nil {
 			return false
 		}
-		if native!=nil&&dayField(d){
-			if !native.addDays(d,b,s.N){return false}
+		if native != nil && dayField(d) {
+			if !native.addDays(d, b, s.N) {
+				return false
+			}
 			continue
 		}
 		if native != nil && len(d.Decimal) == 0 {

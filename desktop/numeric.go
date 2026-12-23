@@ -21,7 +21,7 @@ type numericColumn struct {
 	bytes []byte
 }
 type numericSegment struct {
- days []dayColumn
+	days      []dayColumn
 	done      chan struct{}
 	ok        bool
 	columns   []numericColumn
@@ -50,7 +50,7 @@ func useColumn(d pairBlock) bool {
 		return false
 	}
 	if len(d.Decimal) != 0 {
-		return dayField(d)||len(d.Decimal) == 4 && d.Decimal[3] == 0
+		return dayField(d) || len(d.Decimal) == 4 && d.Decimal[3] == 0
 	}
 	if d.Width < 1 || d.Width > 7 || d.Chars == "" || string(d.Column) == `"both"` {
 		return false
@@ -210,12 +210,16 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 		}
 		total += seg.N
 		for _, d := range seg.Digits {
-			if dayField(d){
-				count:=d.Decimal[2]
-				if count<1||count>int64(seg.N){return false}
-				bytes+=2*count
-				if count<int64(seg.N){bytes+=4*count}
-			}else if useColumn(d) {
+			if dayField(d) {
+				count := d.Decimal[2]
+				if count < 1 || count > int64(seg.N) {
+					return false
+				}
+				bytes += 2 * count
+				if count < int64(seg.N) {
+					bytes += 4 * count
+				}
+			} else if useColumn(d) {
 				if d.Width < 1 || d.Width > 12 {
 					return false
 				}
@@ -348,11 +352,18 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 				scanNumber(col.bytes, seg.n, text, mask)
 			}
 		}
-		if !q.Phone{
-			for _,c:=range seg.days{
-				skip:=false
-				for _,v:=range q.Skip{if v==c.field{skip=true;break}}
-				if !skip{c.scan(text,mask)}
+		if !q.Phone {
+			for _, c := range seg.days {
+				skip := false
+				for _, v := range q.Skip {
+					if v == c.field {
+						skip = true
+						break
+					}
+				}
+				if !skip {
+					c.scan(text, mask)
+				}
 			}
 		}
 		for n := seg.n; n < size*8; n++ {
