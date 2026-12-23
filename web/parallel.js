@@ -140,7 +140,7 @@ async function numericMessage(msg){
         for(const group of [seg,...seg.routes||[]])if(group.numbers?.length)
           digits+=seg.n*(10+(group.prefix?.length||0));
       }
-      const size=Array.from(unique).reduce((n,lex)=>n+(lex.raw||lex.len),headers);
+      const size=Array.from(unique).reduce((n,lex)=>n+(lex.basis?lex.len:lex.raw||lex.len),headers);
       idx.keyRoom=size;
       textBytes+=idx.keyRoom;
       idx.keyBytes=new Map();idx.smallBytes=new Map();
@@ -159,7 +159,7 @@ async function numericMessage(msg){
           .reduce((sum,p)=>sum+postingWeight(seg,p),0),0);
         idx.packed=new Map();
         idx.expanded=new Map();
-        idx.pageRoom=Math.min(bytes,Math.floor(budget*.10)-pageRoom);
+        idx.pageRoom=Math.min(bytes,Math.floor(budget*.17)-pageRoom);
         pageRoom+=idx.pageRoom;
       }
     }

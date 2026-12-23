@@ -54,6 +54,38 @@
       (local.set $p (i32.add (local.get $p) (i32.const 16)))
       (br_if $next (i32.lt_u (local.get $p) (local.get $size))))
     (local.get $count))
+  ;; Match one possible alignment of a decimal substring in packed digit
+  ;; pairs. End nibbles may belong to the adjacent digit, so each byte has
+  ;; a mask. Small patterns use one or two planes without an inner loop.
+  (func (export "packed") (param $rows i32) (param $p i32) (param $len i32) (param $out i32)
+    (local $row i32) (local $addr i32) (local $j i32) (local $at i32)
+    (local $a v128) (local $b v128) (local $am v128) (local $bm v128) (local $hits v128)
+    (local.set $a (v128.load8_splat (i32.const 0)))
+    (local.set $am (v128.load8_splat (i32.const 32)))
+    (local.set $b (v128.load8_splat (i32.const 1)))
+    (local.set $bm (v128.load8_splat (i32.const 33)))
+    (loop $next
+      (local.set $at (i32.add (local.get $p) (local.get $row)))
+      (local.set $hits (i8x16.eq (v128.and (v128.load offset=128 (local.get $at)) (local.get $am)) (local.get $a)))
+      (if (i32.gt_u (local.get $len) (i32.const 1)) (then
+        (local.set $at (i32.add (local.get $at) (local.get $rows)))
+        (local.set $hits (v128.and (local.get $hits)
+          (i8x16.eq (v128.and (v128.load offset=128 (local.get $at)) (local.get $bm)) (local.get $b))))
+        (local.set $j (i32.const 2))
+        (block $end
+          (loop $more
+            (br_if $end (i32.ge_u (local.get $j) (local.get $len)))
+            (br_if $end (i32.eqz (v128.any_true (local.get $hits))))
+            (local.set $at (i32.add (local.get $at) (local.get $rows)))
+            (local.set $hits (v128.and (local.get $hits)
+              (i8x16.eq (v128.and (v128.load offset=128 (local.get $at)) (v128.load8_splat offset=32 (local.get $j)))
+                (v128.load8_splat (local.get $j)))))
+            (local.set $j (i32.add (local.get $j) (i32.const 1)))
+            (br $more)))))
+      (local.set $addr (i32.add (local.get $out) (i32.shr_u (local.get $row) (i32.const 3))))
+      (i32.store16 (local.get $addr) (i32.or (i32.load16_u (local.get $addr)) (i8x16.bitmask (local.get $hits))))
+      (local.set $row (i32.add (local.get $row) (i32.const 16)))
+      (br_if $next (i32.lt_u (local.get $row) (local.get $rows)))))
   ;; The disk format groups all first characters, all second characters, etc.
   ;; Compare 16 rows in the same plane at once. Stop at the first plane on
   ;; which none survive. Caller masks padding in the last partial group.

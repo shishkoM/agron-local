@@ -190,6 +190,88 @@ function unpackDecimal(data,part,rows){
 function digitBytes(bytes,part,rows){
   return part.decimal?unpackDecimal(bytes,part,rows):part.len===part.plain?bytes:unpackBytes(bytes,part.plain);
 }
+// Each plane stores a pair of consecutive decimal digits. The unused
+// leading nibble of an odd width and both nibbles of a missing cell are F.
+// One SIMD workspace serves every source owned by this worker.
+const bcdPair=Uint8Array.from({length:100},(_,v)=>(v/10<<4)|v%10);
+function packedDigitColumn(rows,width,source,present){
+  if(rows<1024||width<3||width>12||typeof DIGITSB64!=='string'||vectorModule===null)return;
+  let kernel;
+  try{kernel=numericKernel??=newVectorKernel()}catch{vectorModule=null;return}
+  if(!kernel.packed)return;
+  const planes=(width+1)>>>1,buf=new Uint8Array(rows*planes);
+  const patterns=new Uint16Array(planes);
+  const limit=10**width;
+  let count=0;
+  for(let i=0;i<rows;i++){
+    if(present&&!present(i)){
+      for(let j=0;j<planes;j++)buf[j*rows+i]=255;
+      continue;
+    }
+    let v=source(i,count++);
+    checkIndex(v>=0&&v<limit);
+    for(let j=planes-1;j>0;j--){
+      buf[j*rows+i]=bcdPair[v%100];
+      v=Math.floor(v/100);
+    }
+    buf[i]=bcdPair[v]|(width&1?240:0);
+  }
+  // Skip alignments that would touch an impossible constant pair.
+  for(let j=0;j<planes;j++){
+    const start=j*rows,first=buf[start];
+    let k=start+1;
+    while(k<start+rows&&buf[k]===first)k++;
+    patterns[j]=k===start+rows?first:256;
+  }
+  return packedScanner(kernel,rows,width,buf,patterns,count);
+}
+// Do not retain the decoder callback or its original I/O buffers.
+function packedScanner(kernel,rows,width,buf,patterns,count){
+  function scan(q,mask,anchored=false,exact=false){
+    if(!q.length||q.length>width||exact&&q.length!==width||/[^0-9]/.test(q))return;
+    const {memory,packed}=kernel,out=(buf.length+287)&~3,n=Math.ceil(rows/32);
+    const pages=Math.ceil((out+4*n)/65536);
+    if(pages>memory.buffer.byteLength/65536)memory.grow(pages-memory.buffer.byteLength/65536);
+    const pattern=new Uint8Array(memory.buffer,0,64),bits=new Uint32Array(memory.buffer,out,n);
+    let copied=false;
+    outer:for(let start=width&1;start<=(width&1)+(anchored?0:width-q.length);start++){
+      const first=start>>>1,len=((start&1)+q.length+1)>>>1;
+      pattern.fill(0);
+      for(let k=0;k<q.length;k++){
+        const j=((start+k)>>>1)-first,shift=(start+k)&1?0:4;
+        pattern[j]|=(q.charCodeAt(k)-48)<<shift;
+        pattern[32+j]|=15<<shift;
+      }
+      for(let j=0;j<len;j++)if(patterns[first+j]<256&&
+        (patterns[first+j]&pattern[32+j])!==pattern[j])continue outer;
+      if(!copied){new Uint8Array(memory.buffer,128,buf.length).set(buf);bits.fill(0);copied=true}
+      packed(rows,first*rows,len,out);
+    }
+    if(!copied)return;
+    if(rows&31)bits[n-1]&=0xffffffff>>>(32-(rows&31));
+    for(let j=0;j<n;j++)mask[j]|=bits[j];
+  }
+  return {weight:buf.byteLength+192,count,dense:count===rows,scan,anchored:(q,m,e)=>scan(q,m,true,e)};
+}
+function compressedColumn(idx,seg,part,bytes){
+  const [lo,bits,count,date]=part.decimal||[];
+  if(!part.decimal||date)return calendarColumn(idx,seg,part,bytes);
+  const n=seg.n,offset=count===n?0:Math.ceil(n/8);
+  checkIndex(Number.isInteger(bits)&&bits>=0&&bits<=32&&Number.isInteger(count)&&count>0&&count<=n&&
+    Number.isSafeInteger(lo)&&lo>=0&&bytes.length===Math.max(1,offset+Math.ceil(bits*count/8)));
+  const ref=packedDigitColumn(n,part.width,(i,k)=>lo+(bits?getPacked(bytes,offset,k*bits,bits):0),
+    offset?i=>bytes[i>>>3]&(1<<(i&7)):null);
+  if(ref){checkIndex(ref.count===count);return numericCache(idx,part,ref)}
+}
+function cachedIdColumn(codes,parts){
+  const first=String(parts[0].min).length-1;
+  if(first===String(parts.at(-1).max).length-1){
+    const base=10**first;
+    const ref=packedDigitColumn(codes.length,first,i=>codes[i]-base,i=>codes[i]);
+    if(ref)return ref;
+  }
+  return idColumn(codes);
+}
 // Dense calendar pages use day codes, typically one or two bytes per
 // row. Build a per-code match table once for each query instead of scanning
 // the same ten ASCII planes for every row or retaining strings for dates.
@@ -253,7 +335,7 @@ function calendarColumn(idx,seg,part,bytes){
 }
 function digitColumn(idx,seg,part,bytes){
   checkIndex(indexCheck(bytes)===part.crc);
-  return calendarColumn(idx,seg,part,bytes)||decodedColumn(idx,seg,part,digitBytes(bytes,part,seg.n));
+  return compressedColumn(idx,seg,part,bytes)||decodedColumn(idx,seg,part,digitBytes(bytes,part,seg.n));
 }
 function decodedColumn(idx,seg,part,raw){
   let ref;
@@ -468,7 +550,7 @@ function numericText(idx,seg,group,jobs,add){
       const v=values[i],key=Math.floor(v/idStride);
       write(key,v-key*idStride);
     }
-    if(!--remaining)add(numericCache(idx,parts,codes?idColumn(codes):asciiColumn(buf,width,positions)));
+    if(!--remaining)add(numericCache(idx,parts,codes?cachedIdColumn(codes,parts):asciiColumn(buf,width,positions)));
   }
   for(const part of parts){
     if(idx.cache.has(part))accept(idx.cache.get(part).values);
@@ -731,14 +813,14 @@ async function warmDictionary(idx,lex,cycle){
 function laneBudget(lanes){
   // A 20M-row index can have more numeric bytes than compressed disk
   // bytes. Share this ceiling across all lanes, including their dictionaries.
-  return (navigator.deviceMemory>=8?640:navigator.deviceMemory>=4?304:112)*1048576/lanes;
+  return (navigator.deviceMemory>=8?1216:navigator.deviceMemory>=4?304:112)*1048576/lanes;
 }
 async function warmColumn(idx,seg,part,cycle){
   const bytes=new Uint8Array(await idx.file.slice(part.at,part.at+part.len).arrayBuffer());
   const stale=()=>warmPaused||cycle!==warmCycle||cachedNumber(idx,part);
   if(stale())return;
   checkIndex(indexCheck(bytes)===part.crc);
-  if(calendarColumn(idx,seg,part,bytes))return;
+  if(compressedColumn(idx,seg,part,bytes))return;
   const raw=part.decimal?unpackDecimal(bytes,part,seg.n):part.len===part.plain?bytes:part.plain<=maxWordBytes?
     await inflateKeys(bytes,part.plain):unpackBytes(bytes,part.plain);
   if(!stale())decodedColumn(idx,seg,part,raw);
@@ -751,7 +833,7 @@ async function warmSegment(idx,seg,seen,cycle){
   const stopped=()=>warmPaused||cycle!==warmCycle;
   const read=(at,n,apply)=>jobs.push({at,n,apply});
   for(const part of Object.values(seg.parts)){
-    const lex=idx.meta.lex[part.lex],size=lex.raw||lex.len;
+    const lex=idx.meta.lex[part.lex],size=lex.basis?lex.len:lex.raw||lex.len;
     if(size>maxWordBytes||size>idx.keyRoom)continue;
     if(!directDictionary(part,lex)){
       if(idx.smallBytes&&!seen.has(lex)&&!idx.smallBytes.has(lex)){
@@ -805,7 +887,7 @@ async function warmPostings(idx,seg,cycle){
     if(!part.len||part.len>left||part.len>2097152||idx.packed.has(part)||idx.expanded?.has(part))continue;
     const size=postingWeight(seg,part);
     const header=idx.keyBytes.get(part);
-    const expand=idx.expanded&&header&&size>part.len&&size<=left&&size<=8388608;
+    const expand=idx.expanded&&header&&size>part.len&&size<=left&&size<=8388608&&part.size<10000;
     left-=expand?size:part.len;
     jobs.push({at:part.at+part.info,n:part.len,apply:bytes=>{
       if(expand&&size<=idx.pageRoom){
@@ -910,7 +992,7 @@ function warmDigits(lanes=1,reserved=0){
       // One pending background read per worker. Foreground work wins.
       try{await steps[at++]()}catch{}
     }
-    setTimeout(next,streaming||readingLinks||writingIndex?200:4);
+    setTimeout(next,streaming||readingLinks||writingIndex?200:1);
   };
   if(steps.length)setTimeout(next,8);
 }
