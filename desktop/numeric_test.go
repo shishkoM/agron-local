@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/binary"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -42,5 +44,65 @@ func TestShortColumns(t *testing.T) {
 		if mask[0]&15 != expected {
 			t.Fatalf("%s got %d", term, mask[0])
 		}
+	}
+}
+
+func TestPackedNumericColumns(t *testing.T) {
+	// Every four-digit group occurs in each of the two packed positions.
+	const n = 10000
+	var decimals, ids []byte
+	var previous uint64
+	for i := 0; i < n; i++ {
+		v := uint64(i*10000 + ((i * 37) % 10000))
+		decimals = binary.LittleEndian.AppendUint32(decimals, uint32(v))
+		key := 1000000000 + v
+		ids = binary.AppendUvarint(ids, key-previous)
+		previous = key
+		ids = binary.AppendVarint(ids, int64(min(i, 1)))
+	}
+	var s numericSegment
+	id := s.newColumn(-1, 5, n)
+	block := pairBlock{Count: n, Delta: 1}
+	if !block.decodeIDs(ids, make([]uint32, 2*n), n, nil, id) {
+		t.Fatal("id decode")
+	}
+	for _, tc := range []struct {
+		width int
+		base  int64
+	}{{9, 0}, {10, 0}, {10, 9000000000}} {
+		d := pairBlock{Column: []byte("3"), Width: tc.width, Decimal: []int64{tc.base, 32, n, 0}}
+		if !s.addColumn(d, decimals, n) {
+			t.Fatal("decimal decode")
+		}
+		column := s.columns[len(s.columns)-1]
+		if !column.dense {
+			t.Fatal("expected dense column")
+		}
+		for i := 0; i < n; i++ {
+			v := int64(binary.LittleEndian.Uint32(decimals[4*i:])) + tc.base
+			text := fmt.Sprintf("%0*d", tc.width, v)
+			for j := 0; j < 10; j++ {
+				expect := byte(15)
+				if j < tc.width {
+					expect = text[tc.width-1-j] - '0'
+				}
+				at, shift := i+n*(j/2), 4*(j%2)
+				if column.bytes[at]>>shift&15 != expect || tc.width == 9 && id[at]>>shift&15 != expect {
+					t.Fatalf("row %d digit %d differs from %s", i, j, text)
+				}
+			}
+		}
+	}
+	d := pairBlock{Column: []byte("3"), Width: 9, Decimal: []int64{999999999, 0, 1, 0}}
+	if !s.addColumn(d, []byte{2}, 3) {
+		t.Fatal("sparse decimal")
+	}
+	last := s.columns[len(s.columns)-1]
+	if last.dense || last.bytes[0] != 255 || last.bytes[1] != 0x99 || last.bytes[2] != 255 || last.bytes[13] != 0xf9 {
+		t.Fatal("missing cells or leading nibble")
+	}
+	d.Decimal[0]++
+	if s.addColumn(d, []byte{2}, 3) {
+		t.Fatal("accepted overflow")
 	}
 }

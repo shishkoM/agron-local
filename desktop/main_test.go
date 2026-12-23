@@ -53,6 +53,8 @@ func TestFolderRead(t *testing.T) {
 		status             int
 	}{
 		{"/folder/read?i=0&r=4-3,0-3", l.host, "", 200},
+		{"/folder/read?i=0&r=4-1,5-1,6-1,0-3", l.host, "", 200},
+		{"/folder/read?i=0&r=4-1,5-1,6-1,0-9", l.host, "", 416},
 		{"/folder/read?i=1&r=0-2", l.host, "", 404},
 		{"/folder/read?i=0&r=4-9", l.host, "", 416},
 		{"/folder/files", l.host, "http://other.example", 403},

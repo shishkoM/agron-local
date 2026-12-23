@@ -20,7 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-
+	"sync/atomic"
 	"time"
 )
 
@@ -192,6 +192,9 @@ func (l *local) bySlot(s string) (entry, bool) {
 	}
 	return l.files[i], true
 }
+
+var diskReads = make(chan struct{}, 4)
+
 func (l *local) read(w http.ResponseWriter, r *http.Request) {
 	d, ok := l.bySlot(r.URL.Query().Get("i"))
 	if !ok {
@@ -218,7 +221,7 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "ranges", 400)
 		return
 	}
-	var sections []io.Reader
+	var sections []*io.SectionReader
 	var total int64
 	for _, v := range ranges {
 		a, b, _ := strings.Cut(v, "-")
@@ -233,7 +236,45 @@ func (l *local) read(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
-	io.Copy(w, io.MultiReader(sections...))
+	// Scattered SQLite leaf pages can be many seeks apart. Fetch small
+	// batches concurrently, preserving the exact requested byte order.
+	if !d.Packed && len(sections) >= 3 && total <= 2<<20 {
+		data := make([]byte, total)
+		var wg sync.WaitGroup
+		var failed atomic.Bool
+		var pos int64
+		for _, section := range sections {
+			select {
+			case diskReads <- struct{}{}:
+			case <-r.Context().Done():
+				wg.Wait()
+				return
+			}
+			dest := data[pos : pos+section.Size()]
+			pos += section.Size()
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() { <-diskReads }()
+				if _, err := io.ReadFull(section, dest); err != nil {
+					failed.Store(true)
+				}
+			}()
+		}
+		wg.Wait()
+		if failed.Load() {
+			w.Header().Del("Content-Length")
+			http.Error(w, "read failed", http.StatusInternalServerError)
+			return
+		}
+		w.Write(data)
+		return
+	}
+	for _, section := range sections {
+		if _, err := io.Copy(w, section); err != nil {
+			return
+		}
+	}
 }
 func (l *local) save(r *http.Request) (entry, error) {
 	bad := errors.New("invalid index")

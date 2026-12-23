@@ -467,6 +467,14 @@ func (d pairBlock) decodeIDs(b []byte, codes []uint32, rows int, raw []uint32, d
 			return false
 		}
 		if dst != nil {
+			// Nine digits plus the leading sentinel used by the index.
+			if key >= 1000000000 {
+				a, b := packedFour[key%10000], packedFour[key/10000%10000]
+				dst[row], dst[row+rows] = byte(a), byte(a>>8)
+				dst[row+2*rows], dst[row+3*rows] = byte(b), byte(b>>8)
+				dst[row+4*rows] = 0xf0 | byte(key/100000000-10)
+				continue
+			}
 			at := row
 			for key >= 1000 {
 				dst[at] = bcd[key%100]

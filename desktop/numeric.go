@@ -42,12 +42,22 @@ type numericTable struct {
 
 // On small devices the existing paged reader remains available.
 var nativeBudget int64 = 1296 << 20
-var preparation = make(chan struct{}, max(1, min(4, runtime.GOMAXPROCS(0)/2)))
+var preparation = make(chan struct{}, max(1, min(6, runtime.GOMAXPROCS(0)*2/3)))
 
 var bcd = func() [100]byte {
 	var v [100]byte
 	for i := range v {
 		v[i] = byte((i/10)<<4 | i%10)
+	}
+	return v
+}()
+
+// Two BCD bytes per four digits. The table fits in 20 KiB and is
+// shared by every source, including the compact ID and relation pages.
+var packedFour = func() [10000]uint16 {
+	var v [10000]uint16
+	for i := range v {
+		v[i] = uint16(bcd[i%100]) | uint16(bcd[i/100])<<8
 	}
 	return v
 }()
@@ -103,11 +113,16 @@ func (s *numericSegment) addShortColumn(d pairBlock, b []byte, n int) bool {
 	return true
 }
 func (s *numericSegment) newColumn(field, width, n int) []byte {
-	b := make([]byte, width*n+16)
-	for i := range b {
-		b[i] = 255
+	return s.allocateColumn(field, width, n, false)
+}
+func (s *numericSegment) allocateColumn(field, width, n int, dense bool) []byte {
+	var b []byte
+	if dense {
+		b = make([]byte, width*n+16)
+	} else {
+		b = bytes.Repeat([]byte{255}, width*n+16)
 	}
-	s.columns = append(s.columns, numericColumn{field: field, bytes: b})
+	s.columns = append(s.columns, numericColumn{field: field, bytes: b, dense: dense})
 	return b
 }
 func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
@@ -130,9 +145,9 @@ func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
 		return false
 	}
 	width := (d.Width + 1) / 2
-	dst := s.newColumn(field, width, n)
+	dst := s.allocateColumn(field, width, n, count == n)
 	s.columns[len(s.columns)-1].width = d.Width
-	s.columns[len(s.columns)-1].dense = count == n
+
 	values := b[offset:]
 	used := 0
 	for i := 0; i < n; i++ {
@@ -144,6 +159,20 @@ func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
 		}
 		v := uint64(base) + uint64(pairValue(values, used*bits, bits))
 		used++
+		if width == 5 {
+			hi := v / 100000000
+			if hi >= 100 || d.Width == 9 && hi >= 10 {
+				return false
+			}
+			a, b := packedFour[v%10000], packedFour[v/10000%10000]
+			dst[i], dst[i+n] = byte(a), byte(a>>8)
+			dst[i+2*n], dst[i+3*n] = byte(b), byte(b>>8)
+			dst[i+4*n] = bcd[hi]
+			if d.Width == 9 {
+				dst[i+4*n] |= 240
+			}
+			continue
+		}
 		at := i
 		for j := 1; j < width; j++ {
 			dst[at] = bcd[v%100]
