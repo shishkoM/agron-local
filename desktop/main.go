@@ -35,6 +35,7 @@ type entry struct {
 	Auto      bool     `json:"managed,omitempty"`
 	Skip      []string `json:"skip,omitempty"`
 	Packed    bool     `json:"packed,omitempty"`
+	Batch     bool     `json:"nativeBatch,omitempty"`
 	Lists     bool     `json:"nativeLists,omitempty"`
 	Native    bool     `json:"nativeDigits,omitempty"`
 	Quick     *entry   `json:"quick,omitempty"`
@@ -322,6 +323,8 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data := append([]entry{}, l.files...)
 		l.mu.RUnlock()
 		json.NewEncoder(w).Encode(data)
+	case "POST batch":
+		l.batch(w,r)
 	case "POST lists":
 		l.selectedLists(w, r)
 	case "POST digits":

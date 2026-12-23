@@ -21,6 +21,8 @@ type numericColumn struct {
 	bytes []byte
 }
 type numericSegment struct {
+	fields map[int]wordField
+ expected map[int]bool
 	days      []dayColumn
 	done      chan struct{}
 	ok        bool
@@ -31,10 +33,11 @@ type numericSegment struct {
 }
 type numericTable struct {
 	byStart map[int]*numericSegment
+ catalog *wordCatalog
 }
 
 // On small devices the existing paged reader remains available.
-var nativeBudget int64 = 1168 << 20
+var nativeBudget int64 = 1296 << 20
 var preparation = make(chan struct{}, max(1, min(3, runtime.GOMAXPROCS(0)/3)))
 
 var bcd = func() [100]byte {
@@ -175,9 +178,14 @@ func (l *local) openNumbers() {
 				need += p.cost()
 			}
 		}
-		if need > 0 && need+l.listRAM <= 352<<20 && need+l.listRAM+l.numericRAM <= nativeBudget {
+		if need > 0 && need+l.listRAM <= 480<<20 && need+l.listRAM+l.numericRAM <= nativeBudget {
 			l.listRAM += need
 			l.files[i].Lists = true
+			if c,b:=newCatalog(meta);c!=nil&&b+l.listRAM+l.numericRAM<=nativeBudget{
+				l.listRAM+=b
+				l.files[i].Batch=true
+				l.numbers[i].catalog=c
+			}
 			for _, s := range l.numbers[i].byStart {
 				s.listReady = make(chan struct{})
 			}
@@ -268,6 +276,10 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 						p.lists[id] = part.read(r)
 					}
 				}
+				if t.catalog!=nil{
+ p.expected=make(map[int]bool)
+ for id:=range seg.Parts{p.expected[id]=true}
+ p.fields=t.catalog.readFields(r,seg,p.lists)}
 				close(p.listReady)
 			}
 		}()
@@ -337,6 +349,36 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		mask := out[j*size : (j+1)*size]
+		seg.scanDigits(q,text,mask)
+		for n := seg.n; n < size*8; n++ {
+			mask[n>>3] &= ^byte(1 << (n & 7))
+		}
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+	w.Write(out)
+}
+
+func scanNumber(b []byte, n int, text string, mask []byte) {
+	width := (len(b) - 16) / n
+	for parity := 0; parity < 2; parity++ {
+		var q [16]byte
+		length := (len(text) + parity + 1) / 2
+		if length > width {
+			continue
+		}
+		for j := 0; j < len(text); j++ {
+			at, shift := (parity+j)/2, 4*((parity+j)&1)
+			q[at] |= (text[len(text)-1-j] - 48) << shift
+			q[8+at] |= 15 << shift
+		}
+		for col := 0; col+length <= width; col++ {
+			matchBCD(&b[col*n], n, &q, length, &mask[0])
+		}
+	}
+}
+
+func (seg *numericSegment)scanDigits(q digitRequest,text string,mask []byte){
 		for _, col := range seg.columns {
 			if q.Phone && (col.field != -2 || q.Exact && len(text) != col.width) {
 				continue
@@ -366,30 +408,4 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		for n := seg.n; n < size*8; n++ {
-			mask[n>>3] &= ^byte(1 << (n & 7))
-		}
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
-	w.Write(out)
-}
-
-func scanNumber(b []byte, n int, text string, mask []byte) {
-	width := (len(b) - 16) / n
-	for parity := 0; parity < 2; parity++ {
-		var q [16]byte
-		length := (len(text) + parity + 1) / 2
-		if length > width {
-			continue
-		}
-		for j := 0; j < len(text); j++ {
-			at, shift := (parity+j)/2, 4*((parity+j)&1)
-			q[at] |= (text[len(text)-1-j] - 48) << shift
-			q[8+at] |= 15 << shift
-		}
-		for col := 0; col+length <= width; col++ {
-			matchBCD(&b[col*n], n, &q, length, &mask[0])
-		}
-	}
-}
+ }

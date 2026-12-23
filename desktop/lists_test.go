@@ -20,7 +20,7 @@ func TestListReaderChecksBeforeServing(t *testing.T) {
 	p := listPage{At: 8, Size: n, Info: len(head), Plain: n, Len: n, CRC: crc32.ChecksumIEEE(head)}
 	raw := append(append(make([]byte, 8), head...), body...)
 	data := p.read(bytes.NewReader(raw))
-	if data == nil || data.offsets[n] != n || !bytes.Equal(data.raw, body) {
+	if data == nil || data.count != n || !bytes.Equal(data.list(n-1), []byte{2}) || !bytes.Equal(data.raw, body) {
 		t.Fatal("list mismatch")
 	}
 	for _, at := range []int{8, len(raw) - 1} {
