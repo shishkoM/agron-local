@@ -29,3 +29,18 @@ func TestNumericMasks(t *testing.T) {
 		}
 	}
 }
+
+func TestShortColumns(t *testing.T) {
+	s := numericSegment{n: 4}
+	p := pairBlock{Column: []byte("3"), Chars: "0123", Width: 3}
+	if !useColumn(p) || !s.addShortColumn(p, []byte{'0', '3', 0, '2', '1', '2', 0, 0, '2', 0, 0, 0}, 4) {
+		t.Fatal("expected short column")
+	}
+	for term, expected := range map[string]byte{"0": 1, "32": 2, "12": 1, "2": 11, "20": 0} {
+		mask := make([]byte, 4)
+		scanNumber(s.columns[0].bytes, 4, term, mask)
+		if mask[0]&15 != expected {
+			t.Fatalf("%s got %d", term, mask[0])
+		}
+	}
+}

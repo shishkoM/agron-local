@@ -113,13 +113,18 @@ function parallelNumbers(idx,plan){
 // the requested masks. An incomplete response must use the ordinary reader.
 async function nativeNumbers(idx,seg,msg,stale){
   if(!idx.file.nativeDigits)return;
-  const requests=msg.requests.filter(q=>!q.quickPair&&!q.anchor&&!q.age&&q.field==null&&
+  const requests=msg.requests.filter(q=>!q.quickPair&&!q.age&&q.field==null&&
+    (!q.anchor||q.phoneOnly&&q.anchor==='equal')&&
     (q.phoneOnly?/^\d{1,12}$/.test(q.alias):(!q.alias||q.alias===q.raw)&&/^\d{1,12}$/.test(q.raw)));
   if(!requests.length)return;
   const controller=new AbortController();
-  wordReads.set(msg.ticket,controller);
+  // The other columns of this same request may read their own ranges
+  // concurrently. Both keys are cancelled by the same integer ticket.
+  const key=msg.ticket-.5;
+  wordReads.set(key,controller);
+  for(const q of requests)q.nativePending=true;
   try{
-    const body=JSON.stringify(requests.map(q=>({terms:[q.phoneOnly?q.alias:q.raw],phone:!!q.phoneOnly,skip:Array.from(q.skip||[]).filter(x=>x>=0)})));
+    const body=JSON.stringify(requests.map(q=>({terms:[q.phoneOnly?q.alias:q.raw],phone:!!q.phoneOnly,exact:q.anchor==='equal',skip:Array.from(q.skip||[]).filter(x=>x>=0)})));
     const response=await fetch(idx.file.localBase+'digits?i='+idx.file.slot+'&s='+seg.start,{
       method:'POST',headers:{'X-Index':'agron-v10'},body,signal:controller.signal});
     if(!response.ok||stale())return;
@@ -127,7 +132,7 @@ async function nativeNumbers(idx,seg,msg,stale){
     if(stale()||data.byteLength!==requests.length*size*4)return;
     msg.io=(msg.io||0)+data.byteLength;
     requests.forEach((q,i)=>{q.nativeMask=new Uint32Array(data,i*size*4,size)});
-  }catch{}finally{wordReads.delete(msg.ticket)}
+  }catch{}finally{wordReads.delete(key)}
 }
 let laneIndexes,cancelledThrough=0;
 async function numericMessage(msg){
@@ -195,7 +200,7 @@ async function numericMessage(msg){
     // Send only the address hits separately. The parent owns the current
     // source selection and applies its conflict mask before unioning hits.
     const matches=[],stale=()=>ticket<=cancelledThrough;
-    if(idx.file.nativeDigits)await nativeNumbers(idx,seg,msg,stale);
+    const native=idx.file.nativeDigits&&nativeNumbers(idx,seg,msg,stale);
     if(stale())return;
     for(const q of msg.requests){
       const hidden=q.skip?{skip:q.skip}:null,mask=new Uint32Array(Math.ceil(seg.n/32));
@@ -207,6 +212,21 @@ async function numericMessage(msg){
         idx.file.readRanges?msg:null);
       syncBytes+=requestedBytes-before;
       if(work)await work;
+      if(q.nativePending){
+        await native;
+        if(stale())return;
+        if(q.nativeMask){
+          for(let i=0;i<mask.length;i++)mask[i]|=q.nativeMask[i];
+        }else{
+          // A missing native page must cause a complete ordinary scan.
+          q.nativePending=false;
+          mask.fill(0);
+          const extra=requestedBytes;
+          const retry=freeNumbers(idx,[state],{...q,hidden},new Map([[state,mask]]),stale,msg);
+          syncBytes+=requestedBytes-extra;
+          if(retry)await retry;
+        }
+      }
       if(stale())return;
       buffers.push(mask.buffer);
       if(hidden?.address)buffers.push(hidden.address.buffer);
@@ -570,7 +590,7 @@ async function fetchLists(idx,seg,ticket,lists,stale){
     if(!res.ok)throw Error();
     const bytes=new Uint8Array(await res.arrayBuffer()),dv=new DataView(bytes.buffer);
     if(stale())return;
-    requestedBytes+=bytes.length;
+    lists.bytes=bytes.length;
     let at=0;
     for(const {selected,dir} of lists){
       const pieces=[];
@@ -618,29 +638,40 @@ async function wordMessage({slot,start,ticket,queries,ahead}){
     }
     const remote=lists.length&&fetchLists(idx,seg,ticket,lists,stale);
     if(jobs.length)gatherRanges(idx.file,jobs);
-    if(remote)await remote;
-    if(stale())return;
-    for(const {query,cond,readAhead} of prepared){
-      const {skip,i,retain}=query;
-      idx.readAhead=readAhead;
-      const fields=[];
-      const mask=new Uint32Array(Math.ceil(seg.n/32));
-      let home;
-      for(const group of cond.groups){
-        const found=readMatching(idx,seg,{...cond,group});
-        if(retain?.includes(group)){
-          const field=found||new Uint32Array(mask.length);
-          fields.push([group,field]);buffers.push(field.buffer);
+    // The next segment can resolve its dictionary ordinals while the
+    // local reader is collecting these lists. Only the synchronous decode
+    // touches readAhead. Restore it before a different ticket resumes.
+    const used=requestedBytes-before;
+    const deliver=()=>{
+      if(stale())return;
+      const prior=idx.readAhead,base=requestedBytes;
+      try{
+        for(const {query,cond,readAhead} of prepared){
+          const {skip,i,retain}=query;
+          idx.readAhead=readAhead;
+          const fields=[];
+          const mask=new Uint32Array(Math.ceil(seg.n/32));
+          let home;
+          for(const group of cond.groups){
+            const found=readMatching(idx,seg,{...cond,group});
+            if(retain?.includes(group)){
+              const field=found||new Uint32Array(mask.length);
+              fields.push([group,field]);buffers.push(field.buffer);
+            }
+            if(!found)continue;
+            const dest=skip?.has(group)?(home??=new Uint32Array(mask.length)):mask;
+            for(let k=0;k<dest.length;k++)dest[k]|=found[k];
+          }
+          buffers.push(mask.buffer);
+          if(home)buffers.push(home.buffer);
+          matches.push({i,mask,home,fields});
         }
-        if(!found)continue;
-        const dest=skip?.has(group)?(home??=new Uint32Array(mask.length)):mask;
-        for(let k=0;k<dest.length;k++)dest[k]|=found[k];
-      }
-      buffers.push(mask.buffer);
-      if(home)buffers.push(home.buffer);
-      matches.push({i,mask,home,fields});
-    }
-    postMessage({ticket,matches,bytes:requestedBytes-before},buffers);
+        postMessage({ticket,matches,bytes:used+(remote?lists.bytes||0:0)+requestedBytes-base},buffers);
+      }finally{idx.readAhead=prior}
+    };
+    if(remote){
+      remote.then(deliver).catch(()=>{if(!stale())postMessage({ticket,bytes:used})});
+    }else deliver();
   }catch{
     if(ticket>cancelledThrough)postMessage({ticket,bytes:requestedBytes-before});
   }finally{

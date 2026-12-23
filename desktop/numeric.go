@@ -17,6 +17,7 @@ import (
 // a missing digit, so a match cannot cross a blank or a number boundary.
 type numericColumn struct {
 	field int
+	width int
 	bytes []byte
 }
 type numericSegment struct {
@@ -44,14 +45,35 @@ var bcd = func() [100]byte {
 }()
 
 func useColumn(d pairBlock) bool {
-	return len(d.Decimal) == 4 && d.Decimal[3] == 0 && string(d.Column) != `"phone"`
+	if string(d.Column)==`"phone"`{return false}
+	if len(d.Decimal)!=0{return len(d.Decimal)==4 && d.Decimal[3]==0}
+	if d.Width<1||d.Width>7||d.Chars==""||string(d.Column)==`"both"`{return false}
+	for _,c:=range d.Chars{if c<'0'||c>'9'{return false}}
+	return true
+}
+// Raw columns are transposed, with the first digit at the left and
+// zero bytes filling shorter rows. Keep padding distinct from digit zero.
+func(s *numericSegment)addShortColumn(d pairBlock,b []byte,n int)bool{
+	field,err:=strconv.Atoi(string(d.Column))
+	if err!=nil||field<0||len(b)!=d.Width*n{return false}
+	dst:=s.newColumn(field,(d.Width+1)/2,n)
+	for plane:=0;plane<d.Width;plane++{
+		at:=plane/2*n
+		shift:=4*(plane%2)
+		for i,c:=range b[(d.Width-1-plane)*n:(d.Width-plane)*n]{
+			if c==0{continue}
+			if c<'0'||c>'9'{return false}
+			dst[at+i]=dst[at+i]&^(15<<shift)|(c-'0')<<shift
+		}
+	}
+	return true
 }
 func (s *numericSegment) newColumn(field, width, n int) []byte {
 	b := make([]byte, width*n+16)
 	for i := range b {
 		b[i] = 255
 	}
-	s.columns = append(s.columns, numericColumn{field, b})
+	s.columns = append(s.columns, numericColumn{field:field, bytes:b})
 	return b
 }
 func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
@@ -75,6 +97,7 @@ func (s *numericSegment) addColumn(d pairBlock, b []byte, n int) bool {
 	}
 	width := (d.Width + 1) / 2
 	dst := s.newColumn(field, width, n)
+	s.columns[len(s.columns)-1].width = d.Width
 	values := b[offset:]
 	used := 0
 	for i := 0; i < n; i++ {
@@ -170,7 +193,7 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 		total += seg.N
 		for _, d := range seg.Digits {
 			if useColumn(d) {
-				if d.Width < 3 || d.Width > 12 {
+				if d.Width < 1 || d.Width > 12 {
 					return false
 				}
 				bytes += int64(seg.N*((d.Width+1)/2) + 16)
@@ -227,6 +250,7 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 
 type digitRequest struct {
 	Phone bool
+	Exact bool
 	Terms []string
 	Skip  []int
 }
@@ -287,7 +311,7 @@ func (l *local) searchNumbers(w http.ResponseWriter, r *http.Request) {
 		}
 		mask := out[j*size : (j+1)*size]
 		for _, col := range seg.columns {
-			if q.Phone && col.field != -2 {
+			if q.Phone && (col.field != -2 || q.Exact && len(text)!=col.width) {
 				continue
 			}
 			skip := false

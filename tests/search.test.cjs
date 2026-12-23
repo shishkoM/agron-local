@@ -1855,3 +1855,58 @@ test('background maintenance repacks the primary companion first and updates the
   assert.equal(timers.length,0);
   assert.equal(events.length,4);
 });
+
+test('completed months account for the day, the birthday and the end of life',()=>{
+  const now=new Date(2026,11,23,12);
+  assert.equal(ctx.ageLabel('2000-12-24','',now),'25 ו־11 חודשים');
+  assert.equal(ctx.ageLabel('2000-12-23','',now),'26');
+  assert.equal(ctx.ageLabel('2000-10-23','',now),'26 וחודשיים');
+  assert.equal(ctx.ageLabel('1930-05-23','2019-11-22',now),'89 ו־5 חודשים – בפטירה');
+  assert.equal(ctx.ageLabel('1930-05-23','2019-05-23',now),'89 – בפטירה');
+  assert.equal(ctx.ageLabel('1930','2019',now),'כ־89 שנים – בפטירה');
+  assert.equal(ctx.ageLabel('2000-01-01','1999-02-03',now),'');
+  assert.equal(ctx.calculatedAge(['1930-05-23','2019-05-22'],{born:0,death:1},now),'88');
+});
+
+test('fixed ages override live ages for sparse rows only',()=>{
+  const db=companionContext();db.atob=atob;
+  const bytes=new Uint8Array(32);
+  let at=0;
+  for(const v of [1,89*12+5+1,2,88*12+1,31,0])at=db.putV(bytes,at,v);
+  const seg={fixedAges:Buffer.from(bytes.subarray(0,at)).toString('base64'),n:34};
+  const mask=new Uint32Array([6,3]);
+  db.fixedAgeMatches(seg,{years:89,fixed:true},mask);
+  assert.deepEqual([...mask],[3,1]);
+});
+
+test('packed decimal lanes agree with text on odd widths, blank cells, zeroes and tail rows',()=>{
+  const db=companionContext();
+  db.atob=atob;
+  db.DIGITSB64=fs.readFileSync(path.join(__dirname,'../dist/digits.wasm')).toString('base64');
+  for(let width=3;width<=12;width++){
+    const n=1057,rows=Array.from({length:n},(_,i)=>i%7===0?'':String(i*77171%10**width).padStart(width,'0'));
+    const col=db.packedDigitColumn(n,width,i=>Number(rows[i]),i=>Boolean(rows[i]));
+    assert.ok(col);
+    for(const op of [null,'prefix','equal'])for(const q of ['0','00','17','117','999',rows[23],rows[47].slice(-3)]){
+      const mask=new Uint32Array(Math.ceil(n/32));
+      db.addColumnMatches(col,q,mask,op);
+      const expected=new Uint32Array(mask.length);
+      rows.forEach((s,i)=>{
+        if(op==='equal'?s===q:op==='prefix'?s.startsWith(q):s.includes(q))expected[i>>>5]|=1<<(i&31);
+      });
+      assert.deepEqual(mask,expected);
+    }
+  }
+});
+
+test('a short local list response uses the ordinary verified directory',async()=>{
+  const db=companionContext();
+  Object.assign(db,{AbortController,requestedBytes:0,fetch:async()=>({ok:true,arrayBuffer:async()=>new ArrayBuffer(1)})});
+  vm.runInContext(read('web/parallel.js'),db);
+  const idx={file:{nativeLists:true}},dir={},seg={start:0},lists=[{dir,group:0,selected:[1]}];
+  db.postingDirectory=()=>({checked:true});
+  await db.fetchLists(idx,seg,1,lists,()=>false);
+  assert.equal(idx.file.nativeLists,false);
+  assert.equal(dir.checked,true);
+  assert.equal(dir.pieces,undefined);
+});

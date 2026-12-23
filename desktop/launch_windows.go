@@ -170,9 +170,9 @@ func lockPack(f *os.File) error {
 // exceed this process-wide allowance stays on the paged reader.
 func init() {
 	var mem struct {
-		Size, Load uint32
+		Size, Load  uint32
 		Total, Free uint64
-		Other [5]uint64
+		Other       [5]uint64
 	}
 	mem.Size = uint32(unsafe.Sizeof(mem))
 	if ok, _, _ := kernel.NewProc("GlobalMemoryStatusEx").Call(uintptr(unsafe.Pointer(&mem))); ok != 0 {

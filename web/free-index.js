@@ -280,9 +280,13 @@ function calendarColumn(idx,seg,part,bytes){
   if(!date||count!==seg.n||bits>16||count<1024||part.width!==10||
     !Number.isInteger(bits)||bits<0||!Number.isSafeInteger(lo)||lo<372000||
     lo+2**bits>3720000||bytes.length!==Math.max(1,Math.ceil(bits*count/8)))return;
-  const codes=bits<=8?new Uint8Array(count):new Uint16Array(count);
-  let high=0;
-  for(let i=0;i<count;i++){
+  // Fixed byte widths are already in the desired layout on little-endian
+  // machines. Do not copy full birth-date columns just to reconstruct them.
+  const direct=bits===8||bits===16&&!(bytes.byteOffset&1)&&new Uint8Array(new Uint16Array([1]).buffer)[0]===1;
+  const codes=direct?(bits===8?bytes:new Uint16Array(bytes.buffer,bytes.byteOffset,count)):
+    bits<=8?new Uint8Array(count):new Uint16Array(count);
+  let high=direct?2**bits-1:0;
+  if(!direct)for(let i=0;i<count;i++){
     const code=bits?getPacked(bytes,0,i*bits,bits):0;
     codes[i]=code;if(code>high)high=code;
   }
@@ -635,7 +639,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
       }
     }
     for(const part of seg.digits){
-      if(q.nativeMask&&nativeDecimal(part)&&!q.hidden?.skip.has(part.column))continue;
+      if((q.nativePending||q.nativeMask)&&nativeDecimal(part)&&!q.hidden?.skip.has(part.column))continue;
       if(quick&&!q.quickSkip.has(part.column)||paired?.has(part))continue;
       if(q.field!=null&&part.column!==q.field)continue;
       let terms,op=q.anchor;
@@ -678,7 +682,7 @@ function freeNumbers(idx,states,q,masks,stale,request){
         }});
       }else jobs.push({at:part.at,n:part.len,apply:b=>add(digitColumn(idx,seg,part,b))});
     }
-    if(q.nativeMask||quick||!q.raw||q.field!=null)continue;
+    if(q.nativePending||q.nativeMask||quick||!q.raw||q.field!=null)continue;
     for(const group of [seg,...seg.routes||[]]){
       if(paired?.has(group.numbers))continue;
       const prefix=group.prefix||'';
@@ -813,7 +817,8 @@ async function warmDictionary(idx,lex,cycle){
   idx.keyBytes.set(lex,bytes);idx.keyRoom-=size;
 }
 function nativeDecimal(part){
-  return part.decimal?.length===4&&!part.decimal[3]&&part.column!=='phone';
+  if(!part.decimal)return part.width<=7&&typeof part.column==='number'&&/^[0-9]+$/.test(part.chars);
+  return part.decimal.length===4&&!part.decimal[3]&&part.column!=='phone';
 }
 function laneBudget(lanes){
   // A 20M-row index can have more numeric bytes than compressed disk
