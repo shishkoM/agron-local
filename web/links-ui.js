@@ -87,7 +87,8 @@ function relationCard(state,entry,n){
   const m=maps[entry.s],t=recordTitle(entry);
   const b=btn('','relcard',()=>{
     const restore=body.scrollTop;
-    details(-1,entry,()=>openLinks(state.item,state.kind,state.back,restore));
+    const matches=rows.find(x=>(x.members||[x]).some(y=>y.s===entry.s&&y.i===entry.i));
+    details(-1,matches||entry,()=>openLinks(state.item,state.kind,state.back,restore));
   });
   const info=el('div','relName');info.append(textLine('b',t));
   const sub=home(entry.row,m);
