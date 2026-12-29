@@ -877,7 +877,7 @@ function details(pos,selected=null,goBack=null,view=null,member=null,choices={})
     picker.onchange=()=>details(pos,group,goBack,view,picker.value===''?null:Number(picker.value),choices);
     label.append(picker);body.append(label);
   }
-  const title=displayName(r,m)||v('place')||home(r,m,itemHome(item,m))||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
+  const title=(merged&&nameParts(group)?.full)||displayName(r,m)||v('place')||home(r,m,itemHome(item,m))||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
   const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',merged?group.members.map(x=>dbs[x.s].label).join(' · '):meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
   addLinks(item,reopen,group.members,choices);
   if(v('booth')||v('place')||v('dest')){
