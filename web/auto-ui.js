@@ -278,7 +278,7 @@ async function startApplication(){
 }
 startApplication().catch(()=>warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.'));
 
-if(portableMode){
+if(typeof window!=='undefined'&&portableMode){
   const checkRelease=async(method='GET')=>{
     const r=await fetch(localBase+'update',{method,headers:{'X-Index':'agron-v10'}});
     if(!r.ok)throw Error('update');
