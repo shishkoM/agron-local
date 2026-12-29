@@ -1,4 +1,4 @@
-name: Windows desktop
+name: Windows desktop (private build)
 on:
   push:
     branches: [main]
