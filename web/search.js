@@ -46,7 +46,7 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
       const v=norm(value(row,m,k));
       return matchIdentifier(v,q,compat&&!exact&&k==='number');
     });
-    else if(k==='person')tests.push(row=>like(displayName(row,m),q));
+    else if(k==='person')tests.push(row=>like(displayName(row,m),q)||like([value(row,m,'first'),value(row,m,'last')].filter(Boolean).join(' '),q));
     else tests.push(row=>like(value(row,m,k),q));
   }
   for(const c of custom){
