@@ -917,8 +917,12 @@ function details(pos,selected=null,goBack=null,view=null,member=null,choices={})
     if(field&&!chosenColumn(field))return;
     if(i===m.address){
       const location=itemHome(item,m);
-      add(fields.address[0],location.address);
-      for(const key of homeFields)add(fields[key][0],location[key]);
+      // Only show derived address fields whose columns are enabled.
+      const visible=sheetFields(dbs,maps,item.s,[item.s]);
+      for(const key of ['address',...homeFields]){
+        const col=visible.find(f=>f.mapped===key);
+        if(!col||chosenColumn(col))add(fields[key][0],location[key]);
+      }
       return;
     }
     if(m.address!=null&&homeFields.some(k=>m[k]===i))return;
