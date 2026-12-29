@@ -357,6 +357,8 @@ func (l *local) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET ":
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(page)
+	case "GET update", "POST update":
+		l.update(w, r)
 	case "GET settings", "POST settings":
 		l.settings(w, r)
 	case "GET files":
