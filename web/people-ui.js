@@ -126,7 +126,27 @@ function sheetText(field,item){
   const raw=idx!=null?row[idx]??'':'';
   return field.mapped==='number'?displayIdentity(raw):raw;
 }
+// Elector is the current-name source; other sources may retain an earlier surname.
+function nameParts(item){
+  const members=item.members||[item];
+  const e=members.find(x=>/elector|אלקטור/i.test(dbs[x.s].label+' '+(dbs[x.s].origin||'')));
+  if(!e)return null;
+  const em=maps[e.s],full=displayName(e.row,em).trim();
+  const words=full.split(/\\s+/);
+  if(words.length<2)return null;
+  const current=words.slice(1).join(' '),first=words[0];
+  const others=members.filter(x=>x!==e).map(x=>{
+    const m=maps[x.s];return value(x.row,m,'last')||displayName(x.row,m).trim().split(/\\s+/).slice(1).join(' ');
+  }).filter(hasCellValue);
+  const previous=[...new Set(others.filter(x=>norm(x)!==norm(current)))];
+  return previous.length?{first,current,previous,full:first+' '+current+' - '+previous.join(' / ')}:null;
+}
 function sheetValues(field,item){
+  const names=item.members&&nameParts(item);
+  if(names){
+    const val=field.mapped==='person'?names.full:field.mapped==='last'?names.current:field.mapped==='former'?names.previous.join(' / '):null;
+    if(val!=null)return [{text:val,title:val}];
+  }
   if(!item.members){
     const text=sheetText(field,item);
     return hasCellValue(text)?[{text,title:text}]:[];
