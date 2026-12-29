@@ -277,3 +277,25 @@ async function startApplication(){
   load();
 }
 startApplication().catch(()=>warning('טעינת הממשק נכשלה. יש לפתוח מחדש את התוכנה.'));
+
+if(portableMode){
+  const checkRelease=async(method='GET')=>{
+    const r=await fetch(localBase+'update',{method,headers:{'X-Index':'agron-v10'}});
+    if(!r.ok)throw Error('update');
+    return r.json();
+  };
+  window.addEventListener('load',async()=>{
+    if(!navigator.onLine)return;
+    try{
+      const result=await checkRelease();
+      if(!result.available||modal.open)return;
+      pop('עדכון אגרון מקומי');
+      body.append(el('p',null,'פורסמה גרסה חדשה: '+result.version+'. הנתונים והאינדקסים יישמרו.'));
+      foot.append(btn('אחר כך','outlined',closePop),btn('עדכון והפעלה מחדש','primary',async()=>{
+        const status=el('p',null,'מוריד ובודק את העדכון…');body.append(status);
+        foot.replaceChildren();
+        try{await checkRelease('POST')}catch{status.textContent='העדכון נכשל. בדקו חיבור והרשאות כתיבה.';foot.append(btn('סגירה','outlined',closePop))}
+      }));
+    }catch{}
+  });
+}
