@@ -1059,7 +1059,17 @@ function addLinks(item,back,members=[item],choices={}){
       button.dataset.link=kind;
       button.title=why||dbs[entry.s].label;
       if(why)button.classList.add('noData');
-      controls.append(button);
+      const pair=kind==='parents'||kind==='siblings'?'parents':kind==='spouses'||kind==='kids'?'spouses':null;
+      if(!pair){controls.append(button);continue}
+      let group=controls.querySelector('[data-pair="'+pair+'"]');
+      if(!group){
+        group=el('div','relationPair');group.dataset.pair=pair;
+        group.style.cssText='display:inline-flex;gap:1px;overflow:hidden;border:1px solid var(--border);border-radius:8px';
+        group.setAttribute('role','group');group.setAttribute('aria-label',pair==='parents'?'הורים ואחים':'בני זוג וילדים');
+        controls.append(group);
+      }
+      button.style.cssText='border:0;border-radius:0;flex:1';
+      group.append(button);
     }
   }
   for(const [key,title] of [['family','מקור לקרובים'],['building','מקור לשכנים']]){
