@@ -612,7 +612,8 @@ async function process(msg,token){
     }
   }
   if(msg.op==='page'&&(msg.link||serial===msg.serial)){
-    const data=await page(msg.link?linkedResults:results,msg.start,msg.limit);
+    let data=await page(msg.link?linkedResults:results,msg.start,msg.limit);
+    if(msg.link&&allPeople)data=await expandPeople(data,allPeople);
     postMessage({tag:'page',serial:msg.serial,data:indexedHomes(data),start:msg.start,uid:msg.uid,link:msg.link});
   }
 }
