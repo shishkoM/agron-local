@@ -132,11 +132,11 @@ function nameParts(item){
   const e=members.find(x=>/elector|אלקטור/i.test(dbs[x.s].label+' '+(dbs[x.s].origin||'')));
   if(!e)return null;
   const em=maps[e.s],full=displayName(e.row,em).trim();
-  const words=full.split(/\\s+/);
+  const words=full.split(/\s+/);
   if(words.length<2)return null;
   const current=words.slice(1).join(' '),first=words[0];
   const others=members.filter(x=>x!==e).map(x=>{
-    const m=maps[x.s];return value(x.row,m,'last')||displayName(x.row,m).trim().split(/\\s+/).slice(1).join(' ');
+    const m=maps[x.s];return value(x.row,m,'last')||displayName(x.row,m).trim().split(/\s+/).slice(1).join(' ');
   }).filter(hasCellValue);
   const previous=[...new Set(others.filter(x=>norm(x)!==norm(current)))];
   return previous.length?{first,current,previous,full:first+' '+current+' - '+previous.join(' / ')}:null;
