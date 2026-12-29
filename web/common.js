@@ -345,7 +345,7 @@ function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]
       if(!names.has(key))columns.push({key,mapped,label,raw:label,idx:new Map()});
     }
   }
-  if(source<0&&sources.some(s=>/elector|אלקטור/i.test(dbs[s].label+' '+(dbs[s].origin||'')))&&sources.length>1)&&!columns.some(f=>f.mapped==='former')){
+  if(source<0&&sources.some(s=>/elector|אלקטור/i.test(dbs[s].label+' '+(dbs[s].origin||'')))&&sources.length>1&&!columns.some(f=>f.mapped==='former')){
     const at=columns.findIndex(f=>f.mapped==='last');
     columns.splice(at<0?columns.length:at+1,0,{key:'field:former',mapped:'former',label:'שם קודם',raw:'שם קודם',idx:new Map()});
   }
