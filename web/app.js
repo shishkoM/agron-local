@@ -899,7 +899,7 @@ function details(pos,selected=null,goBack=null,view=null,member=null,choices={})
     const full=new Map(group.members.map(({s})=>[s,maps[s].address]));
     if([...full.values()].some(i=>i!=null))combined.push({mapped:'address',idx:full,label:fields.address[0]});
     for(const field of combined){
-      if(field.src)continue;
+      if(field.src||!chosenColumn(field))continue;
       const lines=sheetValues(field,group);
       const shown=[...new Set(lines.map(line=>displayField(field.mapped,line.text)).filter(hasCellValue))];
       if(!shown.length)continue;
@@ -912,6 +912,8 @@ function details(pos,selected=null,goBack=null,view=null,member=null,choices={})
   }else{
   meta.cols.forEach((c,i)=>{
     if(i===m.age)return;
+    const field=sheetFields(dbs,maps,item.s,[item.s]).find(f=>f.idx.get(item.s)===i);
+    if(field&&!chosenColumn(field))return;
     if(i===m.address){
       const location=itemHome(item,m);
       add(fields.address[0],location.address);
