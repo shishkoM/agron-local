@@ -1067,7 +1067,7 @@ function addLinks(item,back,members=[item],choices={}){
       const why=reasons.every(Boolean)?reasons[0]:'';
       const button=btn(title,'relbtn',()=>{
         if(why){msg.textContent=why+' ניתן לבדוק את השדות ב״שיוך עמודות״.';msg.hidden=false;return}
-        openLinks(entry,kind,back);
+        openLinks({...entry,members},kind,back,0,members);
       });
       button.dataset.link=kind;button.title=why||dbs[entry.s].label;
       if(why)button.classList.add('noData');
