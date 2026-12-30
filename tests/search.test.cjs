@@ -2035,7 +2035,7 @@ test('family lookups scan both linked sources and merge matching relatives',asyn
     ]}
   ];
   const {db}=peopleFixture(tables);
-  const items=[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}];
+  const items=[{s:0,i:0,row:tables[0].rows[0],map:db.maps[0]},{s:1,i:0,row:tables[1].rows[0],map:db.maps[1]}];
   const messages=[];
   db.postMessage=d=>messages.push(d);
   await db.search({src:-1,sources:[0,1],items,item:items[0],link:'parents',maps:db.maps,
