@@ -32,5 +32,8 @@ try {
     if ((Get-FileHash $csv).Hash -ne $before) { throw 'Source changed' }
     Write-Host 'Window, input discovery, indexing, reopening and shutdown passed.'
 } finally {
-    Remove-Item $dir -Recurse -Force
+    for ($attempt=0; $attempt -lt 15; $attempt++) {
+        try { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop; break }
+        catch { if ($attempt -eq 14) { throw }; Start-Sleep -Seconds 2 }
+    }
 }
