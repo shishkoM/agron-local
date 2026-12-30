@@ -126,9 +126,7 @@ function relationRange(idx,part,key){
   return [values[k],values[k+1],values[k+linkWidth+1]];
 }
 function canUseRelations(msg){
-  // Grouped searches require all relationship sections; the single-kind
-  // posting lookup below cannot represent a union of those sections.
-  if(!msg.link||['family','parentsFamily','spouseFamily'].includes(msg.link)||msg.src!==msg.item?.s)return false;
+  if(!msg.link||msg.src!==msg.item?.s)return false;
   const idx=collections[msg.src]?.indexFile;
   return sameLinkMap(idx?.meta.relations,msg.maps[msg.src],msg.link==='building');
 }
@@ -140,6 +138,15 @@ function relevantLinks(msg,m){
     const hash=linkHash(domain,value),id=hash>>>12;
     if(!groups.has(id))groups.set(id,new Set());
     groups.get(id).add(hash&4095);
+  }
+  if(['parentsFamily','spouseFamily','family'].includes(msg.link)){
+    const kinds=msg.link==='parentsFamily'?['parents','siblings']:
+      msg.link==='spouseFamily'?['spouses','kids']:['parents','siblings','spouses','kids'];
+    for(const kind of kinds){
+      const nested=relevantLinks({...msg,link:kind},m);
+      for(const [domain,value] of nested.terms||[])need(domain,value);
+    }
+    return groups;
   }
   switch(msg.link){
     case 'building':need(5,building(msg.item.row,msg.maps?.[msg.item.s]||m,msg.home));break;
