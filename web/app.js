@@ -1101,6 +1101,10 @@ function familySeeds(members){
   // inverse relation (for example, a spouse or child pointing back to it).
   return members.filter(({s,row})=>!!getLinks(row,maps[s]).id);
 }
+function familyIdentitySources(){
+  // Display sources need only the mapped national ID; they do not need family columns.
+  return maps.map((m,s)=>m.number!=null?s:null).filter(s=>s!=null);
+}
 function familySearchSources(kind='family'){
   const kinds=familyKinds(kind);
   return dbs.map((_,s)=>s).filter(s=>{
@@ -1119,7 +1123,8 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
   const panel=el('div','links'),row=el('div','linkheader');
   row.append(icon('people'),el('strong',null,'קרובים ושכנים'),el('div','grow'));
   const controls=el('div','choices'),msg=el('div','linkmsg'),settings=el('div','linkSettingsPanel');
-  const familyAll=familySearchSources(),addressAll=buildingLinkSources(homeMembers);
+  const familyRelationAll=familySearchSources(),familyIdentityAll=familyIdentitySources();
+  const familyAll=[...new Set([...familyRelationAll,...familyIdentityAll])].sort((a,b)=>a-b),addressAll=buildingLinkSources(homeMembers);
   const addressCandidates=addressAll;
   const addressSources=maps.map((m,s)=>hasAddress(m)?s:null).filter(s=>s!=null);
   msg.hidden=true;msg.setAttribute('role','status');settings.hidden=true;
@@ -1134,7 +1139,7 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
   function drawSettings(){
     empty(settings);
     settings.append(el('strong','linkSettingsTitle','מאגרי חיפוש לקרובים'));
-    if(!familyAll.length)settings.append(el('small','linkSettingsHint','לא נמצאו מאגרים עם עמודת מזהה רשומה.'));
+    if(!familyAll.length)settings.append(el('small','linkSettingsHint','לא נמצאו מאגרים עם תעודת זהות או פרטי קשר משפחתיים מתאימים.'));
     for(const s of familyAll){
       const label=el('label','linkSourceOption'),input=el('input');
       input.type='checkbox';input.checked=selectedFamily().includes(s);
@@ -1169,17 +1174,20 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
     ]){
       const isBuilding=kind==='building';
       const seeds=isBuilding?(address?[address]:[]):familySeeds(members,kind);
-      const sources=isBuilding?addressSources:familySearchSources(kind).filter(s=>family.includes(s));
+      const relationSources=isBuilding?addressSources:familySearchSources(kind).filter(s=>family.includes(s));
+      // Include identity-only databases in the result scope. The worker finds
+      // relatives in relation sources, then expands each relative by national ID.
+      const sources=isBuilding?addressSources:[...new Set([...relationSources,...family.filter(s=>maps[s].number!=null)])].sort((a,b)=>a-b);
       const entry=isBuilding?address:seeds[0];
       const button=btn(title,'relbtn',()=>{
-        if(!sources.length||!entry){
+        if(!sources.length||!relationSources.length||!entry){
           msg.textContent=isBuilding?'לא נמצאה כתובת מגורים תקינה שממנה אפשר לאתר שכנים.':'לא נמצאו רשומות מקור עם פרטי קשר משפחתיים מתאימים.';
           msg.hidden=false;return;
         }
         if(isBuilding){
           const location=itemHome(address,maps[address.s]);
           openLinks({...address,members,home:location,homeMap:maps[address.s]},kind,back,0,seeds,sources);
-        }else openLinks({...entry,members},kind,back,0,seeds,sources);
+        }else openLinks({...entry,members},kind,back,0,seeds,sources,relationSources);
       });
       button.dataset.link=kind;
       if(!entry){button.classList.add('noData');button.title=isBuilding?'לא נמצאה כתובת מגורים תקינה':'לא נמצאו עמודות קשר מתאימות'}
