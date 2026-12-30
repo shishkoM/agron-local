@@ -60,7 +60,7 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
 }
 function relationTest(kind,item,m,homeLocation=null,source=null,seedMap=m){
   if(Array.isArray(item)){
-    const tests=item.map(seed=>relationTest(kind,seed,m,homeLocation,source,maps[seed.s]));
+    const tests=item.map(seed=>relationTest(kind,seed,m,homeLocation,source,seed.map));
     return (r,i)=>tests.some(test=>test(r,i));
   }
   const group=kind==='parentsFamily'?['parents','siblings']:kind==='spouseFamily'?['spouses','kids']:kind==='family'?['parents','siblings','spouses','kids']:null;
