@@ -2122,3 +2122,26 @@ test('neighbor matching uses the selected residence and each candidate own addre
   const match=db.relationTest('building',[seed],db.maps[1],location,1);
   assert.deepEqual(db.collections[1].rows.map((row,i)=>match(row,i)),[true,false,false]);
 });
+
+test('numeric child identifiers and grouped family sections',async()=>{
+  const cols=['tz','first_name','father_tz','mother_tz','spouse_tz','children'];
+  const tables=[{label:'מקור',cols,rows:[
+    ['340','נבחר','500','','700',200],
+    ['500','הורה','','','','340'],
+    ['600','אח','500','','',''],
+    ['700','זוג','','','340',''],
+    ['200','ילד','340','','','']
+  ]}];
+  const {db}=peopleFixture(tables);
+  const seed={s:0,i:0,row:tables[0].rows[0],map:db.maps[0]};
+  assert.equal(db.getLinks(seed.row,db.maps[0]).kids[0],'200');
+  const match=db.relationTest('family',[seed],db.maps[0],null,0);
+  assert.deepEqual(tables[0].rows.map((r,i)=>match(r,i)),[false,true,true,true,true]);
+  const messages=[];db.postMessage=d=>messages.push(d);
+  await db.search({src:0,sources:[0],items:[seed],item:seed,link:'family',maps:db.maps,
+    deep:true,limit:20,offset:0,custom:[],qs:{},favs:[]},0);
+  const found=messages.at(-1);
+  assert.equal(found.tag,'found');
+  assert.equal(found.total,4);
+  assert.deepEqual(Array.from(found.sectionCounts,x=>x.count),[1,1,1,1]);
+});
