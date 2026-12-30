@@ -87,6 +87,30 @@ function peopleFixture(tables){
   return {db,index,search};
 }
 
+test('family lookup expands a single card identity into linked source rows',async()=>{
+  const cols=['tz','first_name','father_tz','mother_tz','spouse_tz','children'];
+  const tables=[
+    {label:'אגרון',cols,rows:[
+      ['340','הנבחר','','','',''],
+      ['700','אח במאגר א','500','','','']
+    ]},
+    {label:'מאגר שני',cols,rows:[
+      ['340','הנבחר','500','','',''],
+      ['700','אח במאגר ב','500','','','']
+    ]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={s:0,i:0,row:tables[0].rows[0]};
+  const messages=[];
+  db.postMessage=d=>messages.push(d);
+  await db.search({src:-1,sources:[0,1],items:[item],item,link:'siblings',maps:db.maps,
+    deep:true,limit:20,offset:0,custom:[],qs:{},favs:[]},0);
+  const found=messages.at(-1);
+  assert.equal(found.tag,'found');
+  assert.equal(found.total,2);
+  assert.deepEqual(Array.from(found.data,m=>[m.s,m.i]),[[0,1],[1,1]]);
+});
+
 test('only mapped numeric identities link, never a name, a row key or a placeholder',async()=>{
   for(const bad of ['',null,'000-00','-1','?','not known','0123456789','3.14'])assert.equal(ctx.identityNumber(bad),0);
   assert.equal(ctx.identityNumber(' 012-345 678 '),12345678);
