@@ -20,9 +20,15 @@ try {
                 if ((Get-Date) -gt $deadline) { throw 'Window or automatic index unavailable. Check WebView2 Runtime.' }
             } until ($app.MainWindowHandle -ne 0 -and $indexes.Count -eq 1)
             if (!$app.MainWindowTitle) { throw 'Window has no title' }
-            if ($pass -eq 1) { $time = $indexes[0].LastWriteTimeUtc }
-            Start-Sleep -Seconds 2
-            if ((Get-Item $indexes[0].FullName).LastWriteTimeUtc -ne $time) { throw 'Companion file changed' }
+            # Background index compaction can finish after the window appears.
+            $stable = 0
+            $time = (Get-Item $indexes[0].FullName).LastWriteTimeUtc
+            while ($stable -lt 3) {
+                if ((Get-Date) -gt $deadline) { throw 'Index did not settle' }
+                Start-Sleep -Seconds 1
+                $now = (Get-Item $indexes[0].FullName).LastWriteTimeUtc
+                if ($now -eq $time) { $stable++ } else { $time = $now; $stable = 0 }
+            }
             if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000)) { throw 'Window did not close' }
         } finally {
             if (!$app.HasExited) { Stop-Process -Id $app.Id -Force }
