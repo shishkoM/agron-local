@@ -126,7 +126,9 @@ function relationRange(idx,part,key){
   return [values[k],values[k+1],values[k+linkWidth+1]];
 }
 function canUseRelations(msg){
-  if(!msg.link||msg.src!==msg.item?.s)return false;
+  // Grouped searches require all relationship sections; the single-kind
+  // posting lookup below cannot represent a union of those sections.
+  if(!msg.link||['family','parentsFamily','spouseFamily'].includes(msg.link)||msg.src!==msg.item?.s)return false;
   const idx=collections[msg.src]?.indexFile;
   return sameLinkMap(idx?.meta.relations,msg.maps[msg.src],msg.link==='building');
 }
