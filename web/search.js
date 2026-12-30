@@ -286,8 +286,9 @@ async function search(msg,token){
   relationSeeds=[...uniqueSeeds.values()];
   const sectionHits=sections?.map(()=>[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
-  const indexed=sources.filter(s=>collections[s].indexFile).length;
-  const size=sources.some(s=>collections[s].count==null)?null:sources.reduce((n,s)=>n+collections[s].count,0);
+  const relationSources=link?(msg.relationSources||sources):sources;
+  const indexed=relationSources.filter(s=>collections[s].indexFile).length;
+  const size=relationSources.some(s=>collections[s].count==null)?null:relationSources.reduce((n,s)=>n+collections[s].count,0);
   const max=msg.deep||link?Infinity:200;
   let visited=0,capped=false,t=performance.now(),total=0;
   const free=!link&&!msg.custom.length&&!msg.onlyFav&&!Object.values(msg.qs).some(q=>q.trim());
@@ -441,7 +442,7 @@ async function search(msg,token){
       },scanned);
     }
   }
-  outer:for(const s of sources){
+  outer:for(const s of relationSources){
     const table=collections[s],m=msg.maps[s],linkItem=link?relationSeeds:null;
     if(link&&!linkItem.length)continue;
     if(free){
