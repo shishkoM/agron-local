@@ -270,10 +270,13 @@ async function search(msg,token){
   // source that produced the search hit. Expand that identity through the
   // cross-source ring before looking up relationships, otherwise family
   // links stored only in another database are invisible.
-  if(link&&allPeople&&relationSeeds.length===1){
+  if(link&&allPeople&&relationSeeds.length){
+    // Expand every seed, not only a single-source card. The selected family
+    // database may be absent from the card's current identity members, even
+    // when it contains the subject's row and all of the relationship fields.
     await expandPeople(relationSeeds,allPeople,()=>active());
     if(!active())return;
-    relationSeeds=relationSeeds[0].members||relationSeeds;
+    relationSeeds=relationSeeds.flatMap(seed=>seed.members||[seed]);
   }
   const uniqueSeeds=new Map();
   for(const seed of relationSeeds){
