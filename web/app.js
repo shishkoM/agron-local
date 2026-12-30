@@ -1050,9 +1050,10 @@ function familyKinds(kind){
     kind==='spouseFamily'?['spouses','kids']:
     ['parents','siblings','spouses','kids'];
 }
-function familySeeds(members,kind='family'){
-  const kinds=familyKinds(kind);
-  return members.filter(({s,row})=>kinds.some(k=>!linkReason(k,row,maps[s])));
+function familySeeds(members){
+  // A seed only needs its identity. The other database may hold the
+  // inverse relation (for example, a spouse or child pointing back to it).
+  return members.filter(({s,row})=>!!getLinks(row,maps[s]).id);
 }
 function familySearchSources(kind='family'){
   const kinds=familyKinds(kind);
