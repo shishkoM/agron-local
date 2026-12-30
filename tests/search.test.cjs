@@ -124,7 +124,7 @@ test('identical and missing values collapse, distinct values and source details 
   assert.equal(fav.data[0].members.length,3);
   assert.equal((await search({city:'South'},{onlyFav:true,favs:['0:0']})).total,1);
 });
-test('non-adjacent matches stay merged across windows, repeat and narrowed searches',async()=>{
+test('non-adjacent matches stay merged across windows, repeat and full rescans after narrowing',async()=>{
   const n=8231;
   const table=offset=>({cols:['tz','city'],rows:Array.from({length:n},(_,j)=>[String(23000000+(offset?n-j:j)),offset?'North East':'North'])});
   const {db,search}=peopleFixture([table(0),table(1)]);
@@ -142,7 +142,7 @@ test('non-adjacent matches stay merged across windows, repeat and narrowed searc
   const small=peopleFixture([{cols:['tz','city'],rows:[['123','North']]},{cols:['tz','city'],rows:[['0123','North East']]}]);
   assert.equal((await small.search({city:'North'})).total,1);
   const narrowed=await small.search({city:'North East'});
-  assert.equal(narrowed.stats.path,'narrow');
+  assert.notEqual(narrowed.stats.path,'narrow'); // merged-source refinement must rescan all linked members
   assert.equal(narrowed.total,1);
   assert.equal(narrowed.data[0].members.length,2);
 });
