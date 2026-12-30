@@ -59,6 +59,8 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
   return row=>tests.every(fn=>fn(row));
 }
 function relationTest(kind,item,m){
+  const group=kind==='parentsFamily'?['parents','siblings']:kind==='spouseFamily'?['spouses','kids']:kind==='family'?['parents','siblings','spouses','kids']:null;
+  if(group){const tests=group.map(k=>relationTest(k,item,m));return (r,i)=>tests.some(test=>test(r,i))}
   const a=getLinks(item.row,m),place=building(item.row,m);
   return (r,i)=>{
     if(i===item.i)return false;
@@ -88,7 +90,8 @@ function projection(msg,m){
   const indices=new Set();
   const add=(...keys)=>{for(const k of keys)if(m[k]!=null)indices.add(m[k])};
   if(msg.link){
-    if(msg.link==='building')add('key','city','street','house','address');
+    if(['parentsFamily','spouseFamily','family'].includes(msg.link))add('key','parent1','parent2','spouse','kids');
+    else if(msg.link==='building')add('key','city','street','house','address');
     else if(msg.link==='kids'||msg.link==='siblings')add('key','parent1','parent2');
     else if(msg.link==='parents')add('key','kids');
     else add('key','spouse');
