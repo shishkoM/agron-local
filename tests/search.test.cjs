@@ -2145,3 +2145,29 @@ test('numeric child identifiers and grouped family sections',async()=>{
   assert.equal(found.total,4);
   assert.deepEqual(Array.from(found.sectionCounts,x=>x.count),[1,1,1,1]);
 });
+
+
+test('grouped family lookup expands relative IDs into identity-only selected databases',async()=>{
+  const relationCols=['tz','first_name','father_tz','mother_tz','spouse_tz','children'];
+  const tables=[
+    {label:'מאגר קשרים',cols:relationCols,rows:[
+      ['340','הנבחר','500','','',''],
+      ['500','הורה','','','','340'],
+      ['600','אח','500','','','']
+    ]},
+    {label:'מאגר זהויות בלבד',cols:['tz','first_name'],rows:[
+      ['500','הורה ממאגר שני'],['600','אח ממאגר שני'],['900','אדם אחר']
+    ]}
+  ];
+  const {db}=peopleFixture(tables);
+  const seed={s:0,i:0,row:tables[0].rows[0]};
+  const messages=[];db.postMessage=d=>messages.push(d);
+  await db.search({src:-1,sources:[0,1],relationSources:[0],items:[seed],item:seed,
+    link:'parentsFamily',maps:db.maps,deep:true,limit:20,offset:0,custom:[],qs:{},favs:[]},0);
+  const found=messages.at(-1);
+  assert.equal(found.tag,'found');
+  assert.equal(found.total,2);
+  assert.deepEqual(Array.from(found.data,m=>m.members?.map(x=>[x.s,x.i])),[
+    [[0,1],[1,0]],[[0,2],[1,1]]
+  ]);
+});
