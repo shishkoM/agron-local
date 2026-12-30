@@ -315,7 +315,7 @@ async function search(msg,token){
   }
   if(canUseRelations(msg)&&relationSeeds.length===1){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
-    const wanted=relevantLinks(msg,m),test=relationTest(link,msg.item,m,msg.home,s),data=[];
+    const wanted=relevantLinks({...msg,item:relationSeeds[0]},m),test=relationTest(link,relationSeeds,m,msg.home,s),data=[];
     const start=msg.offset||0;
     path='relations';
     let shown=0,batchEnd=0,neighbors;
