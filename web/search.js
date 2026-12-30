@@ -59,9 +59,14 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
   return row=>tests.every(fn=>fn(row));
 }
 function relationTest(kind,item,m,homeLocation=null,source=null){
+  if(Array.isArray(item)){
+    const tests=item.map(seed=>relationTest(kind,seed,m,homeLocation,source,maps[seed.s]));
+    return (r,i)=>tests.some(test=>test(r,i));
+  }
+  const seedMap=arguments.length>5&&arguments[5]?arguments[5]:m;
   const group=kind==='parentsFamily'?['parents','siblings']:kind==='spouseFamily'?['spouses','kids']:kind==='family'?['parents','siblings','spouses','kids']:null;
   if(group){const tests=group.map(k=>relationTest(k,item,m));return (r,i)=>tests.some(test=>test(r,i))}
-  const a=getLinks(item.row,m),place=building(item.row,m,homeLocation);
+  const a=getLinks(item.row,seedMap),place=building(item.row,seedMap,homeLocation);
   return (r,i)=>{
     if(source===item.s&&i===item.i)return false;
     const id=ref(value(r,m,'key'));
@@ -261,7 +266,7 @@ async function search(msg,token){
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
   const sections=link==='parentsFamily'?['parents','siblings']:link==='spouseFamily'?['spouses','kids']:link==='family'?['parents','siblings','spouses','kids']:null;
-  const relationItems=new Map((msg.items||[msg.item]).filter(Boolean).map(item=>[item.s,item]));
+  const relationSeeds=(msg.items||[msg.item]).filter(Boolean);
   const sectionHits=sections?.map(()=>[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
   const indexed=sources.filter(s=>collections[s].indexFile).length;
@@ -420,8 +425,8 @@ async function search(msg,token){
     }
   }
   outer:for(const s of sources){
-    const table=collections[s],m=msg.maps[s],linkItem=link?(relationItems.get(s)||(link==='building'?msg.item:null)):null;
-    if(link&&!linkItem)continue;
+    const table=collections[s],m=msg.maps[s],linkItem=link?relationSeeds:null;
+    if(link&&!linkItem.length)continue;
     if(free){
       if(msg.deep&&table.count==null)problem('יש להשלים את הספירה לפני הצגת כל הרשומות.');
       const available=table.count??201;
@@ -459,7 +464,7 @@ async function search(msg,token){
       continue;
     }
     const projected=projection(msg,m),before=visited;
-    const sectionTests=sections?.map(k=>relationTest(k,linkItem||msg.item,m,msg.home,s));
+    const sectionTests=sections?.map(k=>relationTest(k,linkItem||relationSeeds,m,msg.home,s));
     const plan=sections?null:persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
     const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null,max===Infinity,homeQuery&&blocked):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole,bits,count,filtered} of sourceBlocks){
