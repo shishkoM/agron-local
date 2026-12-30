@@ -1054,8 +1054,16 @@ function familySeeds(members,kind='family'){
   const kinds=familyKinds(kind);
   return members.filter(({s,row})=>kinds.some(k=>!linkReason(k,row,maps[s])));
 }
-function familySearchSources(){
-  return dbs.map((_,s)=>s).filter(s=>maps[s].key!=null);
+function familySearchSources(kind='family'){
+  const kinds=familyKinds(kind);
+  return dbs.map((_,s)=>s).filter(s=>{
+    const m=maps[s];
+    if(m.key==null)return false;
+    return kinds.some(k=>k==='parents'?m.parent1!=null||m.parent2!=null||m.kids!=null:
+      k==='siblings'?m.parent1!=null||m.parent2!=null:
+      k==='spouses'?m.spouse!=null:
+      k==='kids'?m.parent1!=null||m.parent2!=null||m.kids!=null:false);
+  });
 }
 function buildingLinkSources(homeMembers){
   return (homeMembers||[]).filter(({s,row})=>hasAddress(maps[s])&&!!building(row,maps[s],itemHome({s,row},maps[s])));
@@ -1113,7 +1121,7 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
     ]){
       const isBuilding=kind==='building';
       const seeds=isBuilding?(address?[address]:[]):familySeeds(members,kind);
-      const sources=isBuilding?addressSources:family;
+      const sources=isBuilding?addressSources:familySearchSources(kind).filter(s=>family.includes(s));
       const entry=isBuilding?address:seeds[0];
       const button=btn(title,'relbtn',()=>{
         if(!sources.length||!entry){
