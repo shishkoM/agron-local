@@ -1187,7 +1187,18 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
         if(isBuilding){
           const location=itemHome(address,maps[address.s]);
           openLinks({...address,members,home:location,homeMap:maps[address.s]},kind,back,0,seeds,sources);
-        }else openLinks({...entry,members},kind,back,0,seeds,sources,relationSources);
+        }else{
+          // Discover relatives in one relationship database, then expand each
+          // matched identity into all selected databases for the displayed cards.
+          const searchSource=relationSources.find(s=>seeds.some(seed=>seed.s===s&&sameLinkMap(dbs[s]?.accelerated?.relations,maps[s],false)))
+            ??relationSources.find(s=>seeds.some(seed=>seed.s===s));
+          const searchSeed=seeds.find(seed=>seed.s===searchSource);
+          if(!searchSeed){
+            msg.textContent='לא נמצאה רשומת מקור מתאימה לחיפוש קשרים משפחתיים.';
+            msg.hidden=false;return;
+          }
+          openLinks({...searchSeed,members},kind,back,0,[searchSeed],sources,[searchSource]);
+        }
       });
       button.dataset.link=kind;
       if(!entry){button.classList.add('noData');button.title=isBuilding?'לא נמצאה כתובת מגורים תקינה':'לא נמצאו עמודות קשר מתאימות'}
