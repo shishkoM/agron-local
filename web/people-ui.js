@@ -126,27 +126,31 @@ function sheetText(field,item){
   const raw=idx!=null?row[idx]??'':'';
   return field.mapped==='number'?displayIdentity(raw):raw;
 }
-// Prefer a source with explicit first/last columns. A single full-name
-// column is split only at its final word; everything before it is the given name.
+// The Elector full name supplies the current surname. A structured source
+// teaches us only where its given-name portion ends; its surname is retained
+// separately as a former surname.
 function nameParts(item){
   const members=item.members||[item];
   const e=members.find(x=>/elector|אלקטור/i.test(dbs[x.s].label+' '+(dbs[x.s].origin||'')));
   if(!e)return null;
-  const splitFull=x=>{
-    const full=displayName(x.row,maps[x.s]).trim(),words=full.split(/\s+/).filter(Boolean);
-    return words.length>1?{first:words.slice(0,-1).join(' '),last:words.at(-1)}:{first:full,last:''};
-  };
-  const structured=members.find(x=>maps[x.s].first!=null&&maps[x.s].last!=null&&
-    hasCellValue(value(x.row,maps[x.s],'first'))&&hasCellValue(value(x.row,maps[x.s],'last')));
-  const elected=splitFull(e);
-  const authoritative=structured?{first:value(structured.row,maps[structured.s],'first').trim(),last:value(structured.row,maps[structured.s],'last').trim()}:elected;
-  const first=authoritative.first,current=authoritative.last;
+  const full=displayName(e.row,maps[e.s]).trim(),words=full.split(/\s+/).filter(Boolean);
+  if(words.length<2)return null;
+  const structured=members.find(x=>{
+    const m=maps[x.s],given=m.first==null?'':String(value(x.row,m,'first')||'').trim();
+    if(x===e||!given||m.last==null||!hasCellValue(value(x.row,m,'last')))return false;
+    const givenWords=given.split(/\s+/).filter(Boolean);
+    return givenWords.length<words.length&&givenWords.every((word,i)=>norm(word)===norm(words[i]));
+  });
+  const first=structured?String(value(structured.row,maps[structured.s],'first')).trim():words.slice(0,-1).join(' ');
+  const current=words.slice(first.split(/\s+/).filter(Boolean).length).join(' ');
   if(!first||!current)return null;
-  const others=members.filter(x=>x!==e&&x!==structured).map(x=>{
+  const others=members.filter(x=>x!==e).map(x=>{
     const m=maps[x.s],last=value(x.row,m,'last');
-    return hasCellValue(last)?String(last).trim():splitFull(x).last;
+    if(hasCellValue(last))return String(last).trim();
+    const otherWords=displayName(x.row,m).trim().split(/\s+/).filter(Boolean);
+    return otherWords.length>1?otherWords.at(-1):'';
   }).filter(hasCellValue);
-  // A surname repeated by another source is not a former surname.
+  // Keep distinct surnames from other sources as former names.
   const previous=[...new Set(others.filter(x=>norm(x)!==norm(current)))];
   return {first,current,previous,full:first+' '+current+(previous.length?' - '+previous.join(' / '):'')};
 }
