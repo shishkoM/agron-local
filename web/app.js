@@ -1074,7 +1074,7 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
   row.append(icon('people'),el('strong',null,'קרובים ושכנים'),el('div','grow'));
   const controls=el('div','choices'),msg=el('div','linkmsg'),settings=el('div','linkSettingsPanel');
   const familyAll=familySearchSources(),addressAll=buildingLinkSources(homeMembers);
-  const addressCandidates=members.filter(({s})=>hasAddress(maps[s]));
+  const addressCandidates=addressAll;
   const addressSources=maps.map((m,s)=>hasAddress(m)?s:null).filter(s=>s!=null);
   msg.hidden=true;msg.setAttribute('role','status');settings.hidden=true;
   function selectedFamily(){
