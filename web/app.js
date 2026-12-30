@@ -58,6 +58,52 @@ let toastId;
 function toast(msg){
   const t=$('toast');(modal.open?modal:document.body).append(t);t.textContent=msg;t.hidden=false;clearTimeout(toastId);toastId=setTimeout(()=>t.hidden=true,msg.length>38?5200:2300);
 }
+let updateCheck=null,pendingUpdateInfo=null;
+function showUpdatePrompt(){
+  if(!pendingUpdateInfo||modal.open)return;
+  const info=pendingUpdateInfo;pendingUpdateInfo=null;
+  pop('עדכון זמין');
+  body.append(el('p',null,'נמצאה גרסה חדשה של אגרון מקומי: '+info.version+'. אפשר לעדכן עכשיו או להמשיך לעבוד ולעדכן מאוחר יותר.'));
+  body.append(el('p','zipHint','העדכון מחליף רק את קובץ ההפעלה. קובצי המאגרים, תיקיית Indexes וההעדפות נשארים במקומם.'));
+  const install=btn('עדכון עכשיו','primary',async()=>{
+    install.disabled=true;later.disabled=true;
+    body.append(el('p','updateStatus','מוריד את העדכון ובודק את תקינותו…'));
+    try{
+      const response=await fetch(new URL('update',location.href),{method:'POST',headers:{'X-Index':'agron-v10'},cache:'no-store'});
+      if(!response.ok)throw new Error('update');
+      const result=await response.json();
+      if(!result.restart)throw new Error('update');
+      const status=body.querySelector('.updateStatus');
+      if(status)status.textContent='העדכון אומת. התוכנה נסגרת ותיפתח מחדש עם הגרסה החדשה.';
+    }catch{
+      const status=body.querySelector('.updateStatus');
+      if(status)status.textContent='העדכון לא הושלם. לא הוחלף קובץ ההפעלה; אפשר לנסות שוב מאוחר יותר.';
+      install.disabled=false;later.disabled=false;
+    }
+  },'download');
+  const later=btn('אחר כך','outlined',closePop);
+  foot.append(install,later);
+}
+modal.addEventListener('close',()=>{if(pendingUpdateInfo)showUpdatePrompt()});
+async function checkForUpdates(manual=false){
+  if(updateCheck){
+    const result=await updateCheck;
+    if(manual&&!result.available)toast(result.error?'בדיקת העדכונים לא הצליחה. בדקו את החיבור לאינטרנט.':'לא נמצאה גרסה חדשה.');
+    return result;
+  }
+  updateCheck=(async()=>{
+    try{
+      const response=await fetch(new URL('update',location.href),{headers:{'X-Index':'agron-v10'},cache:'no-store',signal:AbortSignal.timeout(10000)});
+      if(!response.ok)throw new Error('check');
+      const result=await response.json();
+      return result.available?{available:true,version:String(result.version||'') ,error:false}:{available:false,error:false};
+    }catch{return {available:false,error:true}}
+  })();
+  const result=await updateCheck;updateCheck=null;
+  if(result.available){pendingUpdateInfo=result;if(!modal.open)showUpdatePrompt()}
+  else if(manual)toast(result.error?'בדיקת העדכונים לא הצליחה. בדקו את החיבור לאינטרנט.':'לא נמצאה גרסה חדשה.');
+  return result;
+}
 function sample(){
   const head=['first_name','last_name','city','street','house_number','מספר קלפי','מקום הצבעה','כתובת הקלפי','נגישות','birth_date','email','notes','record_id','parent1_id','parent2_id','spouse_id','children'];
   const names=['אורי לוין','דוד מזרחי','יעקב כהן','משה ברק','אריאל אדרי','אברהם גולן','יוסף לביא','רפאל דגן','יונתן שרון','מאיר צור','חיים לוי','נתן שרעבי','הלל אלון','שלמה גבאי','אליהו כהן','יואל אלדר','אהרן לוין','שלמה ברק','שמעון בן דוד','דניאל ארז','ישראל דהן','איתן לוי','נחום גפן','מרדכי אילן'];
@@ -991,7 +1037,7 @@ $('prefs').onclick=()=>{
   const update=(persist=true)=>{theme(dark.checked,size.value);black.disabled=!dark.checked;document.documentElement.classList.toggle('black',black.checked);v.textContent='גודל טקסט · '+size.value;if(persist)savePrefs()};
   const numeric=el('input');numeric.type='number';numeric.min=10;numeric.max=32;numeric.value=size.value;numeric.setAttribute('aria-label','גודל טקסט במספרים');
   numeric.onchange=()=>{size.value=numeric.value;numeric.value=size.value;update()};
-  size.oninput=()=>{numeric.value=size.value;update()};black.onchange=dark.onchange=update;update(false);slabel.append(v, size);const sizing=el('div','sizeRow');sizing.append(slabel,numeric);prefs.append(label,blackLabel,sizing,rememberBox());body.append(prefs,el('p','zipHint','התצוגה ובחירת המאגרים נשמרות אוטומטית. כל הפעלה מתחילה בחיפוש ריק.'));
+  size.oninput=()=>{numeric.value=size.value;update()};black.onchange=dark.onchange=update;update(false);slabel.append(v, size);const sizing=el('div','sizeRow');sizing.append(slabel,numeric);prefs.append(label,blackLabel,sizing,rememberBox());prefs.append(btn('בדיקת עדכונים','link',()=>checkForUpdates(true),'download'));body.append(prefs,el('p','zipHint','התצוגה ובחירת המאגרים נשמרות אוטומטית. כל הפעלה מתחילה בחיפוש ריק.'));
   foot.append(btn('סיום','primary',closePop),btn('ברירת מחדל','outlined',()=>{dark.checked=false;black.checked=false;size.value=numeric.value=14;update()},'reset'));
 };
 function template(){
@@ -1336,3 +1382,6 @@ function showLink(saved,f){
 }
 modal.addEventListener('close',()=>{if(!modal.open)libraryToken++});
 $('manage').onclick=manager;
+
+// Check GitHub Releases quietly after the initial interface has appeared.
+setTimeout(()=>checkForUpdates(false),1800);
