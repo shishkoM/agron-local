@@ -315,9 +315,10 @@ async function search(msg,token){
     send({tag:'found',total,data:!grouped&&!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):link&&allPeople?await expandPeople(await page(list,msg.offset||0,msg.limit),allPeople,()=>active()):await page(list,msg.offset||0,msg.limit),capped:cached.capped||!grouped&&total<cached.total});
     return;
   }
-  if(canUseRelations(msg)&&relationSeeds.length===1){
+  const indexedSeed=relationSeeds.find(seed=>seed.s===msg.src);
+  if(indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
-    const wanted=relevantLinks({...msg,item:relationSeeds[0]},m),test=relationTest(link,relationSeeds,m,msg.home,s),data=[];
+    const wanted=relevantLinks({...msg,item:indexedSeed},m),test=relationTest(link,indexedSeed,m,msg.home,s),data=[];
     const start=msg.offset||0;
     path='relations';
     let shown=0,batchEnd=0,neighbors;
