@@ -2068,7 +2068,7 @@ test('neighbor matching uses the selected residence and each candidate own addre
   const {db}=peopleFixture([
     {cols:['tz','address'],rows:[['340','רחוב הגפן 12 יבנה']]},
     {cols:['id','city','street','house'],rows:[
-      ['1','יבנה','הגפן','12'],['2','יבנה','הגפן','14'],['3','רחובות','הגפן','12']
+      ['1','יבנה','רחוב הגפן','12'],['2','יבנה','רחוב הגפן','14'],['3','רחובות','רחוב הגפן','12']
     ]}
   ]);
   const seed={s:0,i:0,row:['340','רחוב הגפן 12 יבנה'],map:db.maps[0]};
