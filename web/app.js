@@ -1056,27 +1056,22 @@ function addLinks(item,back,members=[item],choices={}){
     const fast=(x,addr)=>sameLinkMap(dbs[x.s]?.accelerated?.relations,maps[x.s],addr);
     const a=fast(family,false),b=fast(building,true);
     if(a||b)row.append(el('small','kinBadge',a&&b?'אינדקס פעיל':b?'אינדקס שכנים':'אינדקס משפחה'));
-    for(const [kind,title] of Object.entries(relNames)){
+    for(const [kind,title,parts] of [
+      ['parentsFamily','הורים – אחים',['parents','siblings']],
+      ['spouseFamily','בני זוג – ילדים',['spouses','kids']],
+      ['family','כל המשפחה',['parents','siblings','spouses','kids']],
+      ['building','שכנים בבניין',['building']]
+    ]){
       const entry=kind==='building'?building:family;
-      const why=linkReason(kind,entry.row,maps[entry.s]);
+      const reasons=parts.map(k=>linkReason(k,entry.row,maps[entry.s]));
+      const why=reasons.every(Boolean)?reasons[0]:'';
       const button=btn(title,'relbtn',()=>{
         if(why){msg.textContent=why+' ניתן לבדוק את השדות ב״שיוך עמודות״.';msg.hidden=false;return}
         openLinks(entry,kind,back);
       });
-      button.dataset.link=kind;
-      button.title=why||dbs[entry.s].label;
+      button.dataset.link=kind;button.title=why||dbs[entry.s].label;
       if(why)button.classList.add('noData');
-      const pair=kind==='parents'||kind==='siblings'?'parents':kind==='spouses'||kind==='kids'?'spouses':null;
-      if(!pair){controls.append(button);continue}
-      let group=controls.querySelector('[data-pair="'+pair+'"]');
-      if(!group){
-        group=el('div','relationPair');group.dataset.pair=pair;
-        group.style.cssText='display:inline-flex;gap:1px;overflow:hidden;border:1px solid var(--border);border-radius:8px';
-        group.setAttribute('role','group');group.setAttribute('aria-label',pair==='parents'?'הורים ואחים':'בני זוג וילדים');
-        controls.append(group);
-      }
-      button.style.cssText='border:0;border-radius:0;flex:1';
-      group.append(button);
+      controls.append(button);
     }
   }
   for(const [key,title] of [['family','מקור לקרובים'],['building','מקור לשכנים']]){
