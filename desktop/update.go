@@ -63,7 +63,13 @@ try {
  Move-Item -LiteralPath $env:AGRON_SELF -Destination $backup
  try {Move-Item -LiteralPath $env:AGRON_NEW -Destination $env:AGRON_SELF}
  catch {Move-Item -LiteralPath $backup -Destination $env:AGRON_SELF;throw}
- Start-Process -FilePath $env:AGRON_SELF
+ $newProcess=Start-Process -FilePath $env:AGRON_SELF -PassThru
+ Start-Sleep -Seconds 10
+ $newProcess.Refresh()
+ if(-not $newProcess.HasExited){
+   Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+ }
+ Remove-Item -LiteralPath (Split-Path -Parent $env:AGRON_NEW) -Force -ErrorAction SilentlyContinue
 } catch {Add-Type -AssemblyName PresentationFramework;[System.Windows.MessageBox]::Show($_.Exception.Message,'Agron update failed') | Out-Null}
 `
  cmd:=exec.Command("powershell.exe","-NoProfile","-NonInteractive","-Command",script)
