@@ -58,14 +58,13 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
   }
   return row=>tests.every(fn=>fn(row));
 }
-function relationTest(kind,item,m,homeLocation=null,source=null){
+function relationTest(kind,item,m,homeLocation=null,source=null,seedMap=m){
   if(Array.isArray(item)){
     const tests=item.map(seed=>relationTest(kind,seed,m,homeLocation,source,maps[seed.s]));
     return (r,i)=>tests.some(test=>test(r,i));
   }
-  const seedMap=arguments.length>5&&arguments[5]?arguments[5]:m;
   const group=kind==='parentsFamily'?['parents','siblings']:kind==='spouseFamily'?['spouses','kids']:kind==='family'?['parents','siblings','spouses','kids']:null;
-  if(group){const tests=group.map(k=>relationTest(k,item,m));return (r,i)=>tests.some(test=>test(r,i))}
+  if(group){const tests=group.map(k=>relationTest(k,item,m,homeLocation,source,seedMap));return (r,i)=>tests.some(test=>test(r,i))}
   const a=getLinks(item.row,seedMap),place=building(item.row,seedMap,homeLocation);
   return (r,i)=>{
     if(source===item.s&&i===item.i)return false;
