@@ -2,6 +2,7 @@ const fields={
   person:['שם מלא','fullname','name','display name','שם','שם בוחר','שם הבוחר'],
   first:['שם פרטי','first_name','given_name','first','פרטי'],
   last:['שם משפחה','last_name','family_name','surname','last','משפחה'],
+  former:['משפחה קודמת','former_name','previous_surname','former_surname'],
   number:['תעודת זהות','tz','id number','identity number','תז','מספר זהות','מספר תז','מס זהות','מספר תעודת זהות','מס תז','מספר מזהה'],
   city:['עיר','city','יישוב','ישוב','שם ישוב','שם יישוב','עיר מגורים','שם עיר','יישוב מגורים','ישוב מגורים','town','locality_name','locality','יישוב/עיר','שם מקום ישוב'],
   street:['רחוב','street','street name','שם רחוב','רחוב מגורים','שם הרחוב'],
