@@ -206,8 +206,9 @@ function home(row,m,location){
   const street=[a.street,num,v('parity')?'('+v('parity')+')':''].filter(Boolean).join(' ');
   return [street,a.city].filter(Boolean).join(', ');
 }
-const relNames={parents:'הורים',siblings:'אחים',spouses:'בני זוג',kids:'ילדים',building:'שכנים בבניין'};
+const relNames={parentsFamily:'הורים – אחים',spouseFamily:'בני זוג – ילדים',family:'כל המשפחה',parents:'הורים',siblings:'אחים',spouses:'בני זוג',kids:'ילדים',building:'שכנים בבניין'};
 const relNotes={
+ parentsFamily:'הורים ולאחריהם אחים.',spouseFamily:'בני זוג ולאחריהם ילדים.',family:'הורים, אחים, בני זוג וילדים.',
  parents:'על פי מזהי הורים או רשימת ילדים שתועדה בקובץ.',
  siblings:'נמצא מזהה משותף של הורה אחד לפחות.',
  spouses:'הקשר רשום במפורש באחת הרשומות.',
