@@ -516,7 +516,7 @@ async function search(msg,token){
         probe=null;
         if(!active())return;
       }
-      if(link&&!msg.offset&&previewed<msg.limit&&total>previewed){
+      if(link&&sources.length===1&&!msg.offset&&previewed<msg.limit&&total>previewed){
         previewed=Math.min(total,msg.limit);
         send({tag:'relPreview',total,data:await page(hits,0,msg.limit)});
       }
