@@ -69,7 +69,7 @@ function relationTest(kind,item,m,homeLocation=null,source=null,seedMap=m){
   return (r,i)=>{
     if(source===item.s&&i===item.i)return false;
     const id=ref(value(r,m,'key'));
-    if(a.id&&a.id===id)return false;
+    if(source===item.s&&a.id&&a.id===id)return false;
     if(kind==='building')return !!place&&building(r,m)===place;
     if(!a.id||!id)return false;
     if(kind==='kids')return a.kids.includes(id)||ref(value(r,m,'parent1'))===a.id||ref(value(r,m,'parent2'))===a.id;
