@@ -170,6 +170,32 @@ test('identical and missing values collapse, distinct values and source details 
   assert.equal(fav.data[0].members.length,3);
   assert.equal((await search({city:'South'},{onlyFav:true,favs:['0:0']})).total,1);
 });
+test('identical current and earlier surnames appear once in cards and tables',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
+    {label:'ארכיון',cols:['tz','first_name','last_name'],rows:[['012345678','ישראל','כהן']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  const names=db.nameParts(item);
+  assert.equal(names.full,'ישראל כהן');
+  assert.deepEqual(Array.from(names.previous),[]);
+  const field=mapped=>({mapped,idx:new Map(db.maps.map((m,s)=>[s,m[mapped]]))});
+  assert.deepEqual(Array.from(db.sheetValues(field('person'),item),x=>x.text),['ישראל כהן']);
+  assert.deepEqual(Array.from(db.sheetValues(field('last'),item),x=>x.text),['כהן']);
+  assert.deepEqual(Array.from(db.sheetValues(field('former'),item),x=>x.text),[]);
+});
+test('a genuinely different earlier surname appears once in the former-name field',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
+    {label:'ארכיון',cols:['tz','first_name','last_name'],rows:[['012345678','ישראל','לוי']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  assert.equal(db.nameParts(item).full,'ישראל כהן - לוי');
+  const field={mapped:'former',idx:new Map()};
+  assert.deepEqual(Array.from(db.sheetValues(field,item),x=>x.text),['לוי']);
+});
 test('non-adjacent matches stay merged across windows, repeat and full rescans after narrowing',async()=>{
   const n=8231;
   const table=offset=>({cols:['tz','city'],rows:Array.from({length:n},(_,j)=>[String(23000000+(offset?n-j:j)),offset?'North East':'North'])});
