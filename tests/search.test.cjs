@@ -170,6 +170,32 @@ test('identical and missing values collapse, distinct values and source details 
   assert.equal(fav.data[0].members.length,3);
   assert.equal((await search({city:'South'},{onlyFav:true,favs:['0:0']})).total,1);
 });
+test('full-name-only sources split at the final word, preserving multi-word given names',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','fullname'],rows:[['12345678','משה חיים כהן']]},
+    {label:'Archive',cols:['tz','first_name','last_name'],rows:[['012345678','משה חיים','כהן']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  const names=db.nameParts(item);
+  assert.equal(names.first,'משה חיים');
+  assert.equal(names.current,'כהן');
+  assert.equal(names.full,'משה חיים כהן');
+  assert.deepEqual(Array.from(names.previous),[]);
+});
+test('structured split-name source overrides a conflicting split inferred from a full-name source',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','fullname'],rows:[['12345678','משה חיים כהן']]},
+    {label:'Archive',cols:['tz','first_name','last_name'],rows:[['012345678','משה','חיים כהן']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  const names=db.nameParts(item);
+  assert.equal(names.first,'משה');
+  assert.equal(names.current,'חיים כהן');
+  assert.equal(names.full,'משה חיים כהן');
+  assert.deepEqual(Array.from(names.previous),[]);
+});
 test('identical current and earlier surnames appear once in cards and tables',()=>{
   const tables=[
     {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
