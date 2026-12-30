@@ -45,6 +45,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
       - uses: actions/download-artifact@v4
         with:
           name: Agron-Portable-Windows-x64
@@ -56,11 +59,14 @@ jobs:
           set -euo pipefail
           zip -9 Agron-Windows-0.1.5.zip Agron-Portable.exe
           sha256sum Agron-Portable.exe Agron-Windows-0.1.5.zip > SHA256SUMS.txt
-          gh release create v0.1.5 Agron-Windows-0.1.5.zip Agron-Portable.exe SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title 'אגרון מקומי 0.1.5 · Windows x64' \
+          git fetch origin refs/tags/v0.1.5:refs/tags/v0.1.5
+          git tag -f v0.1.5 "$GITHUB_SHA"
+          git push origin refs/tags/v0.1.5 --force
+          gh release edit v0.1.5 --title 'אגרון מקומי 0.1.5 · Windows x64' \
             --notes 'להפעלה הורידו את Agron-Windows-0.1.5.zip וחלצו את Agron-Portable.exe לתיקיית המאגרים. בשדרוג שמרו על תיקיית Indexes. אפשר גם להוריד ישירות את קובץ ההפעלה. שתי האפשרויות מכילות את אותה תוכנה.
 
-          תיקון חיפוש מצומצם בין רשומות מקושרות ממספר מאגרים; חיפוש קרובים אוטומטי בכל מאגר עם שדות קשר מתאימים; חיפוש שכנים לפי כתובת המגורים שנבחרה; איחוד פרטי הקרובים והגדרות מקורות בכרטיס.'
+          תיקון חיפוש קרובים וקרובי משפחה, ושילוב שמות משפחה קודמים מהחישוב ומהנתונים המקוריים בטור הרשמי.'
+          gh release upload v0.1.5 Agron-Windows-0.1.5.zip Agron-Portable.exe SHA256SUMS.txt --clobber
           gh release download v0.1.5 --dir verify
           cd verify
           sha256sum --check SHA256SUMS.txt
