@@ -192,7 +192,12 @@ async function* searchBlocks(t,indices,msg,m,skipIndex=false){
 // Reconsider just the earlier matches when a completed query was narrowed.
 // Never use a capped result as a source, or infer a subset from a numeric change.
 function subsetSource(msg){
-  if(msg.link||msg.onlyFav||!resultCache.size)return null;
+  // A merged person may match through a different source row than the one
+  // that originally represented the group. Refining only raw hit rows loses
+  // valid matches from the other databases (and can return an empty result).
+  // Until refinement evaluates every member in each identity ring, scan the
+  // selected sources and let personHits merge the verified matches.
+  if(msg.link||msg.onlyFav||msg.people&&msg.sheet||!resultCache.size)return null;
   // Avoid thousands of scattered SQLite seeks when the token index can
   // answer a refinement directly.
   const indexed=collections.every((t,s)=>!inSourceScope(msg,s)||
