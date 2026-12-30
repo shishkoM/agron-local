@@ -15,7 +15,7 @@ import (
  "time"
 )
 
-const appVersion = "0.1.4"
+const appVersion = "0.1.5"
 const releaseAPI = "https://api.github.com/repos/shishkoM/agron-local/releases/latest"
 type release struct {
  Tag string `json:"tag_name"`
