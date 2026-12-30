@@ -4,7 +4,7 @@ const linkBatch=32;
 function openLinks(item,kind,back,restore=0,members=item.members||[item],sources=null){
   stopLinks();
   const uid=++linkToken;
-  const linkedMembers=members.filter(member=>member?.row&&member.s!=null);
+  const linkedMembers=members.filter(member=>member?.row&&member.s!=null).map(member=>({...member,map:maps[member.s]}));
   const targetSources=sources||linkedMembers.map(member=>member.s);
   const multi=linkedMembers.length>1||targetSources.length>1;
   const indexed=!multi&&targetSources[0]===item.s&&sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
