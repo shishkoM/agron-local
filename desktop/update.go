@@ -52,7 +52,7 @@ func (l *local) update(w http.ResponseWriter,r *http.Request) {
  self,e:=os.Executable();if e!=nil{http.Error(w,"path",500);return}
  dir,e:=os.MkdirTemp(filepath.Dir(self),".agron-update-");if e!=nil{http.Error(w,"write permission",500);return}
  next:=filepath.Join(dir,"new.exe")
- if os.WriteFile(next,data,0600)!=nil{http.Error(w,"write",500);return}
+ if os.WriteFile(next,data,0600)!=nil{_ = os.RemoveAll(dir);http.Error(w,"write",500);return}
  // A separate process waits for this executable to exit, then replaces it.
  // Paths are passed through environment variables, never interpolated into script.
  script:=`$ErrorActionPreference='Stop'
@@ -66,15 +66,28 @@ try {
  $newProcess=Start-Process -FilePath $env:AGRON_SELF -PassThru
  Start-Sleep -Seconds 10
  $newProcess.Refresh()
- if(-not $newProcess.HasExited){
+ if($newProcess.HasExited){
+   Remove-Item -LiteralPath $env:AGRON_SELF -Force -ErrorAction SilentlyContinue
+   if(Test-Path $backup){
+     Move-Item -LiteralPath $backup -Destination $env:AGRON_SELF
+     Start-Process -FilePath $env:AGRON_SELF | Out-Null
+   }
+ } else {
    Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
  }
- Remove-Item -LiteralPath (Split-Path -Parent $env:AGRON_NEW) -Force -ErrorAction SilentlyContinue
-} catch {Add-Type -AssemblyName PresentationFramework;[System.Windows.MessageBox]::Show($_.Exception.Message,'Agron update failed') | Out-Null}
+} catch {
+ if((Test-Path $backup) -and -not (Test-Path $env:AGRON_SELF)){
+   Move-Item -LiteralPath $backup -Destination $env:AGRON_SELF -ErrorAction SilentlyContinue
+ }
+ Add-Type -AssemblyName PresentationFramework
+ [System.Windows.MessageBox]::Show($_.Exception.Message,'Agron update failed') | Out-Null
+} finally {
+ Remove-Item -LiteralPath (Split-Path -Parent $env:AGRON_NEW) -Recurse -Force -ErrorAction SilentlyContinue
+}
 `
  cmd:=exec.Command("powershell.exe","-NoProfile","-NonInteractive","-Command",script)
  cmd.Env=append(os.Environ(),fmt.Sprintf("AGRON_PID=%d",os.Getpid()),"AGRON_SELF="+self,"AGRON_NEW="+next)
- if cmd.Start()!=nil{http.Error(w,"start updater",500);return}
+ if cmd.Start()!=nil{_ = os.RemoveAll(dir);http.Error(w,"start updater",500);return}
  json.NewEncoder(w).Encode(map[string]any{"restart":true})
  go func(){time.Sleep(500*time.Millisecond);os.Exit(0)}()
 }
