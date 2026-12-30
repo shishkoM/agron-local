@@ -7,8 +7,10 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const linkedMembers=members.filter(member=>member?.row&&member.s!=null).map(member=>({...member,map:maps[member.s]}));
   const targetSources=sources||linkedMembers.map(member=>member.s);
   const multi=linkedMembers.length>1||targetSources.length>1;
-  const indexed=!multi&&targetSources[0]===item.s&&sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
-  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:relationSources||targetSources,home:item.home};
+  const searchSources=relationSources||targetSources;
+  const indexedSource=searchSources.length===1?searchSources[0]:(!multi?targetSources[0]:null);
+  const indexed=indexedSource!=null&&sameLinkMap(dbs[indexedSource]?.accelerated?.relations,maps[indexedSource],kind==='building');
+  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:searchSources,home:item.home};
   pop(relNames[kind]);
   const note=el('div','relContext');
   note.append(avatar(recordTitle(item),item.i));
@@ -20,7 +22,9 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const list=el('div','linkedList');list.id='linkList';
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
-  post({op:'search',link:kind,uid,item,items:linkedMembers,src:multi?-1:targetSources[0],sources:targetSources,relationSources:relationSources||targetSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
+  const searchSources=relationSources||targetSources;
+  const indexedSource=searchSources.length===1?searchSources[0]:(!multi?targetSources[0]:null);
+  post({op:'search',link:kind,uid,item,items:linkedMembers,src:indexedSource??(multi?-1:targetSources[0]),sources:targetSources,relationSources:searchSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
 }
 function linkProgress(state,d){
   const indexed=d?d.stats?.path==='relations':state.indexed;
