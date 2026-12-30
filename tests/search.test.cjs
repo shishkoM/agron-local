@@ -107,8 +107,8 @@ test('family lookup expands a single card identity into linked source rows',asyn
     deep:true,limit:20,offset:0,custom:[],qs:{},favs:[]},0);
   const found=messages.at(-1);
   assert.equal(found.tag,'found');
-  assert.equal(found.total,2);
-  assert.deepEqual(Array.from(found.data,m=>[m.s,m.i]),[[0,1],[1,1]]);
+  assert.equal(found.total,1);
+  assert.deepEqual(Array.from(found.data[0].members,m=>[m.s,m.i]),[[0,1],[1,1]]);
 });
 
 test('family lookup includes the selected source when it is missing from a multi-source card',async()=>{
