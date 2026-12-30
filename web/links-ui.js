@@ -8,7 +8,7 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const targetSources=sources||linkedMembers.map(member=>member.s);
   const multi=linkedMembers.length>1||targetSources.length>1;
   const indexed=!multi&&targetSources[0]===item.s&&sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
-  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,home:item.home};
+  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:relationSources||targetSources,home:item.home};
   pop(relNames[kind]);
   const note=el('div','relContext');
   note.append(avatar(recordTitle(item),item.i));
@@ -105,7 +105,7 @@ function relationCard(state,entry,n){
   const b=btn('','relcard',()=>{
     const restore=body.scrollTop;
     const matches=rows.find(x=>(x.members||[x]).some(y=>y.s===entry.s&&y.i===entry.i));
-    details(-1,matches||entry,()=>openLinks(state.item,state.kind,state.back,restore,state.members,state.sources));
+    details(-1,matches||entry,()=>openLinks(state.item,state.kind,state.back,restore,state.members,state.sources,state.relationSources));
   });
   const info=el('div','relName');info.append(textLine('b',t));
   const sub=home(entry.row,m);
