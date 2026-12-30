@@ -516,7 +516,7 @@ $('speedDetails').onclick=()=>{
   const m=measurement;if(!m||m.end==null)return;
   const {path,inspected,bytes,displayMs,queuedMs,checked,indexed,lanes,dispatchMs,busy}=m.stats||{};
   const method={diskIndex:'אינדקס קבוע בכונן',diskCheck:'אינדקס קבוע ואימות מול המאגר',hebrew:'סריקה מהירה בעברית',index:'אינדקס זמני בעברית',repeat:'תוצאות שמורות בזיכרון',narrow:'צמצום תוצאות קודמות',memory:'עמודות בזיכרון',mixed:'שילוב שיטות',scan:'סריקה'}[path]||'סריקה';
-  const lines=['אגרון מקומי · גרסה 0.1.0',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
+  const lines=['אגרון מקומי · גרסה 0.1.1',m.type+' · '+(m.deep?'חיפוש מלא':m.capped?'הגעה ל־200 תוצאות':'חיפוש רגיל'),method,
     m.storage+(m.size?' · '+sizeLabel(m.size):'')+' · מספר טבלאות '+num(m.tables)+' · עד '+num(m.cols)+' עמודות',
     'המתנה לפני הפעלת החיפוש — '+elapsed(m.delay),
     m.first==null?'לא נמצאו התאמות':(m.sample?'תוצאה ראשונה בשמות — ':'תוצאה ראשונה — ')+elapsed(m.first),
