@@ -1086,6 +1086,12 @@ function addLinks(item,back,members=[item],choices={}){
   panel.append(controls,msg);body.append(panel);draw();
 }
 function recordTitle(item){
+  if(item.members){
+    const names=nameParts(item);
+    if(names)return names.full;
+    const namesBySource=[...new Set(item.members.map(x=>displayName(x.row,maps[x.s])).filter(hasCellValue))];
+    if(namesBySource.length)return namesBySource.join(' / ');
+  }
   const m=maps[item.s];
   return displayName(item.row,m)||value(item.row,m,'place')||home(item.row,m,itemHome(item,m))||'רשומה '+num(item.i+1);
 }
