@@ -1,7 +1,7 @@
 // One scrollbar for the entire result. Only materialize the surrounding
 // cards, including when the thumb moves straight to the last relative.
 const linkBatch=32;
-function openLinks(item,kind,back,restore=0){
+function openLinks(item,kind,back,restore=0,members=item.members||[item]){
   stopLinks();
   const uid=++linkToken;
   const indexed=sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
@@ -17,7 +17,9 @@ function openLinks(item,kind,back,restore=0){
   const list=el('div','linkedList');list.id='linkList';
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
-  post({op:'search',link:kind,uid,item,src:item.s,maps,deep:true,limit:linkBatch,offset:0});
+  const linkedMembers=members.filter(member=>member?.row&&member.s!=null);
+  const multi=linkedMembers.length>1;
+  post({op:'search',link:kind,uid,item,items:linkedMembers,src:multi?-1:item.s,sources:multi?linkedMembers.map(member=>member.s):undefined,maps,deep:true,limit:linkBatch,offset:0});
 }
 function linkProgress(state,d){
   const indexed=d?d.stats?.path==='relations':state.indexed;
