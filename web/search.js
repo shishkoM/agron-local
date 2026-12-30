@@ -260,6 +260,8 @@ async function search(msg,token){
   if(!active())return;
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
+  const sections=link==='parentsFamily'?['parents','siblings']:link==='spouseFamily'?['spouses','kids']:link==='family'?['parents','siblings','spouses','kids']:null;
+  const sectionHits=sections?.map(()=>[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
   const indexed=sources.filter(s=>collections[s].indexFile).length;
   const size=sources.some(s=>collections[s].count==null)?null:sources.reduce((n,s)=>n+collections[s].count,0);
@@ -445,7 +447,8 @@ async function search(msg,token){
       continue;
     }
     const projected=projection(msg,m),before=visited;
-    const plan=persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
+    const sectionTests=sections?.map(k=>relationTest(k,msg.item,m));
+    const plan=sections?null:persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
     const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null,max===Infinity,homeQuery&&blocked):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole,bits,count,filtered} of sourceBlocks){
       if(plan?.lanes)lanes=Math.max(lanes,plan.lanes);
@@ -453,6 +456,17 @@ async function search(msg,token){
       else if(path!==via&&via)path='mixed';
       inspected+=length??data.length;
       if(!active())return;
+      if(sectionTests){
+        const offsets=sections.map(()=>[]);
+        for(let j=0;data&&j<data.length;j++)if(data[j]){
+          const k=sectionTests.findIndex(test=>test(data[j],pos+j));
+          if(k>=0)offsets[k].push(j);
+        }
+        offsets.forEach((o,k)=>{if(o.length)sectionHits[k].push({s,pos,n:o.length,offsets:Uint16Array.from(o)})});
+        visited+=length??data.length;
+        if(performance.now()-t>45){send({tag:'status',n:visited,size,hits:0});await waitTick();if(!active())return;t=performance.now()}
+        continue;
+      }
       const ignore=blocked&&homeQuery&&!filtered;
       if(bits){
         hits.push(maskBlock(s,pos,total,bits,count));total+=count;
@@ -503,12 +517,20 @@ async function search(msg,token){
     if(active()&&!capped&&table.count==null)await learnCount(s,visited-before);
   }
   if(!active())return;
+  let sectionCounts;
+  if(sectionHits){
+    total=0;sectionCounts=[];
+    for(let k=0;k<sectionHits.length;k++){
+      let n=0;for(const block of sectionHits[k]){block.begin=total;total+=block.n;n+=block.n;hits.push(block)}
+      sectionCounts.push({kind:sections[k],count:n});
+    }
+  }
   const shown=visibleCount(total);
   const data=await firstRows(visible);
   if(!active())return;
   if(link)linkedResults=hits;else results=visible;
   keepResult(key,hits,total,capped,msg.offset||grouped?null:data,savedGroup(data));
-  send({tag:'found',total:shown,data,capped});
+  send({tag:'found',total:shown,data,capped,sectionCounts});
 }
 async function process(msg,token){
   if(msg.op==='buildSlim')return buildSlim(msg.file);
