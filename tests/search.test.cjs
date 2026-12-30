@@ -196,6 +196,19 @@ test('structured split-name source overrides a conflicting split inferred from a
   assert.equal(names.full,'משה חיים כהן');
   assert.deepEqual(Array.from(names.previous),[]);
 });
+test('structured source identifies only the given-name boundary while Elector supplies current surname',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','fullname'],rows:[['12345678','משה חיים כהן']]},
+    {label:'Archive',cols:['tz','first_name','last_name'],rows:[['012345678','משה חיים','לוי']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  const names=db.nameParts(item);
+  assert.equal(names.first,'משה חיים');
+  assert.equal(names.current,'כהן');
+  assert.equal(names.full,'משה חיים כהן - לוי');
+  assert.deepEqual(Array.from(names.previous),['לוי']);
+});
 test('identical current and earlier surnames appear once in cards and tables',()=>{
   const tables=[
     {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
