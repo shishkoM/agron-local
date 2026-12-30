@@ -288,7 +288,7 @@ async function search(msg,token){
     path='repeat';const list=grouped?.list||cached.hits;
     if(link)linkedResults=list;else results=list;
     const total=grouped?grouped.sync(cached.hits):Math.min(max,cached.total);
-    send({tag:'found',total,data:!grouped&&!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):await page(list,msg.offset||0,msg.limit),capped:cached.capped||!grouped&&total<cached.total});
+    send({tag:'found',total,data:!grouped&&!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):link&&allPeople?await expandPeople(await page(list,msg.offset||0,msg.limit),allPeople,()=>active()):await page(list,msg.offset||0,msg.limit),capped:cached.capped||!grouped&&total<cached.total});
     return;
   }
   if(canUseRelations(msg)){
@@ -350,7 +350,10 @@ async function search(msg,token){
   const stream=link?null:(streaming={serial:msg.serial,token,hits:visible,pending:[]});
   let previewed=0,previewRows=[],lastPreview=0;
   async function firstRows(list,limit=msg.limit){
-    if(link||msg.offset)return page(list,msg.offset||0,msg.limit);
+    if(link||msg.offset){
+      const data=await page(list,msg.offset||0,msg.limit);
+      return link&&allPeople?expandPeople(data,allPeople,()=>active()):data;
+    }
     if(previewRows.length<limit){
       const begin=performance.now();
       previewRows.push(...await page(list,previewRows.length,limit-previewRows.length,viewGuard(token)));
