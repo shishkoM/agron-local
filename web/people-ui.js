@@ -126,21 +126,27 @@ function sheetText(field,item){
   const raw=idx!=null?row[idx]??'':'';
   return field.mapped==='number'?displayIdentity(raw):raw;
 }
-// Elector is the current-name source; other sources may retain an earlier surname.
+// Prefer a source with explicit first/last columns. A single full-name
+// column is split only at its final word; everything before it is the given name.
 function nameParts(item){
   const members=item.members||[item];
   const e=members.find(x=>/elector|אלקטור/i.test(dbs[x.s].label+' '+(dbs[x.s].origin||'')));
   if(!e)return null;
-  const em=maps[e.s],full=displayName(e.row,em).trim();
-  const words=full.split(/\s+/);
-  if(words.length<2)return null;
-  const current=words.slice(1).join(' '),first=words[0];
-  const others=members.filter(x=>x!==e).map(x=>{
-    const m=maps[x.s];return value(x.row,m,'last')||displayName(x.row,m).trim().split(/\s+/).slice(1).join(' ');
+  const splitFull=x=>{
+    const full=displayName(x.row,maps[x.s]).trim(),words=full.split(/\s+/).filter(Boolean);
+    return words.length>1?{first:words.slice(0,-1).join(' '),last:words.at(-1)}:{first:full,last:''};
+  };
+  const structured=members.find(x=>maps[x.s].first!=null&&maps[x.s].last!=null&&
+    hasCellValue(value(x.row,maps[x.s],'first'))&&hasCellValue(value(x.row,maps[x.s],'last')));
+  const elected=splitFull(e);
+  const authoritative=structured?{first:value(structured.row,maps[structured.s],'first').trim(),last:value(structured.row,maps[structured.s],'last').trim()}:elected;
+  const first=authoritative.first,current=authoritative.last;
+  if(!first||!current)return null;
+  const others=members.filter(x=>x!==e&&x!==structured).map(x=>{
+    const m=maps[x.s],last=value(x.row,m,'last');
+    return hasCellValue(last)?String(last).trim():splitFull(x).last;
   }).filter(hasCellValue);
   // A surname repeated by another source is not a former surname.
-  // Always return the current name so every merged view uses the same
-  // deduplicated representation, even when there is no genuinely earlier name.
   const previous=[...new Set(others.filter(x=>norm(x)!==norm(current)))];
   return {first,current,previous,full:first+' '+current+(previous.length?' - '+previous.join(' / '):'')};
 }
