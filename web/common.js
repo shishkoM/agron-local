@@ -223,7 +223,7 @@ function ref(v){
 function getLinks(r,m){
   const v=k=>value(r,m,k);
   const parents=[ref(v('parent1')),ref(v('parent2'))].filter(Boolean);
-  let kids=v('kids');
+  let kids=String(v('kids')??'');
   if(kids.startsWith('[')){
     try{const ids=JSON.parse(kids);if(Array.isArray(ids))kids=ids.join(';')}catch{}
   }
