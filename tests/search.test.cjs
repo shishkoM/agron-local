@@ -86,6 +86,31 @@ function peopleFixture(tables){
   };
   return {db,index,search};
 }
+test('family lookups scan both linked sources and merge matching relatives',async()=>{
+  const cols=['tz','first_name','father_tz','mother_tz','spouse_tz','children'];
+  const tables=[
+    {label:'אגרון',cols,rows:[
+      ['340','הנבחר','500','600','',''],
+      ['500','אב במאגר א','','','','340'],
+      ['600','אם במאגר א','','','','340']
+    ]},
+    {label:'מאגר שני',cols,rows:[
+      ['340','הנבחר','500','600','',''],
+      ['500','אב במאגר ב','','','','340'],
+      ['600','אם במאגר ב','','','','340']
+    ]}
+  ];
+  const {db}=peopleFixture(tables);
+  const items=[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}];
+  const messages=[];
+  db.postMessage=d=>messages.push(d);
+  await db.search({src:-1,sources:[0,1],items,item:items[0],link:'parents',maps:db.maps,
+    deep:true,limit:20,offset:0,custom:[],qs:{},favs:[]},0);
+  const found=messages.at(-1);
+  assert.equal(found.tag,'found');
+  assert.equal(found.total,2);
+  assert.deepEqual(Array.from(found.data,m=>Array.from(m.members||[],x=>x.s)),[[0,1],[0,1]]);
+});
 test('only mapped numeric identities link, never a name, a row key or a placeholder',async()=>{
   for(const bad of ['',null,'000-00','-1','?','not known','0123456789','3.14'])assert.equal(ctx.identityNumber(bad),0);
   assert.equal(ctx.identityNumber(' 012-345 678 '),12345678);
