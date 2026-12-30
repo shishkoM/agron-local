@@ -20,7 +20,7 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const list=el('div','linkedList');list.id='linkList';
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
-  post({op:'search',link:kind,uid,item,items:linkedMembers,src:multi?-1:targetSources[0],sources:targetSources,home:item.home,maps,deep:true,limit:linkBatch,offset:0});
+  post({op:'search',link:kind,uid,item,items:linkedMembers,src:multi?-1:targetSources[0],sources:targetSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
 }
 function linkProgress(state,d){
   const indexed=d?d.stats?.path==='relations':state.indexed;
