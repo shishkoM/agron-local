@@ -261,6 +261,7 @@ async function search(msg,token){
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
   const sections=link==='parentsFamily'?['parents','siblings']:link==='spouseFamily'?['spouses','kids']:link==='family'?['parents','siblings','spouses','kids']:null;
+  const relationItems=new Map((msg.items||[msg.item]).filter(Boolean).map(item=>[item.s,item]));
   const sectionHits=sections?.map(()=>[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
   const indexed=sources.filter(s=>collections[s].indexFile).length;
@@ -271,7 +272,7 @@ async function search(msg,token){
   const usePeople=msg.people&&people&&msg.sheet&&msg.src<0&&!link;
   const homeQuery=!link&&Object.keys(msg.qs).some(k=>residenceFields.includes(k)&&msg.qs[k]);
   const suppress=usePeople&&(homeQuery||msg.qs.all)&&people.blocked?.some(Boolean);
-  const key=free?null:queryKey(msg);
+  const key=free||link&&sources.length>1?null:queryKey(msg);
   const cached=key&&resultCache.get(key);
   if(usePeople&&cached?.group?.list.people===people&&!cached.capped){
     const {list,total,first}=cached.group;
@@ -419,7 +420,8 @@ async function search(msg,token){
     }
   }
   outer:for(const s of sources){
-    const table=collections[s],m=msg.maps[s];
+    const table=collections[s],m=msg.maps[s],linkItem=link?relationItems.get(s):null;
+    if(link&&!linkItem)continue;
     if(free){
       if(msg.deep&&table.count==null)problem('יש להשלים את הספירה לפני הצגת כל הרשומות.');
       const available=table.count??201;
@@ -434,7 +436,7 @@ async function search(msg,token){
     }
     const blocked=suppress?people.blocked[s]:null;
     const skip=blocked&&msg.qs.all?new Set(residenceFields.map(k=>m[k]).filter(i=>i!=null)):null;
-    const check=link?relationTest(link,msg.item,m):makeTest(msg,m);
+    const check=link?relationTest(link,linkItem,m):makeTest(msg,m);
     const rest=skip&&!homeQuery?makeTest(msg,m,skip):null;
     const test=blocked?(row,i)=>isBlocked(blocked,i)?!!rest&&rest(row):check(row):check;
     if(msg.onlyFav){
@@ -457,7 +459,7 @@ async function search(msg,token){
       continue;
     }
     const projected=projection(msg,m),before=visited;
-    const sectionTests=sections?.map(k=>relationTest(k,msg.item,m));
+    const sectionTests=sections?.map(k=>relationTest(k,linkItem||msg.item,m));
     const plan=sections?null:persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
     const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null,max===Infinity,homeQuery&&blocked):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole,bits,count,filtered} of sourceBlocks){
@@ -535,11 +537,18 @@ async function search(msg,token){
       sectionCounts.push({kind:sections[k],count:n});
     }
   }
-  const shown=visibleCount(total);
-  const data=await firstRows(visible);
+  let shown=visibleCount(total),output=visible;
+  if(link&&allPeople){
+    const scoped=projectPeople(allPeople,sources);
+    if(scoped){
+      const mergedHits=personHits(scoped,false,sources.every((s,i)=>!i||s>sources[i-1]));
+      shown=mergedHits.sync(hits);output=mergedHits.list;
+    }
+  }
+  const data=await firstRows(output);
   if(!active())return;
-  if(link)linkedResults=hits;else results=visible;
-  keepResult(key,hits,total,capped,msg.offset||grouped?null:data,savedGroup(data));
+  if(link)linkedResults=output;else results=visible;
+  keepResult(key,output,shown,capped,msg.offset||grouped?null:data,savedGroup(data));
   send({tag:'found',total:shown,data,capped,sectionCounts});
 }
 async function process(msg,token){
