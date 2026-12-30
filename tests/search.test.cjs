@@ -224,6 +224,29 @@ test('identical current and earlier surnames appear once in cards and tables',()
   assert.deepEqual(Array.from(db.sheetValues(field('last'),item),x=>x.text),['כהן']);
   assert.deepEqual(Array.from(db.sheetValues(field('former'),item),x=>x.text),[]);
 });
+test('generated and stored former surnames share the official former-name column',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
+    {label:'ארכיון',cols:['tz','first_name','last_name','former_name'],rows:[['012345678','ישראל','לוי','ברק']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  const fields=db.sheetFields(tables,db.maps,-1);
+  const former=fields.filter(field=>field.mapped==='former');
+  assert.equal(former.length,1);
+  assert.equal(former[0].label,'משפחה קודמת');
+  assert.deepEqual(Array.from(db.sheetValues(former[0],item),x=>x.text),['לוי - ברק']);
+});
+test('stored former surname is not repeated when it matches the generated former surname',()=>{
+  const tables=[
+    {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
+    {label:'ארכיון',cols:['tz','first_name','last_name','former_name'],rows:[['012345678','ישראל','לוי','לוי']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const item={members:[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}]};
+  const former=db.sheetFields(tables,db.maps,-1).find(field=>field.mapped==='former');
+  assert.deepEqual(Array.from(db.sheetValues(former,item),x=>x.text),['לוי']);
+});
 test('a genuinely different earlier surname appears once in the former-name field',()=>{
   const tables=[
     {label:'Elector',cols:['tz','first_name','last_name'],rows:[['12345678','ישראל','כהן']]},
