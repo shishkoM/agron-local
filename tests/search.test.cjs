@@ -2167,7 +2167,7 @@ test('grouped family lookup expands relative IDs into identity-only selected dat
   const found=messages.at(-1);
   assert.equal(found.tag,'found');
   assert.equal(found.total,2);
-  assert.deepEqual(Array.from(found.data,m=>m.members?.map(x=>[x.s,x.i])),[
+  assert.equal(JSON.stringify(Array.from(found.data,m=>Array.from(m.members||[],x=>[x.s,x.i]))),JSON.stringify([
     [[0,1],[1,0]],[[0,2],[1,1]]
-  ]);
+  ]));
 });
