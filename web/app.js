@@ -1073,6 +1073,7 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
   row.append(icon('people'),el('strong',null,'קרובים ושכנים'),el('div','grow'));
   const controls=el('div','choices'),msg=el('div','linkmsg'),settings=el('div','linkSettingsPanel');
   const familyAll=familySearchSources(),addressAll=buildingLinkSources(homeMembers);
+  const addressCandidates=members.filter(({s})=>hasAddress(maps[s]));
   const addressSources=maps.map((m,s)=>hasAddress(m)?s:null).filter(s=>s!=null);
   msg.hidden=true;msg.setAttribute('role','status');settings.hidden=true;
   function selectedFamily(){
@@ -1081,7 +1082,7 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
   }
   function selectedAddress(){
     const source=choices.buildingSource;
-    return addressAll.find(m=>m.s===(source==null?addressAll[0]?.s:source));
+    return source==null?addressAll[0]:addressCandidates.find(m=>m.s===source);
   }
   function drawSettings(){
     empty(settings);
@@ -1098,7 +1099,7 @@ function addLinks(item,back,members=[item],choices={},homeMembers=members){
       label.append(input,el('span',null,dbs[s].label));settings.append(label);
     }
     settings.append(el('strong','linkSettingsTitle','הרשומה שממנה נלקחת כתובת המגורים'));
-    const addressPicker=select([['auto','הכתובת שנבחרה אוטומטית'],...addressAll.map(m=>[String(m.s),dbs[m.s].label])],
+    const addressPicker=select([['auto','הכתובת שנבחרה אוטומטית'],...addressCandidates.map(m=>[String(m.s),dbs[m.s].label])],
       choices.buildingSource==null?'auto':String(choices.buildingSource),'מקור כתובת המגורים');
     addressPicker.onchange=()=>{choices.buildingSource=addressPicker.value==='auto'?null:Number(addressPicker.value);draw()};
     settings.append(addressPicker);
