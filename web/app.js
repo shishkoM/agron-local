@@ -880,7 +880,7 @@ function details(pos,selected=null,goBack=null,view=null,member=null,choices={})
   const nameField=sheetFields(dbs,maps,merged?-1:item.s,merged?[...new Set(group.members.map(x=>x.s))]:[item.s]).find(f=>f.mapped==='person');
   const title=(nameField&&chosenColumn(nameField)&&((merged&&nameParts(group)?.full)||displayName(r,m)))||v('place')||home(r,m,itemHome(item,m))||displayIdentity(r[m.number])||r.find(hasCellValue)||'רשומה';
   const top=el('div','detailtitle'),name=el('div');name.append(textLine('b',title),textLine('small',merged?group.members.map(x=>dbs[x.s].label).join(' · '):meta.label));top.append(avatar(title,item.i),name,el('div','grow'),favButton(group));body.append(top);
-  addLinks(item,reopen,group.members,choices);
+  addLinks(item,reopen,group.members,choices,group.homeMembers||group.members);
   if(v('booth')||v('place')||v('dest')){
     const spot=el('div','spot'),pin=el('i'),main=el('div');pin.append(icon('pin'));
     main.append(el('strong',null,[v('booth')?'קלפי '+v('booth'):'',v('place')].filter(Boolean).join(' · ')||'מקום ההצבעה'));
@@ -1045,45 +1045,83 @@ function preferredMember(members,building){
     (k==='building')===building&&!linkReason(k,row,maps[s])));
   return Math.max(0,usable);
 }
-function addLinks(item,back,members=[item],choices={}){
+function familyLinkSources(members){
+  return members.filter(({s,row})=>['parents','siblings','spouses','kids'].some(kind=>!linkReason(kind,row,maps[s])));
+}
+function buildingLinkSources(members,homeMembers){
+  const ordered=homeMembers?.length?homeMembers:members;
+  return ordered.filter(({s,row})=>!linkReason('building',row,maps[s])&&!!building(row,maps[s],itemHome({s,row},maps[s])));
+}
+function addLinks(item,back,members=[item],choices={},homeMembers=members){
   const panel=el('div','links'),row=el('div','linkheader');
   row.append(icon('people'),el('strong',null,'קרובים ושכנים'),el('div','grow'));
-  const sources=el('div','linkSources'),controls=el('div','choices'),msg=el('div','linkmsg');
-  msg.hidden=true;msg.setAttribute('role','status');
+  const controls=el('div','choices'),msg=el('div','linkmsg'),settings=el('div','linkSettingsPanel');
+  const familyAll=familyLinkSources(members),addressAll=buildingLinkSources(members,homeMembers);
+  msg.hidden=true;msg.setAttribute('role','status');settings.hidden=true;
+  function selectedFamily(){
+    const allowed=choices.familySources;
+    return familyAll.filter(m=>!Array.isArray(allowed)||allowed.includes(m.s));
+  }
+  function selectedAddress(){
+    const source=choices.buildingSource;
+    return addressAll.find(m=>m.s===(source==null?addressAll[0]?.s:source));
+  }
+  function drawSettings(){
+    empty(settings);
+    settings.append(el('strong','linkSettingsTitle','מקורות לקרובים'));
+    if(!familyAll.length)settings.append(el('small','linkSettingsHint','אין במאגרים עמודות קשר מתאימות.'));
+    for(const member of familyAll){
+      const label=el('label','linkSourceOption');
+      const input=el('input');input.type='checkbox';input.checked=selectedFamily().some(x=>x.s===member.s);
+      input.onchange=()=>{
+        if(!Array.isArray(choices.familySources))choices.familySources=familyAll.map(x=>x.s);
+        choices.familySources=input.checked?[...new Set([...choices.familySources,member.s])]:choices.familySources.filter(s=>s!==member.s);
+        draw();drawSettings();
+      };
+      label.append(input,el('span',null,dbs[member.s].label));settings.append(label);
+    }
+    settings.append(el('strong','linkSettingsTitle','מקור כתובת לשכנים'));
+    const addressPicker=select([['auto','כתובת המגורים שנבחרה'],...addressAll.map(m=>[String(m.s),dbs[m.s].label])],
+      choices.buildingSource==null?'auto':String(choices.buildingSource),'מקור כתובת לשכנים');
+    addressPicker.onchange=()=>{choices.buildingSource=addressPicker.value==='auto'?null:Number(addressPicker.value);draw()};
+    settings.append(addressPicker);
+    settings.append(btn('חזרה לבחירה אוטומטית','linkReset',()=>{
+      delete choices.familySources;delete choices.buildingSource;draw();drawSettings();
+    }));
+  }
   function draw(){
-    msg.hidden=true;empty(controls);row.querySelector('.kinBadge')?.remove();
-    const family=members[choices.family],building=members[choices.building];
-    const fast=(x,addr)=>sameLinkMap(dbs[x.s]?.accelerated?.relations,maps[x.s],addr);
-    const a=fast(family,false),b=fast(building,true);
-    if(a||b)row.append(el('small','kinBadge',a&&b?'אינדקס פעיל':b?'אינדקס שכנים':'אינדקס משפחה'));
-    for(const [kind,title,parts] of [
-      ['parentsFamily','הורים – אחים',['parents','siblings']],
-      ['spouseFamily','בני זוג – ילדים',['spouses','kids']],
-      ['family','כל המשפחה',['parents','siblings','spouses','kids']],
-      ['building','שכנים בבניין',['building']]
+    msg.hidden=true;empty(controls);
+    row.querySelectorAll('.kinBadge').forEach(x=>x.remove());
+    const family=selectedFamily(),address=selectedAddress();
+    if(family.length)row.append(el('small','kinBadge',family.length+' מאגרי קרובים'));
+    if(address)row.append(el('small','kinBadge','כתובת: '+dbs[address.s].label));
+    for(const [kind,title] of [
+      ['parentsFamily','הורים – אחים'],
+      ['spouseFamily','בני זוג – ילדים'],
+      ['family','כל המשפחה'],
+      ['building','שכנים בבניין']
     ]){
-      const entry=kind==='building'?building:family;
-      const reasons=parts.map(k=>linkReason(k,entry.row,maps[entry.s]));
-      const why=reasons.every(Boolean)?reasons[0]:'';
+      const isBuilding=kind==='building',entry=isBuilding?address:family[0];
       const button=btn(title,'relbtn',()=>{
-        if(why){msg.textContent=why+' ניתן לבדוק את השדות ב״שיוך עמודות״.';msg.hidden=false;return}
-        openLinks({...entry,members},kind,back,0,members);
+        const sources=isBuilding?(address?[address]:[]):family;
+        if(!sources.length){
+          msg.textContent=isBuilding?'לא נמצאה כתובת מגורים מתאימה עם יישוב, רחוב ומספר בית.':'לא נמצאו במאגרים עמודות עם מידע על קשרי משפחה.';
+          msg.hidden=false;return;
+        }
+        openLinks({...entry,members},kind,back,0,sources);
       });
-      button.dataset.link=kind;button.title=why||dbs[entry.s].label;
-      if(why)button.classList.add('noData');
+      button.dataset.link=kind;
+      if(!entry){button.classList.add('noData');button.title=isBuilding?'לא נמצאה כתובת מגורים מתאימה':'לא נמצאו עמודות קשר מתאימות'}
       controls.append(button);
     }
   }
-  for(const [key,title] of [['family','מקור לקרובים'],['building','מקור לשכנים']]){
-    choices[key]??=preferredMember(members,key==='building');
-    if(members.length<2)continue;
-    const label=el('label',null,title);
-    const picker=select(members.map((m,i)=>[i,dbs[m.s].label]),choices[key],title);
-    picker.onchange=()=>{choices[key]=Number(picker.value);draw()};
-    label.append(picker);sources.append(label);
-  }
-  panel.append(row);if(members.length>1)panel.append(sources);
-  panel.append(controls,msg);body.append(panel);draw();
+  const settingsButton=btn('','linkSettingsButton',()=>{
+    settings.hidden=!settings.hidden;
+    if(!settings.hidden)drawSettings();
+  },'sliders','הגדרות מקורות');
+  row.append(settingsButton);
+  panel.append(row,controls,settings,msg);body.append(panel);
+  draw();
 }
 function recordTitle(item){
   if(item.members){
