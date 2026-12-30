@@ -119,3 +119,16 @@ dialog{max-width:min(94vw,575px);width:575px;border:1px solid var(--line);border
 #autoStatus.working{color:var(--accent)}
 #autoStatus.working:before{content:"";display:inline-block;vertical-align:-2px;margin-inline-end:7px;width:11px;height:11px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:countSpin .85s linear infinite}
 @media(prefers-reduced-motion:reduce){#autoStatus.working:before{animation:none}}
+
+.linkheader{position:relative}
+.linkSettingsButton{width:29px;height:29px;min-height:29px;padding:4px;border:1px solid var(--line);border-radius:50%;background:var(--card);color:var(--muted);flex:none}
+.linkSettingsButton:hover{color:var(--accent);border-color:var(--accent);background:var(--accentbg)}
+.linkSettingsButton .ic{width:15px;height:15px}
+.linkSettingsPanel{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px 14px;margin-top:11px;padding:12px;border:1px solid var(--line);border-radius:11px;background:var(--card)}
+.linkSettingsTitle{grid-column:1/-1;font-size:.94rem;margin-top:4px}
+.linkSettingsHint{grid-column:1/-1;color:var(--muted);font-size:.88rem}
+.linkSourceOption{display:flex;align-items:center;gap:8px;min-width:0;font-size:.93rem}
+.linkSourceOption input{accent-color:var(--solid)}
+.linkSettingsPanel select{width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--light);padding:7px}
+.linkReset{grid-column:1/-1;justify-self:start;font-size:.9rem}
+.kinBadge{font-size:.8rem;color:var(--muted);background:var(--card);border:1px solid var(--line);border-radius:99px;padding:2px 8px;white-space:nowrap}

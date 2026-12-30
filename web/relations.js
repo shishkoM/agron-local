@@ -140,7 +140,7 @@ function relevantLinks(msg,m){
     groups.get(id).add(hash&4095);
   }
   switch(msg.link){
-    case 'building':need(5,building(msg.item.row,m));break;
+    case 'building':need(5,building(msg.item.row,msg.maps?.[msg.item.s]||m,msg.home));break;
     case 'parents':
       for(const id of a.parents)need(1,id);
       if(m.kids!=null)need(4,a.id);

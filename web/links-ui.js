@@ -1,13 +1,14 @@
 // One scrollbar for the entire result. Only materialize the surrounding
 // cards, including when the thumb moves straight to the last relative.
 const linkBatch=32;
-function openLinks(item,kind,back,restore=0,members=item.members||[item]){
+function openLinks(item,kind,back,restore=0,members=item.members||[item],sources=null){
   stopLinks();
   const uid=++linkToken;
-  const linkedMembers=members.filter(member=>member?.row&&member.s!=null);
-  const multi=linkedMembers.length>1;
-  const indexed=!multi&&sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
-  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map()};
+  const linkedMembers=members.filter(member=>member?.row&&member.s!=null).map(member=>({...member,map:maps[member.s]}));
+  const targetSources=sources||linkedMembers.map(member=>member.s);
+  const multi=linkedMembers.length>1||targetSources.length>1;
+  const indexed=!multi&&targetSources[0]===item.s&&sameLinkMap(dbs[item.s]?.accelerated?.relations,maps[item.s],kind==='building');
+  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,home:item.home};
   pop(relNames[kind]);
   const note=el('div','relContext');
   note.append(avatar(recordTitle(item),item.i));
@@ -19,7 +20,7 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item]){
   const list=el('div','linkedList');list.id='linkList';
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
-  post({op:'search',link:kind,uid,item,items:linkedMembers,src:multi?-1:item.s,sources:multi?linkedMembers.map(member=>member.s):undefined,maps,deep:true,limit:linkBatch,offset:0});
+  post({op:'search',link:kind,uid,item,items:linkedMembers,src:multi?-1:targetSources[0],sources:targetSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
 }
 function linkProgress(state,d){
   const indexed=d?d.stats?.path==='relations':state.indexed;
@@ -104,7 +105,7 @@ function relationCard(state,entry,n){
   const b=btn('','relcard',()=>{
     const restore=body.scrollTop;
     const matches=rows.find(x=>(x.members||[x]).some(y=>y.s===entry.s&&y.i===entry.i));
-    details(-1,matches||entry,()=>openLinks(state.item,state.kind,state.back,restore));
+    details(-1,matches||entry,()=>openLinks(state.item,state.kind,state.back,restore,state.members,state.sources));
   });
   const info=el('div','relName');info.append(textLine('b',t));
   const sub=home(entry.row,m);

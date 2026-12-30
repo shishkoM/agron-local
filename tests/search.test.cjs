@@ -2035,7 +2035,7 @@ test('family lookups scan both linked sources and merge matching relatives',asyn
     ]}
   ];
   const {db}=peopleFixture(tables);
-  const items=[{s:0,i:0,row:tables[0].rows[0]},{s:1,i:0,row:tables[1].rows[0]}];
+  const items=[{s:0,i:0,row:tables[0].rows[0],map:db.maps[0]},{s:1,i:0,row:tables[1].rows[0],map:db.maps[1]}];
   const messages=[];
   db.postMessage=d=>messages.push(d);
   await db.search({src:-1,sources:[0,1],items,item:items[0],link:'parents',maps:db.maps,
@@ -2044,4 +2044,35 @@ test('family lookups scan both linked sources and merge matching relatives',asyn
   assert.equal(found.tag,'found');
   assert.equal(found.total,2);
   assert.deepEqual(Array.from(found.data,m=>Array.from(m.members||[],x=>x.s)),[[0,1],[0,1]]);
+});
+
+
+test('cross-source family relations use each seed mapping and exclude only the seed row',()=>{
+  const {db}=peopleFixture([
+    {cols:['tz','first_name','father_tz','mother_tz','spouse_tz','children'],rows:[
+      ['340','נבחר','500','600','700','200']
+    ]},
+    {cols:['tz','first_name','father_tz','mother_tz','spouse_tz','children'],rows:[
+      ['500','אב','','','','340'],
+      ['600','אם','','','','340'],
+      ['700','בן זוג','','','','340'],
+      ['200','ילד','340','','',''],
+      ['340','אותו אדם','','','','']
+    ]}
+  ]);
+  const seed={s:0,i:0,row:['340','נבחר','500','600','700','200'],map:db.maps[0]};
+  const match=db.relationTest('family',[seed],db.maps[1],null,1);
+  assert.deepEqual(db.collections[1].rows.map((row,i)=>match(row,i)),[true,true,true,true,false]);
+});
+test('neighbor matching uses the selected residence and each candidate own address mapping',()=>{
+  const {db}=peopleFixture([
+    {cols:['tz','address'],rows:[['340','רחוב הגפן 12 יבנה']]},
+    {cols:['id','city','street','house'],rows:[
+      ['1','יבנה','רחוב הגפן','12'],['2','יבנה','רחוב הגפן','14'],['3','רחובות','רחוב הגפן','12']
+    ]}
+  ]);
+  const seed={s:0,i:0,row:['340','רחוב הגפן 12 יבנה'],map:db.maps[0]};
+  const location=db.itemHome(seed,db.maps[0]);
+  const match=db.relationTest('building',[seed],db.maps[1],location,1);
+  assert.deepEqual(db.collections[1].rows.map((row,i)=>match(row,i)),[true,false,false]);
 });
