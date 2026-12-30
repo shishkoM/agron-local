@@ -68,6 +68,12 @@ function linkReply(d){
   }
   const context=el('div','relmeta');
   context.append(el('span',null,(d.total===1?'התאמה אחת':num(d.total)+' התאמות')+(pending?' בינתיים':'')),textLine('small',dbs[item.s].label));
+  state.sections=d.sectionCounts||null;
+  if(state.sections){
+    const summary=el('div','relmeta');
+    summary.append(el('span',null,state.sections.map(x=>relNames[x.kind]+': '+num(x.count)).join(' · ')));
+    list.append(summary);
+  }
   state.total=pending?d.data.length:d.total;
   state.cache.set(0,d.data);state.nodes.clear();
   const cards=state.cards=el('div','relationRows');
@@ -84,6 +90,13 @@ function relationCard(state,entry,n){
   box.setAttribute('role','listitem');box.setAttribute('aria-posinset',n+1);
   box.setAttribute('aria-setsize',state.total);box.style.height=state.step+'px';
   if(!entry){box.classList.add('pendingRow');box.setAttribute('aria-busy','true');return box}
+  if(state.sections){
+    let start=0;
+    for(const section of state.sections){
+      if(section.count&&n===start){box.append(el('strong','relationSection',relNames[section.kind]));break}
+      start+=section.count;
+    }
+  }
   const m=maps[entry.s],t=recordTitle(entry);
   const b=btn('','relcard',()=>{
     const restore=body.scrollTop;
