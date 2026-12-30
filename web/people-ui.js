@@ -157,8 +157,17 @@ function nameParts(item){
 function sheetValues(field,item){
   const names=item.members&&nameParts(item);
   if(names){
-    const val=field.mapped==='person'?names.full:field.mapped==='last'?names.current:field.mapped==='former'?names.previous.join(' / '):null;
+    const val=field.mapped==='person'?names.full:field.mapped==='last'?names.current:null;
     if(val!=null)return hasCellValue(val)?[{text:val,title:val}]:[];
+    if(field.mapped==='former'){
+      const generated=names.previous;
+      const stored=(item.members||[]).flatMap(({s,row})=>{
+        const idx=field.idx?.get(s);
+        return idx==null?[]:[row[idx]];
+      }).filter(hasCellValue).map(value=>String(value).trim());
+      const combined=[...new Map([...generated,...stored].filter(hasCellValue).map(value=>[norm(value),value])).values()].join(' - ');
+      return hasCellValue(combined)?[{text:combined,title:combined}]:[];
+    }
   }
   if(!item.members){
     const text=sheetText(field,item);
