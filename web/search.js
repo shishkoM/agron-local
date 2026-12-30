@@ -345,7 +345,11 @@ async function search(msg,token){
     }
     linkedResults=hits;
     keepResult(key,hits,total,false,start?null:data);
-    send({tag:'found',total,data,capped:false});return;
+    // Relationship-index scans return rows from one source. Expand each result
+    // through the shared people index before displaying it, just like the
+    // fallback scan and cached-result paths, so cards contain every matched source.
+    const displayData=allPeople?await expandPeople(data,allPeople,()=>active()):data;
+    send({tag:'found',total,data:displayData,capped:false});return;
   }
   const stream=link?null:(streaming={serial:msg.serial,token,hits:visible,pending:[]});
   let previewed=0,previewRows=[],lastPreview=0;
