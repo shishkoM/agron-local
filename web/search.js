@@ -265,7 +265,21 @@ async function search(msg,token){
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
   const sections=link==='parentsFamily'?['parents','siblings']:link==='spouseFamily'?['spouses','kids']:link==='family'?['parents','siblings','spouses','kids']:null;
-  const relationSeeds=(msg.items||[msg.item]).filter(Boolean);
+  let relationSeeds=(msg.items||[msg.item]).filter(Boolean);
+  // A card opened outside the merged table may carry only the row from the
+  // source that produced the search hit. Expand that identity through the
+  // cross-source ring before looking up relationships, otherwise family
+  // links stored only in another database are invisible.
+  if(link&&allPeople&&relationSeeds.length===1){
+    await expandPeople(relationSeeds,allPeople,()=>active());
+    if(!active())return;
+    relationSeeds=relationSeeds[0].members||relationSeeds;
+  }
+  const uniqueSeeds=new Map();
+  for(const seed of relationSeeds){
+    if(seed?.row&&seed.s!=null)uniqueSeeds.set(seed.s+':'+seed.i,{...seed,map:msg.maps[seed.s]});
+  }
+  relationSeeds=[...uniqueSeeds.values()];
   const sectionHits=sections?.map(()=>[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
   const indexed=sources.filter(s=>collections[s].indexFile).length;
@@ -296,7 +310,7 @@ async function search(msg,token){
     send({tag:'found',total,data:!grouped&&!msg.offset&&cached.first?.length>=Math.min(total,msg.limit)?cached.first.slice(0,msg.limit):link&&allPeople?await expandPeople(await page(list,msg.offset||0,msg.limit),allPeople,()=>active()):await page(list,msg.offset||0,msg.limit),capped:cached.capped||!grouped&&total<cached.total});
     return;
   }
-  if(canUseRelations(msg)){
+  if(canUseRelations(msg)&&relationSeeds.length===1){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
     const wanted=relevantLinks(msg,m),test=relationTest(link,msg.item,m,msg.home,s),data=[];
     const start=msg.offset||0;
