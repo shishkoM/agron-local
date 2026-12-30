@@ -330,7 +330,10 @@ async function search(msg,token){
         if(offsets.length){
           hits.push({s,begin,pos:base,n:offsets.length,offsets:offsets.length===last+1-base?null:Uint16Array.from(offsets)});
           if(!start&&data.length>shown&&(!shown||data.length===msg.limit||performance.now()-t>30)){
-            shown=data.length;send({tag:'relPreview',total,data});
+            shown=data.length;
+            const previewData=allPeople?await expandPeople(data,allPeople,()=>active()):data;
+            if(!active())return;
+            send({tag:'relPreview',total,data:previewData});
           }
         }
         if(performance.now()-t>35){
