@@ -40,7 +40,7 @@ jobs:
 
   publish:
     needs: windows
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.1.1'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.1.2'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -54,14 +54,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          zip -9 Agron-Windows-0.1.1.zip Agron-Portable.exe
-          sha256sum Agron-Portable.exe Agron-Windows-0.1.1.zip > SHA256SUMS.txt
-          gh release create v0.1.1 Agron-Windows-0.1.1.zip Agron-Portable.exe SHA256SUMS.txt \
-            --target "$GITHUB_SHA" --title 'אגרון מקומי 0.1.1 · Windows x64' \
-            --notes 'להפעלה הורידו את Agron-Windows-0.1.1.zip וחלצו את Agron-Portable.exe לתיקיית המאגרים. בשדרוג שמרו על תיקיית Indexes. אפשר גם להוריד ישירות את קובץ ההפעלה. שתי האפשרויות מכילות את אותה תוכנה.
+          zip -9 Agron-Windows-0.1.2.zip Agron-Portable.exe
+          sha256sum Agron-Portable.exe Agron-Windows-0.1.2.zip > SHA256SUMS.txt
+          gh release create v0.1.2 Agron-Windows-0.1.2.zip Agron-Portable.exe SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title 'אגרון מקומי 0.1.2 · Windows x64' \
+            --notes 'להפעלה הורידו את Agron-Windows-0.1.2.zip וחלצו את Agron-Portable.exe לתיקיית המאגרים. בשדרוג שמרו על תיקיית Indexes. אפשר גם להוריד ישירות את קובץ ההפעלה. שתי האפשרויות מכילות את אותה תוכנה.
 
-          תיקוני תצוגת קרובי משפחה ומיזוג רשומות בין מאגרים, ועדכון אוטומטי.'
-          gh release download v0.1.1 --dir verify
+          תיקון חיפוש מצומצם בין רשומות מקושרות ממספר מאגרים; חיפוש קרובים אוטומטי בכל מאגר עם שדות קשר מתאימים; חיפוש שכנים לפי כתובת המגורים שנבחרה; איחוד פרטי הקרובים והגדרות מקורות בכרטיס.'
+          gh release download v0.1.2 --dir verify
           cd verify
           sha256sum --check SHA256SUMS.txt
-          unzip -p Agron-Windows-0.1.1.zip Agron-Portable.exe | cmp - Agron-Portable.exe
+          unzip -p Agron-Windows-0.1.2.zip Agron-Portable.exe | cmp - Agron-Portable.exe
