@@ -138,8 +138,11 @@ function nameParts(item){
   const others=members.filter(x=>x!==e).map(x=>{
     const m=maps[x.s];return value(x.row,m,'last')||displayName(x.row,m).trim().split(/\s+/).slice(1).join(' ');
   }).filter(hasCellValue);
+  // A surname repeated by another source is not a former surname.
+  // Always return the current name so every merged view uses the same
+  // deduplicated representation, even when there is no genuinely earlier name.
   const previous=[...new Set(others.filter(x=>norm(x)!==norm(current)))];
-  return previous.length?{first,current,previous,full:first+' '+current+' - '+previous.join(' / ')}:null;
+  return {first,current,previous,full:first+' '+current+(previous.length?' - '+previous.join(' / '):'')};
 }
 function sheetValues(field,item){
   const names=item.members&&nameParts(item);
