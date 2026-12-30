@@ -58,12 +58,12 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
   }
   return row=>tests.every(fn=>fn(row));
 }
-function relationTest(kind,item,m,homeLocation=null){
+function relationTest(kind,item,m,homeLocation=null,source=null){
   const group=kind==='parentsFamily'?['parents','siblings']:kind==='spouseFamily'?['spouses','kids']:kind==='family'?['parents','siblings','spouses','kids']:null;
   if(group){const tests=group.map(k=>relationTest(k,item,m));return (r,i)=>tests.some(test=>test(r,i))}
   const a=getLinks(item.row,m),place=building(item.row,m,homeLocation);
   return (r,i)=>{
-    if(i===item.i)return false;
+    if(source===item.s&&i===item.i)return false;
     const id=ref(value(r,m,'key'));
     if(a.id&&a.id===id)return false;
     if(kind==='building')return !!place&&building(r,m)===place;
@@ -294,7 +294,7 @@ async function search(msg,token){
   }
   if(canUseRelations(msg)){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
-    const wanted=relevantLinks(msg,m),test=relationTest(link,msg.item,m,msg.home),data=[];
+    const wanted=relevantLinks(msg,m),test=relationTest(link,msg.item,m,msg.home,s),data=[];
     const start=msg.offset||0;
     path='relations';
     let shown=0,batchEnd=0,neighbors;
@@ -436,7 +436,7 @@ async function search(msg,token){
     }
     const blocked=suppress?people.blocked[s]:null;
     const skip=blocked&&msg.qs.all?new Set(residenceFields.map(k=>m[k]).filter(i=>i!=null)):null;
-    const check=link?relationTest(link,linkItem,m,msg.home):makeTest(msg,m);
+    const check=link?relationTest(link,linkItem,m,msg.home,s):makeTest(msg,m);
     const rest=skip&&!homeQuery?makeTest(msg,m,skip):null;
     const test=blocked?(row,i)=>isBlocked(blocked,i)?!!rest&&rest(row):check(row):check;
     if(msg.onlyFav){
@@ -459,7 +459,7 @@ async function search(msg,token){
       continue;
     }
     const projected=projection(msg,m),before=visited;
-    const sectionTests=sections?.map(k=>relationTest(k,linkItem||msg.item,m,msg.home));
+    const sectionTests=sections?.map(k=>relationTest(k,linkItem||msg.item,m,msg.home,s));
     const plan=sections?null:persistentPlan(table,msg,m,skip&&!homeQuery?{blocked,skip}:null);
     const sourceBlocks=plan?indexedBlocks(table,plan,projected?.length?projected:null,max===Infinity,homeQuery&&blocked):searchBlocks(table,projected,msg,m);
     for await(const {pos,data,length,via,chosen,whole,bits,count,filtered} of sourceBlocks){
