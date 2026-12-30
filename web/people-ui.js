@@ -148,7 +148,7 @@ function sheetValues(field,item){
   const names=item.members&&nameParts(item);
   if(names){
     const val=field.mapped==='person'?names.full:field.mapped==='last'?names.current:field.mapped==='former'?names.previous.join(' / '):null;
-    if(val!=null)return [{text:val,title:val}];
+    if(val!=null)return hasCellValue(val)?[{text:val,title:val}]:[];
   }
   if(!item.members){
     const text=sheetText(field,item);
