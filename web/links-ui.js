@@ -103,14 +103,20 @@ function relationCard(state,entry,n){
       start+=section.count;
     }
   }
-  const m=maps[entry.s],t=recordTitle(entry);
+  const matches=rows.find(x=>(x.members||[x]).some(y=>y.s===entry.s&&y.i===entry.i));
+  // Relative search may find the person in a different database than the
+  // one selected for the main table. Use the table's merged identity and its
+  // preferred home member for display, not the relation-search source row.
+  const display=matches||entry;
+  if(display.members)prioritizeHome(display);
+  const displayMember=display.homeMembers?.[0]||display.members?.[0]||display;
+  const displayMap=maps[displayMember.s],t=recordTitle(display);
   const b=btn('','relcard',()=>{
     const restore=body.scrollTop;
-    const matches=rows.find(x=>(x.members||[x]).some(y=>y.s===entry.s&&y.i===entry.i));
-    details(-1,matches||entry,()=>openLinks(state.item,state.kind,state.back,restore,state.members,state.sources,state.relationSources));
+    details(-1,display,()=>openLinks(state.item,state.kind,state.back,restore,state.members,state.sources,state.relationSources));
   });
   const info=el('div','relName');info.append(textLine('b',t));
-  const sub=home(entry.row,m);
+  const sub=home(displayMember.row,displayMap,itemHome(displayMember,displayMap));
   if(sub&&sub!==t)info.append(textLine('small',sub));
   b.title=[t,sub].filter(Boolean).join(' · ');
   b.append(avatar(t,entry.i),info,el('div','grow'),icon('left'));box.append(b);
