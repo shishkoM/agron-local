@@ -182,6 +182,16 @@ function tableCell(parent,f,i,value,heading){
     grip.onpointerdown=e=>resizeColumn(e,f);
     grip.ondblclick=()=>{savedWidths.delete(f.key);measureSheet(sheet);savePrefs()};
     sortable(c,f);
+    c.draggable=true;
+    c.ondragstart=e=>{e.dataTransfer.setData('text/plain',f.key);e.dataTransfer.effectAllowed='move'};
+    c.ondragover=e=>{e.preventDefault();e.dataTransfer.dropEffect='move'};
+    c.ondrop=e=>{
+      e.preventDefault();const v=sheet,key=e.dataTransfer.getData('text/plain');
+      if(!v||key===f.key||!v.columns.some(x=>x.key===key))return;
+      const keys=v.columns.map(x=>x.key),from=keys.indexOf(key),to=keys.indexOf(f.key);
+      if(from<0||to<0)return;keys.splice(from,1);keys.splice(to,0,key);
+      viewPrefs.columnOrder=keys;savePrefs();refreshColumns(v);
+    };
     grip.onclick=e=>e.stopPropagation();
     c.append(grip);
   }
