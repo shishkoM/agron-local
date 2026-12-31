@@ -321,7 +321,8 @@ async function search(msg,token){
     return;
   }
   const indexedSeed=relationSeeds.find(seed=>seed.s===msg.src);
-  if(indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
+  // Grouped results require section boundaries and birth-date ordering.
+  if(!sections&&indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
     const wanted=relevantLinks({...msg,item:indexedSeed},m),test=relationTest(link,indexedSeed,m,msg.home,s),data=[];
     const start=msg.offset||0;
