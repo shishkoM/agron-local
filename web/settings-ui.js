@@ -16,10 +16,11 @@ function viewSnapshot(){
     records:portableMode&&remember?Object.fromEntries(viewPrefs.records):{}
   };
 }
-function preferenceWarning(){
+function preferenceWarning(detail=''){
   if(prefNotice)return;
   prefNotice=true;
-  toast(portableMode?'לא ניתן לשמור את ההעדפות. בדקו את הרשאת הכתיבה לתיקיית Indexes.':'שמירת ההעדפות אינה זמינה בדפדפן זה.');
+  const reason=String(detail||'').trim().slice(0,220);
+  toast(portableMode?`שמירת ההעדפות נכשלה${reason?': '+reason:'. בדקו את תיקיית Indexes.'}`:'שמירת ההעדפות אינה זמינה בדפדפן זה.');
 }
 // Coalesce slider changes while the previous file is being committed.
 async function savePrefs(){
@@ -34,10 +35,10 @@ async function savePrefs(){
         if(portableMode){
           const response=await fetch(localBase+'settings',{method:'POST',headers:settingsHeaders,
             body,keepalive:body.length<15000});
-          if(!response.ok)throw Error();
+          if(!response.ok){const detail=(await response.text()).trim();throw Error(detail||`HTTP ${response.status}`)}
         }else localStorage.setItem(viewKey,body);
         prefNotice=false;
-      }catch{preferenceWarning()}
+      }catch(error){preferenceWarning(error?.message)}
     }
   }finally{prefWriting=false}
 }
