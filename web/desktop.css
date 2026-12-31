@@ -199,3 +199,7 @@ footer{min-height:36px;justify-content:flex-start;gap:15px;margin:0 2px;font-siz
 .relationRow:has(.relationSection) .relationTableRow{height:auto;flex:1;min-height:0}
 .relationTableHead>strong,.relationTableRow>span{flex:0 0 150px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .linkheader .linkSourceOption{display:flex;align-items:center;gap:4px;margin:0}
+
+/* Family groups are labelled within the main table, not in a separate dialog. */
+.stRow.familySectionStart .stPin{overflow:visible;position:relative}
+.familyTableSection{position:absolute;inset-inline-start:0;top:0;z-index:3;background:var(--accentbg);color:var(--accent);font-size:.72rem;line-height:1.1;padding:1px 4px;white-space:nowrap;pointer-events:none}
