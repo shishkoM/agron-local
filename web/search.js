@@ -322,9 +322,20 @@ async function search(msg,token){
   }
   const indexedSeed=relationSeeds.find(seed=>seed.s===msg.src);
   // Use the relationship index for grouped searches too, when there is one seed.
-  if((!sections||relationSeeds.length===1)&&indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
+  if(indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
-    const wanted=relevantLinks({...msg,item:indexedSeed},m),test=relationTest(link,indexedSeed,m,msg.home,s),data=[];
+    // Include inverse links from every source of this identity, not just
+    // the seed in the indexed database. The index is only a candidate filter.
+    const wanted=new Map();
+    for(const seed of relationSeeds){
+      const part=relevantLinks({...msg,item:seed},seed.map);
+      for(const [bucket,values] of part){
+        if(!wanted.has(bucket))wanted.set(bucket,new Set());
+        for(const value of values)wanted.get(bucket).add(value);
+      }
+      if(part.terms?.length)(wanted.terms??=[]).push(...part.terms);
+    }
+    const test=relationTest(link,relationSeeds,m,msg.home,s),data=[];
     const start=msg.offset||0;
     path='relations';
     let shown=0,batchEnd=0,neighbors;
@@ -356,7 +367,7 @@ async function search(msg,token){
           if(!row)problem('הרשומות השתנו בזמן הקריאה. טענו שוב את הקובץ.');
           if(!test(row,i))continue;
           if(sections){
-            const k=sections.findIndex(kind=>relationTest(kind,indexedSeed,m,msg.home,s)(row,i));
+            const k=sections.findIndex(kind=>relationTest(kind,relationSeeds,m,msg.home,s)(row,i));
             if(k<0)continue;
             if(sections[k]==='siblings'||sections[k]==='kids'){
               const birth=parseDate(value(row,m,'born'));
