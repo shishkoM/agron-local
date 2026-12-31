@@ -42,7 +42,7 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
   }
-  post({op:'search',link:kind,uid,item,items:linkedMembers,src:indexedSource??(multi?-1:targetSources[0]),sources:targetSources,relationSources:searchSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
+  post({op:'search',link:kind,table:tableMode,uid,item,items:linkedMembers,src:indexedSource??(multi?-1:targetSources[0]),sources:targetSources,relationSources:searchSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
 }
 function linkProgress(state,d){
   const indexed=d?d.stats?.path==='relations':state.indexed;
@@ -59,9 +59,9 @@ function linkReply(d){
     if(d.tag==='status'){$('live').textContent=linkProgress(state,d);return}
     if(d.tag==='error'){stopBusy();warning(d.text);return}
     if(!['found','relPreview'].includes(d.tag))return;
-    const related=d.data||[];
-    const same=(a,b)=>(a?.members||[a]).some(x=>(b?.members||[b]).some(y=>x.s===y.s&&x.i===y.i));
-    rows=[state.item,...related.filter(x=>!same(x,state.item))];
+    // The worker returns the selected person as row one in table mode,
+    // already expanded into the same merged identity used by the main table.
+    rows=d.data||[];
     count=d.total||rows.length;
     state.sections=d.sectionCounts||[{kind:'self',label:'האדם עצמו',count:1}];
     waiting=false;stopBusy();
