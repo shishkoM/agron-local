@@ -398,7 +398,12 @@ async function search(msg,token){
       }
     }
     if(sections){
-      const sectionCounts=[];
+      const sectionCounts=[{kind:'self',label:'האדם עצמו',count:1}];
+      // The selected person is the first row of the relatives table and is
+      // part of the worker's paged result, so virtual scrolling stays aligned.
+      const subject=relationSeeds[0];
+      if(subject)hits.push({s:subject.s,begin:0,pos:subject.i,n:1});
+      total=subject?1:0;
       for(let k=0;k<sections.length;k++){
         sectionAges[k].sort((a,b)=>a.birth-b.birth||a.s-b.s||a.pos-b.pos);
         for(const x of sectionAges[k])sectionHits[k].push({s:x.s,pos:x.pos,n:1});
