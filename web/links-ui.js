@@ -12,6 +12,15 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const indexed=indexedSource!=null&&sameLinkMap(dbs[indexedSource]?.accelerated?.relations,maps[indexedSource],kind==='building');
   linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:searchSources,home:item.home};
   linkState.table=!!viewPrefs.relationsTable;
+  if(linkState.table){
+    if(modal.open)modal.close();
+    sheetMode=true;cardView=false;savePrefs();
+    discardSheet();serial++;stopBusy();rows=[];count=0;index=0;
+    linkState.main=true;
+    createSheet(false);tabs();
+    $('counter').textContent='…';
+    $('live').textContent='טוען קרובים ושכנים בטבלה';
+  }else{
   pop(relNames[kind]);
   const note=el('div','relContext');
   note.append(avatar(recordTitle(item),item.i));
@@ -23,6 +32,7 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const list=el('div','linkedList');list.id='linkList';
   list.append(progress);body.append(list);
   foot.append(btn('חזרה לרשומה','outlined',back,'right'),el('div','grow'),btn('ביטול חיפוש','link',back));
+  }
   post({op:'search',link:kind,uid,item,items:linkedMembers,src:indexedSource??(multi?-1:targetSources[0]),sources:targetSources,relationSources:searchSources,home:item.home,people:!!peopleJob?.summary,maps,deep:true,limit:linkBatch,offset:0});
 }
 function linkProgress(state,d){
@@ -35,7 +45,17 @@ function linkProgress(state,d){
 }
 function linkReply(d){
   const state=linkState,list=$('linkList');
-  if(!state||d.uid!==state.uid||!modal.open||!list)return;
+  if(!state||d.uid!==state.uid)return;
+  if(state.main){
+    if(d.tag==='status'){$('progress').textContent=linkProgress(state,d);return}
+    if(d.tag==='page'){receiveWindow({...d,request:sheet?.busy,serial});return}
+    if(d.tag==='error'){warning(d.text);return}
+    rows=d.data||[];count=d.total||0;state.sections=d.sectionCounts||null;
+    $('counter').textContent=num(count);$('live').textContent='נמצאו '+num(count)+' התאמות';
+    if(sheet){sheet.seed=rows.slice();sheet.rebuild=true;updateExtent();}
+    return;
+  }
+  if(!modal.open||!list)return;
   const {item,back}=state;
   if(d.tag==='status'){
     const t=$('relProgress');if(t)t.textContent=linkProgress(state,d);
