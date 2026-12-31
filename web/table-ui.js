@@ -294,7 +294,7 @@ function paintSheet(v){
   const range=last===first+1?'שורה '+num(last):'שורות \u2066'+num(first+1)+'–'+num(last)+'\u2069';
   $('sheetRange').textContent=!v.n?(waiting?'מחפש…':'אין התאמות'):range+(v.complete?' מתוך '+num(v.n):'');
   $('sheetRow').placeholder=num(first+1);
-  $('peopleState').hidden=source>=0||!peopleJob?.worker;
+  $('peopleState').hidden=!!linkState?.main||source>=0||!peopleJob?.worker;
   if(!$('peopleState').hidden)$('peopleState').textContent=peopleStatus()+'…';
   $('sheetState').textContent=v.sortJob?v.sortJob.status:v.failed?'שגיאה בקריאה':v.jump!=null?(v.direct?'ממתין לסיום הספירה…':'ממתין לתוצאות נוספות…'):
     !v.direct&&!v.complete?num(v.n)+' נמצאו עד כה':
