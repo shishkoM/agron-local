@@ -49,6 +49,7 @@ function applyPrefs(p){
   cardView=p.mode==='grid';
   $('filters').classList.toggle('tableFilters',sheetMode);
   viewPrefs.expanded=!!p.expanded;
+  viewPrefs.relationsTable=!!p.relationsTable;
   if(Array.isArray(p.columnOrder))viewPrefs.columnOrder=p.columnOrder.filter(k=>typeof k==='string');
   for(const [key,width] of Object.entries(p.widths||{}))
     if(Number.isInteger(width)&&width>=78&&width<=800)savedWidths.set(key,width);
