@@ -270,6 +270,7 @@ async function search(msg,token){
   if(!link)serial=msg.serial;
   const hits=[],fav=new Set(msg.favs||[]);
   const sections=link==='parentsFamily'?['parents','siblings']:link==='spouseFamily'?['spouses','kids']:link==='family'?['parents','siblings','spouses','kids']:null;
+  const includeSubject=!!(link&&msg.table);
   let relationSeeds=(msg.items||[msg.item]).filter(Boolean);
   // A card opened outside the merged table may carry only the row from the
   // source that produced the search hit. Expand that identity through the
@@ -398,10 +399,10 @@ async function search(msg,token){
       }
     }
     if(sections){
-      const sectionCounts=[{kind:'self',label:'האדם עצמו',count:1}];
+      const sectionCounts=includeSubject?[{kind:'self',label:'האדם עצמו',count:1}]:[];
       // The selected person is the first row of the relatives table and is
       // part of the worker's paged result, so virtual scrolling stays aligned.
-      const subject=relationSeeds[0];
+      const subject=includeSubject?relationSeeds[0]:null;
       if(subject)hits.push({s:subject.s,begin:0,pos:subject.i,n:1});
       total=subject?1:0;
       for(let k=0;k<sections.length;k++){
@@ -606,6 +607,11 @@ async function search(msg,token){
   let sectionCounts;
   if(sectionHits){
     total=0;sectionCounts=[];
+    if(includeSubject){
+      const subject=relationSeeds[0];
+      if(subject){hits.push({s:subject.s,begin:0,pos:subject.i,n:1});total=1;}
+      sectionCounts.push({kind:'self',label:'האדם עצמו',count:subject?1:0});
+    }
     for(let k=0;k<sectionHits.length;k++){
       if(sectionAges[k].length){
         sectionAges[k].sort((a,b)=>a.birth-b.birth||a.s-b.s||a.pos-b.pos);
