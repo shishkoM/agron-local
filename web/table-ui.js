@@ -242,7 +242,7 @@ function rowNode(v,n,item){
   if(linkState?.main&&linkState.sections){
     let start=0;
     for(const section of linkState.sections){
-      if(section.count&&n===start){
+      if(section.count&&n===start&&section.kind!=='self'){
         const label=el('strong','familyTableSection',section.label||relNames[section.kind]||'קרובים');
         pin.append(label);line.classList.add('familySectionStart');break;
       }
