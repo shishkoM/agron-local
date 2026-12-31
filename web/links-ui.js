@@ -10,13 +10,22 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const searchSources=relationSources||targetSources;
   const indexedSource=searchSources.length===1?searchSources[0]:(!multi?targetSources[0]:null);
   const indexed=indexedSource!=null&&sameLinkMap(dbs[indexedSource]?.accelerated?.relations,maps[indexedSource],kind==='building');
-  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:searchSources,home:item.home};
-  linkState.table=!!viewPrefs.relationsTable;
+  const tableMode=!!viewPrefs.relationsTable;
+  if(tableMode&&modal.open)modal.close();
+  linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:searchSources,home:item.home,table:tableMode};
   if(linkState.table){
-    if(modal.open)modal.close();
     sheetMode=true;cardView=false;savePrefs();
     discardSheet();serial++;stopBusy();rows=[];count=0;index=0;
     linkState.main=true;
+    // A relatives table is its own view, not a continuation of the previous search.
+    $('q').value='';$('exact').checked=false;
+    for(const input of $('dynamic').querySelectorAll('input'))input.value='';
+    empty($('custom'));onlyFav=false;
+    $('filters').hidden=true;
+    const notice=$('notice');notice.replaceChildren(
+      el('span',null,'תצוגת קרובים ושכנים — החיפוש הרגיל מושבת בתצוגה זו.'),
+      btn('חזרה לטבלה המלאה','link',()=>{stopLinks();notice.hidden=true;reset()}));
+    notice.dataset.relationMode='true';notice.hidden=false;
     createSheet(false);tabs();
     $('counter').textContent='…';
     $('live').textContent='טוען קרובים ושכנים בטבלה';
@@ -47,12 +56,17 @@ function linkReply(d){
   const state=linkState,list=$('linkList');
   if(!state||d.uid!==state.uid)return;
   if(state.main){
-    if(d.tag==='status'){$('progress').textContent=linkProgress(state,d);return}
-    if(d.tag==='error'){warning(d.text);return}
-    rows=d.data||[];count=d.total||0;state.sections=d.sectionCounts||null;
-    $('counter').textContent=num(count);$('live').textContent='נמצאו '+num(count)+' התאמות';
-    if(sheet){sheet.seed=rows.slice();sheet.cache.clear();sheet.rebuild=true;updateExtent();}
-    if(!count&&d.tag==='found')noRows('לא נמצאו קרובים או שכנים','אפשר לנקות את הסינון כדי לחזור לכל הרשומות.');
+    if(d.tag==='status'){$('live').textContent=linkProgress(state,d);return}
+    if(d.tag==='error'){stopBusy();warning(d.text);return}
+    if(!['found','relPreview'].includes(d.tag))return;
+    const related=d.data||[];
+    const same=(a,b)=>(a?.members||[a]).some(x=>(b?.members||[b]).some(y=>x.s===y.s&&x.i===y.i));
+    rows=[state.item,...related.filter(x=>!same(x,state.item))];
+    count=rows.length;
+    state.sections=[{kind:'self',label:'האדם עצמו',count:1},...(d.sectionCounts||[])];
+    waiting=false;stopBusy();
+    $('counter').textContent=num(count);$('live').textContent='האדם שנבחר ו-'+num(count-1)+' קרובים ושכנים';
+    if(sheet){sheet.seed=rows.slice();sheet.cache.clear();sheet.n=count;sheet.complete=true;sheet.rebuild=true;updateExtent();}
     return;
   }
   if(!modal.open||!list)return;
