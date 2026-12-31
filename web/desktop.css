@@ -187,3 +187,15 @@ footer{min-height:36px;justify-content:flex-start;gap:15px;margin:0 2px;font-siz
 
 .auxFile{display:grid;gap:2px;margin-block:5px 10px;line-height:1.3}
 .auxFile bdi{font:12px monospace;color:var(--muted);overflow-wrap:anywhere;direction:ltr;text-align:right}
+
+/* Relative results share the table's selected columns; keep section labels
+   inside the virtual row so they remain visible when scrolling. */
+.relationRow:has(.relationSection){display:flex;flex-direction:column}
+.relationRow:has(.relationSection) .relcard{height:auto;flex:1;min-height:0}
+.relationSection{display:block;color:var(--accent);background:var(--row);padding:2px 8px;font-size:.8rem;line-height:1.1}
+.relationTableHead,.relationTableRow{display:flex;gap:8px;min-width:max-content;text-align:right}
+.relationTableHead{position:sticky;top:0;background:var(--card);z-index:2;padding:6px;border-bottom:1px solid var(--line)}
+.relationTableRow{height:100%;align-items:center;cursor:pointer;border-bottom:1px solid var(--line)}
+.relationRow:has(.relationSection) .relationTableRow{height:auto;flex:1;min-height:0}
+.relationTableHead>strong,.relationTableRow>span{flex:0 0 150px;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.linkheader .linkSourceOption{display:flex;align-items:center;gap:4px;margin:0}
