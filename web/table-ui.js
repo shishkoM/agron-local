@@ -238,6 +238,17 @@ function rowNode(v,n,item){
   line.dataset.row=String(n+1);line.setAttribute('aria-rowindex',n+2);
   line.setAttribute('role','row');line.style.height=v.step+'px';
   const pin=sheetPin(line,false);
+  // Section labels belong to the main table, not a separate card view.
+  if(linkState?.main&&linkState.sections){
+    let start=0;
+    for(const section of linkState.sections){
+      if(section.count&&n===start){
+        const label=el('strong','familyTableSection',relNames[section.kind]);
+        pin.append(label);line.classList.add('familySectionStart');break;
+      }
+      start+=section.count;
+    }
+  }
   if(item){
     const fav=favButton(item);fav.tabIndex=-1;
     pin.append(fav);
