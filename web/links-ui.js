@@ -118,6 +118,17 @@ function relationCard(state,entry,n){
   if(display.members)prioritizeHome(display);
   const displayMember=display.homeMembers?.[0]||display.members?.[0]||display;
   const displayMap=maps[displayMember.s],t=recordTitle(display);
+  if(state.table){
+    const line=el('div','relationTableRow');
+    line.tabIndex=0;line.setAttribute('role','button');
+    const open=()=>details(-1,display,()=>openLinks(state.item,state.kind,state.back,body.scrollTop,state.members,state.sources,state.relationSources));
+    line.onclick=open;line.onkeydown=e=>{if(e.key==='Enter')open()};
+    for(const f of state.fields){
+      const cell=el('span',null,sheetValues(f,display).map(x=>x.text).join(' / '));
+      cell.title=f.label;line.append(cell);
+    }
+    box.append(line);return box;
+  }
   const b=btn('','relcard',()=>{
     const restore=body.scrollTop;
     details(-1,display,()=>openLinks(state.item,state.kind,state.back,restore,state.members,state.sources,state.relationSources));
