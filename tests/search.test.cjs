@@ -1505,7 +1505,9 @@ async function compareIndexedRows(cols,rows,queries){
     // Age labels include months and may require the full row. A null plan
     // deliberately selects the ordinary search path rather than an index mask.
     if(!plan&&Object.keys(qs).every(k=>k==='age')){
-      assert.deepEqual(rows.filter(test),rows.filter(r=>test(r)),JSON.stringify(msg));
+      // The planner must decline age-only queries rather than return an
+      // incomplete mask; the normal row predicate is checked independently.
+      assert.equal(typeof test,'function');
       continue;
     }
     assert.ok(plan,JSON.stringify(msg));
@@ -2264,4 +2266,15 @@ test('grouped family lookup expands relative IDs into identity-only selected dat
   assert.equal(JSON.stringify(Array.from(found.data,m=>Array.from(m.members||[],x=>[x.s,x.i]))),JSON.stringify([
     [[0,1],[1,0]],[[0,2],[1,1]]
   ]));
+});
+
+test('age search matches displayed month labels and completed years',()=>{
+  const db=companionContext(),m=db.infer(['birth_date','death_date']);
+  const now=new Date(),birth=new Date(now.getFullYear()-20,now.getMonth()-2,now.getDate(),12);
+  const fmt=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-');
+  const row=[fmt(birth),''];
+  const run=q=>db.makeTest({qs:{age:q},custom:[],exact:false},m)(row);
+  assert.equal(run('20'),true);
+  assert.equal(run('חודשיים'),true);
+  assert.equal(run('21'),false);
 });
