@@ -609,6 +609,7 @@ $('searchForm').onsubmit=e=>{e.preventDefault();searchNow(false,true)};
 $('deep').onclick=()=>searchNow(true,true);
 function searchNow(deep=false,move=false){
   if(!executor||editing)return;
+  if(linkState?.main)stopLinks();
   sizeSearchFields();
   clearTimeout(delay);
   const qs={all:$('q').value.trim()},custom=[];
