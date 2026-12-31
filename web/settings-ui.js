@@ -11,7 +11,7 @@ function viewSnapshot(){
     version:1,size:parseInt(root.style.fontSize)||14,
     dark:root.classList.contains('dark'),black:root.classList.contains('black'),
     mode:sheetMode?'sheet':cardView?'grid':'list',expanded:viewPrefs.expanded,
-    widths:Object.fromEntries(savedWidths),columns:Object.fromEntries(columnChoices),
+    widths:Object.fromEntries(savedWidths),columns:Object.fromEntries(columnChoices),columnOrder:viewPrefs.columnOrder||[],
     sources:viewPrefs.sources,sort:viewPrefs.sort,remember,
     records:portableMode&&remember?Object.fromEntries(viewPrefs.records):{}
   };
