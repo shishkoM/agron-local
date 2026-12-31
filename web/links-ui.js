@@ -11,6 +11,7 @@ function openLinks(item,kind,back,restore=0,members=item.members||[item],sources
   const indexedSource=searchSources.length===1?searchSources[0]:(!multi?targetSources[0]:null);
   const indexed=indexedSource!=null&&sameLinkMap(dbs[indexedSource]?.accelerated?.relations,maps[indexedSource],kind==='building');
   linkState={kind,item,back,uid,restore,indexed,total:0,started:performance.now(),cache:new Map(),nodes:new Map(),members:linkedMembers,sources:targetSources,relationSources:searchSources,home:item.home};
+  linkState.table=!!viewPrefs.relationsTable;
   pop(relNames[kind]);
   const note=el('div','relContext');
   note.append(avatar(recordTitle(item),item.i));
