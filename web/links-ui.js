@@ -48,11 +48,11 @@ function linkReply(d){
   if(!state||d.uid!==state.uid)return;
   if(state.main){
     if(d.tag==='status'){$('progress').textContent=linkProgress(state,d);return}
-    if(d.tag==='page'){receiveWindow({...d,request:sheet?.busy,serial});return}
     if(d.tag==='error'){warning(d.text);return}
     rows=d.data||[];count=d.total||0;state.sections=d.sectionCounts||null;
     $('counter').textContent=num(count);$('live').textContent='נמצאו '+num(count)+' התאמות';
-    if(sheet){sheet.seed=rows.slice();sheet.rebuild=true;updateExtent();}
+    if(sheet){sheet.seed=rows.slice();sheet.cache.clear();sheet.rebuild=true;updateExtent();}
+    if(!count&&d.tag==='found')noRows('לא נמצאו קרובים או שכנים','אפשר לנקות את הסינון כדי לחזור לכל הרשומות.');
     return;
   }
   if(!modal.open||!list)return;
