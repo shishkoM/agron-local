@@ -78,7 +78,7 @@ func writeSettings(dir, path string, data []byte) error {
 	if cerr != nil {
 		return cerr
 	}
-	return os.Rename(f.Name(), path)
+	return replaceSettingsFile(f.Name(), path)
 }
 func (l *local) settings(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Index") != "agron-v10" {
