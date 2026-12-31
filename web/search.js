@@ -321,8 +321,8 @@ async function search(msg,token){
     return;
   }
   const indexedSeed=relationSeeds.find(seed=>seed.s===msg.src);
-  // Grouped results require section boundaries and birth-date ordering.
-  if(!sections&&indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
+  // Use the relationship index for grouped searches too, when there is one seed.
+  if((!sections||relationSeeds.length===1)&&indexedSeed&&canUseRelations({...msg,item:indexedSeed})){
     const s=msg.src,table=collections[s],idx=table.indexFile,m=msg.maps[s];
     const wanted=relevantLinks({...msg,item:indexedSeed},m),test=relationTest(link,indexedSeed,m,msg.home,s),data=[];
     const start=msg.offset||0;
@@ -355,6 +355,15 @@ async function search(msg,token){
           const i=seg.start+candidates[first],row=buffered?neighbors.rows.get(i):rows[i-base];inspected++;
           if(!row)problem('הרשומות השתנו בזמן הקריאה. טענו שוב את הקובץ.');
           if(!test(row,i))continue;
+          if(sections){
+            const k=sections.findIndex(kind=>relationTest(kind,indexedSeed,m,msg.home,s)(row,i));
+            if(k<0)continue;
+            if(sections[k]==='siblings'||sections[k]==='kids'){
+              const birth=parseDate(value(row,m,'born'));
+              sectionAges[k].push({s,pos:i,birth:birth?.getTime()??Infinity});
+            }else sectionHits[k].push({s,pos:i,n:1});
+            continue;
+          }
           if(total>=start&&data.length<msg.limit)data.push({s,i,row});
           total++;offsets.push(i-base);
         }
@@ -376,6 +385,20 @@ async function search(msg,token){
         send({tag:'status',n:seg.start+seg.n,size,hits:total});
         await waitTick();if(!active())return;t=performance.now();
       }
+    }
+    if(sections){
+      const sectionCounts=[];
+      for(let k=0;k<sections.length;k++){
+        sectionAges[k].sort((a,b)=>a.birth-b.birth||a.s-b.s||a.pos-b.pos);
+        for(const x of sectionAges[k])sectionHits[k].push({s:x.s,pos:x.pos,n:1});
+        let n=0;
+        for(const block of sectionHits[k]){block.begin=total;total+=block.n;n+=block.n;hits.push(block)}
+        sectionCounts.push({kind:sections[k],count:n});
+      }
+      linkedResults=hits;
+      const rows=await page(hits,start,msg.limit);
+      const display=allPeople?await expandPeople(rows,allPeople,()=>active()):rows;
+      send({tag:'found',total,data:display,capped:false,sectionCounts});return;
     }
     linkedResults=hits;
     keepResult(key,hits,total,false,start?null:data);
