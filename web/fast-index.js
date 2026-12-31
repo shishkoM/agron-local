@@ -774,15 +774,8 @@ function persistentPlan(t,msg,m,hidden=null){
       required.push({free:true,groups:[],raw:'',alias:phone(q),phoneOnly:true,anchor:msg.exact?'equal':null});
       continue;
     }
-    if(k==='age'&&(m.death==null||meta.populated?.[m.death]===false||
-        meta.ageSource?.[0]===m.born&&meta.ageSource[1]===m.death&&meta.segments.every(s=>typeof s.fixedAges==='string'))&&/^(0|[1-9]\d{0,3})$/.test(q)&&plainDigitField(meta,m.born)&&
-       meta.segments.every(seg=>seg.digits.some(p=>p.column===m.born&&p.width===10))){
-      const now=new Date();
-      required.push({...digitField(m.born,q),groups:[],age:{
-        years:Number(q),fixed:m.death!=null,year:now.getFullYear()-Number(q),md:(now.getMonth()+1)*100+now.getDate()
-      }});
-      continue;
-    }
+    // Age is displayed in years and months. Verify the actual label on the row;
+    // year-only digit postings would omit valid substring matches.
     if(k==='apartment'&&/^\d+$/.test(q)&&plainDigitField(meta,id)){
       required.push(digitField(id,q,msg.exact?'equal':null));
       continue;
