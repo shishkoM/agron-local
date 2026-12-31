@@ -62,10 +62,10 @@ function linkReply(d){
     const related=d.data||[];
     const same=(a,b)=>(a?.members||[a]).some(x=>(b?.members||[b]).some(y=>x.s===y.s&&x.i===y.i));
     rows=[state.item,...related.filter(x=>!same(x,state.item))];
-    count=rows.length;
-    state.sections=[{kind:'self',label:'האדם עצמו',count:1},...(d.sectionCounts||[])];
+    count=d.total||rows.length;
+    state.sections=d.sectionCounts||[{kind:'self',label:'האדם עצמו',count:1}];
     waiting=false;stopBusy();
-    $('counter').textContent=num(count);$('live').textContent='האדם שנבחר ו-'+num(count-1)+' קרובים ושכנים';
+    $('counter').textContent=num(count);$('live').textContent='האדם שנבחר ו-'+num(Math.max(0,count-1))+' קרובים ושכנים';
     if(sheet){sheet.seed=rows.slice();sheet.cache.clear();sheet.n=count;sheet.complete=true;sheet.rebuild=true;updateExtent();}
     return;
   }
