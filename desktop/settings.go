@@ -25,14 +25,16 @@ type savedSort struct {
 	Desc bool   `json:"desc"`
 }
 type viewPrefs struct {
-	Version  int                    `json:"version"`
-	Size     int                    `json:"size"`
+	Version       int                    `json:"version"`
+	RelationsTable bool                   `json:"relationsTable"`
+	Size          int                    `json:"size"`
 	Dark     bool                   `json:"dark"`
 	Black    bool                   `json:"black"`
 	Mode     string                 `json:"mode"`
 	Expanded bool                   `json:"expanded"`
-	Widths   map[string]int         `json:"widths"`
-	Columns  map[string]bool        `json:"columns"`
+	Widths      map[string]int         `json:"widths"`
+	Columns     map[string]bool        `json:"columns"`
+	ColumnOrder []string               `json:"columnOrder"`
 	Sources  []string               `json:"sources"`
 	Sort     *savedSort             `json:"sort"`
 	Remember bool                   `json:"remember"`
