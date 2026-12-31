@@ -85,6 +85,9 @@ function linkReply(d){
   state.cache.set(0,d.data);state.nodes.clear();
   if(state.table){
     state.fields=sheetFields(dbs,maps,-1,state.sources).filter(f=>!f.src&&chosenColumn(f));
+    const order=viewPrefs.columnOrder||[];
+    const rank=f=>{const i=order.indexOf(f.key);return i<0?order.length:i};
+    state.fields.sort((a,b)=>rank(a)-rank(b));
     const head=el('div','relationTableHead');
     for(const f of state.fields)head.append(el('strong',null,f.label));
     list.append(head);
