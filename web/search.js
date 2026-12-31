@@ -659,7 +659,7 @@ async function process(msg,token){
   if(msg.op==='window'){
     if(token!==generation||!msg.direct&&msg.serial!==serial)return;
     const guard=viewGuard(token);
-    const data=msg.order?await sortedWindow(msg):msg.direct?await browseWindow(msg,guard):await page(results,msg.start,msg.limit,guard);
+    const data=msg.order?await sortedWindow(msg):msg.direct?await browseWindow(msg,guard):await page(msg.link?linkedResults:results,msg.start,msg.limit,guard);
     if(token!==generation)return;
     postMessage({tag:'window',serial:msg.serial,start:msg.start,request:msg.request,data:indexedHomes(data)});
     return;
