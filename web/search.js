@@ -42,6 +42,7 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
       const now=new Date();
       tests.push(row=>{
         const label=norm(ageLabel(value(row,m,'born'),value(row,m,'death'),now));
+        if(/^\d+$/.test(q))return calculatedAge(row,m,now)===q;
         return exact?label===q:label.includes(q);
       });
     }
