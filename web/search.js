@@ -288,6 +288,7 @@ async function search(msg,token){
   }
   relationSeeds=[...uniqueSeeds.values()];
   const sectionHits=sections?.map(()=>[]);
+  const sectionAges=sections?.map(()=>[]);
   const sources=msg.sources||(msg.src<0?collections.map((_,i)=>i):[msg.src]);
   const relationSources=link?(msg.relationSources||sources):sources;
   const indexed=relationSources.filter(s=>collections[s].indexFile).length;
@@ -499,7 +500,12 @@ async function search(msg,token){
         const offsets=sections.map(()=>[]);
         for(let j=0;data&&j<data.length;j++)if(data[j]){
           const k=sectionTests.findIndex(test=>test(data[j],pos+j));
-          if(k>=0)offsets[k].push(j);
+          if(k>=0){
+            if(sections[k]==='siblings'||sections[k]==='kids'){
+              const birth=parseDate(value(data[j],m,'born'));
+              sectionAges[k].push({s,pos:pos+j,birth:birth?.getTime()??Infinity});
+            }else offsets[k].push(j);
+          }
         }
         offsets.forEach((o,k)=>{if(o.length)sectionHits[k].push({s,pos,n:o.length,offsets:Uint16Array.from(o)})});
         visited+=length??data.length;
@@ -560,6 +566,10 @@ async function search(msg,token){
   if(sectionHits){
     total=0;sectionCounts=[];
     for(let k=0;k<sectionHits.length;k++){
+      if(sectionAges[k].length){
+        sectionAges[k].sort((a,b)=>a.birth-b.birth||a.s-b.s||a.pos-b.pos);
+        for(const x of sectionAges[k])sectionHits[k].push({s:x.s,pos:x.pos,n:1});
+      }
       let n=0;for(const block of sectionHits[k]){block.begin=total;total+=block.n;n+=block.n;hits.push(block)}
       sectionCounts.push({kind:sections[k],count:n});
     }
