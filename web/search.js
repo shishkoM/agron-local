@@ -417,6 +417,14 @@ async function search(msg,token){
       const display=allPeople?await expandPeople(rows,allPeople,()=>active()):rows;
       send({tag:'found',total,data:display,capped:false,sectionCounts});return;
     }
+    if(includeSubject&&!sections){
+      const subject=relationSeeds[0];
+      if(subject){
+        for(const block of hits)block.begin++;
+        hits.unshift({s:subject.s,begin:0,pos:subject.i,n:1});
+        total++;
+      }
+    }
     linkedResults=hits;
     keepResult(key,hits,total,false,start?null:data);
     // Relationship-index scans return rows from one source. Expand each result
@@ -619,6 +627,14 @@ async function search(msg,token){
       }
       let n=0;for(const block of sectionHits[k]){block.begin=total;total+=block.n;n+=block.n;hits.push(block)}
       sectionCounts.push({kind:sections[k],count:n});
+    }
+  }
+  if(includeSubject&&!sections){
+    const subject=relationSeeds[0];
+    if(subject){
+      for(const block of hits)block.begin++;
+      hits.unshift({s:subject.s,begin:0,pos:subject.i,n:1});
+      total++;
     }
   }
   let shown=visibleCount(total),output=visible;
