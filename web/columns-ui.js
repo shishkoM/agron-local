@@ -25,6 +25,9 @@ function hideEmptyFilters(){
 function refreshColumns(v){
   if(v!==sheet)return;
   const cols=v.allColumns.filter(f=>v.present.has(f.key)&&chosenColumn(f));
+  const order=viewPrefs.columnOrder||[];
+  const rank=f=>{const i=order.indexOf(f.key);return i<0?order.length:i};
+  cols.sort((a,b)=>rank(a)-rank(b));
   if(v.columns.length===cols.length&&cols.every((f,i)=>f===v.columns[i]))return;
   v.columns=cols;
   $('sheetSurface').setAttribute('aria-colcount',cols.length+1);
