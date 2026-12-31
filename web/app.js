@@ -1081,7 +1081,15 @@ document.addEventListener('keydown',e=>{
 });
 let linkState=null,linkToken=0;
 function stopLinks(){
-  if(linkState){linkState=null;post({op:'cancelLink'})}
+  if(linkState){
+    const wasMain=!!linkState.main;
+    linkState=null;post({op:'cancelLink'});
+    if(wasMain){
+      $('filters').hidden=false;
+      const notice=$('notice');
+      if(notice.dataset.relationMode==='true'){notice.hidden=true;notice.replaceChildren();delete notice.dataset.relationMode;}
+    }
+  }
 }
 modal.addEventListener('close',()=>{if(!modal.open)stopLinks()});
 function preferredMember(members,building){
