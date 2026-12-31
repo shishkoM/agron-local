@@ -1091,7 +1091,7 @@ function stopLinks(){
     }
   }
 }
-modal.addEventListener('close',()=>{if(!modal.open)stopLinks()});
+modal.addEventListener('close',()=>{if(!modal.open&&!linkState?.main)stopLinks()});
 function preferredMember(members,building){
   const pattern=building?/elector|אלקטור/i:/agron|אגרון/i;
   const named=members.findIndex(({s})=>pattern.test([dbs[s].origin,dbs[s].label].join(' ')));
