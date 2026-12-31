@@ -1122,6 +1122,10 @@ function buildingLinkSources(homeMembers){
 function addLinks(item,back,members=[item],choices={},homeMembers=members){
   const panel=el('div','links'),row=el('div','linkheader');
   row.append(icon('people'),el('strong',null,'קרובים ושכנים'),el('div','grow'));
+  const mode=el('label','linkSourceOption'),toggle=el('input');
+  toggle.type='checkbox';toggle.checked=!!viewPrefs.relationsTable;
+  toggle.onchange=()=>{viewPrefs.relationsTable=toggle.checked;savePrefs()};
+  mode.title='הצגת קרובים בטבלה';mode.append(toggle,el('span',null,'בטבלה'));row.append(mode);
   const controls=el('div','choices'),msg=el('div','linkmsg'),settings=el('div','linkSettingsPanel');
   const familyRelationAll=familySearchSources(),familyIdentityAll=familyIdentitySources();
   const familyAll=[...new Set([...familyRelationAll,...familyIdentityAll])].sort((a,b)=>a-b),addressAll=buildingLinkSources(homeMembers);
