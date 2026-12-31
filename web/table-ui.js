@@ -314,7 +314,7 @@ function paintSheet(v){
     v.busy=++requestSeq;v.expected=Math.min(windowSize,v.n-start);
     const skip=!start&& !v.direct?Math.min(v.expected,v.seed.length):0;
     v.skip=skip;
-    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,sources:selectedSources(),direct:v.direct,people:!!v.people,order:v.sorted?.request,desc:v.sorted?.desc});
+    post({op:'window',request:v.busy,serial:v.serial,start:start+skip,limit:v.expected-skip,src:source,sources:selectedSources(),direct:v.direct,link:linkState?.main?linkState.kind:null,people:!!v.people,order:v.sorted?.request,desc:v.sorted?.desc});
     break;
   }
 }
