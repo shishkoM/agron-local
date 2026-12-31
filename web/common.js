@@ -322,6 +322,7 @@ function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]
     dbs[s].cols.forEach((raw,i)=>{
       const m=maps[s];
       if(i===m.address)return; // The source text belongs in record details only.
+      if(['מזהה הורה ראשון','מזהה הורה שני','מזהה בן או בת זוג','תעודת זהות משפחתית','מקור הנתונים','שדה עדכון'].includes(raw.trim()))return;
       const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
       const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
       let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
