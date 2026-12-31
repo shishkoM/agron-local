@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -123,8 +124,8 @@ func (l *local) settings(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid settings", 400)
 		return
 	}
-	if writeSettings(dir, path, data) != nil {
-		http.Error(w, "settings not saved", 507)
+	if err := writeSettings(dir, path, data); err != nil {
+		http.Error(w, fmt.Sprintf("settings not saved: %v", err), http.StatusInsufficientStorage)
 		return
 	}
 	w.WriteHeader(204)
