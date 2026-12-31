@@ -83,6 +83,12 @@ function linkReply(d){
   }
   state.total=pending?d.data.length:d.total;
   state.cache.set(0,d.data);state.nodes.clear();
+  if(state.table){
+    state.fields=sheetFields(dbs,maps,-1,state.sources).filter(f=>!f.src&&chosenColumn(f));
+    const head=el('div','relationTableHead');
+    for(const f of state.fields)head.append(el('strong',null,f.label));
+    list.append(head);
+  }
   const cards=state.cards=el('div','relationRows');
   cards.setAttribute('role','list');cards.setAttribute('aria-label',relNames[state.kind]);
   list.append(context,cards);
