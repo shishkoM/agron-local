@@ -40,7 +40,10 @@ function makeTest({qs,custom,exact,compat},m,skip=null){
     else if(m.address!=null&&homeFields.includes(k))tests.push(row=>like(at(row)[k],q));
     else if(k==='age'){
       const now=new Date();
-      tests.push(row=>calculatedAge(row,m,now)===q);
+      tests.push(row=>{
+        const label=norm(ageLabel(value(row,m,'born'),value(row,m,'death'),now));
+        return exact?label===q:label.includes(q);
+      });
     }
     else if(k==='booth'||k==='number')tests.push(row=>{
       const v=norm(value(row,m,k));
