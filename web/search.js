@@ -99,9 +99,9 @@ function projection(msg,m){
   const indices=new Set();
   const add=(...keys)=>{for(const k of keys)if(m[k]!=null)indices.add(m[k])};
   if(msg.link){
-    if(['parentsFamily','spouseFamily','family'].includes(msg.link))add('key','parent1','parent2','spouse','kids');
+    if(['parentsFamily','spouseFamily','family'].includes(msg.link))add('key','parent1','parent2','spouse','kids','born');
     else if(msg.link==='building')add('key','city','street','house','address');
-    else if(msg.link==='kids'||msg.link==='siblings')add('key','parent1','parent2');
+    else if(msg.link==='kids'||msg.link==='siblings')add('key','parent1','parent2','born');
     else if(msg.link==='parents')add('key','kids');
     else add('key','spouse');
   }else{
