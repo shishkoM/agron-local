@@ -25,6 +25,7 @@ type listPage struct {
 	CRC                         uint32
 }
 type listData struct {
+	raw          []byte // Legacy in-memory pages used by focused decoder tests.
 	input        []byte
 	header       []byte
 	lengths      []byte
@@ -146,6 +147,10 @@ func (p *listData) list(id int) []byte {
 			b = b[k:]
 		}
 		if i == 0 {
+			if p.input == nil { // Legacy pages are already expanded.
+				if n <= 0 || at < 0 || at+n > len(p.raw) { return nil }
+				return p.raw[at : at+n]
+			}
 			if n <= 0 || at < 0 || at+n > p.plain {
 				return nil
 			}
