@@ -332,20 +332,8 @@ func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
 			}
 			close(p.done)
 			if p.listReady != nil {
-				p.lists = make(map[int]*listData)
-				for id, part := range seg.Parts {
-					if load := p.fields[id]; load != nil {
-						field, ok := load()
-						if ok && field.materialize != nil {
-							field, _ = field.materialize()
-						}
-						if field.page != nil {
-							p.lists[id] = field.page
-						}
-					} else if part.cost() > 0 {
-						p.lists[id] = part.read(r)
-					}
-				}
+				// Signal that lazy field readers are ready. Do not load every
+				// dictionary, vector, and posting page during application startup.
 				close(p.listReady)
 			}
 		}()
