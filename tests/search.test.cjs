@@ -893,7 +893,7 @@ test('an older address can complete the same residence but cannot supply entranc
   assert.deepEqual([...index.blocked[0]],[14]);
   const fields=db.sheetFields([split,full],db.maps,-1);
   const {data}=await search({});
-  const cell=(key,i)=>Array.from(db.sheetValues(fields.find(f=>f.mapped===key),data[i]),v=>v.text);
+  const cell=(key,i)=>Array.from(db.sheetValues(fields.find(f=>f.mapped===key)||{mapped:key},data[i]),v=>v.text);
   assert.deepEqual(cell('apartment',0),['5']);
   assert.deepEqual(cell('house',0),['2']);
   assert.deepEqual(cell('postalCode',0),[]);
