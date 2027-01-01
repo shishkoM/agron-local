@@ -147,7 +147,9 @@ func (p *listData) list(id int) []byte {
 			b = b[1:]
 		} else {
 			v, k := binary.Uvarint(b)
-			if k <= 0 || v > uint64(p.plain) {
+			limit := p.plain
+			if p.reader == nil { limit = len(p.raw) }
+			if k <= 0 || v > uint64(limit) {
 				return nil
 			}
 			n = int(v)
