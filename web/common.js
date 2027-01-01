@@ -320,7 +320,7 @@ function inSourceScope(msg,s){
 }
 function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]){
   const columns=[],names=new Map();
-  if(source<0)columns.push({key:'source',label:'מקור',raw:'מקור הנתונים',src:true});
+  
   for(const s of sources){
     const seen=new Set();
     // Older saved mappings predate the explicit gender field.
@@ -331,6 +331,7 @@ function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]
       const hiddenNames=['כניסה','מזהה הורה ראשון','מזהה הורה שני','מזהה בן או בת זוג','תעודת זהות משפחתית','מקור הנתונים','שדה עדכון'];
       if(hiddenNames.some(name=>slug(name)===slug(raw))||['entrance','parent1','parent2','spouse'].some(k=>maps[s][k]===i)||['family_tz','source','update_field'].includes(raw.trim().toLowerCase()))return;
       const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
+      if(['entrance','parent1','parent2','spouse'].includes(mapped)||['family_tz','source','update_field'].includes(raw.trim().toLowerCase())||['תעודת זהות משפחתית','מקור הנתונים','שדה עדכון','כניסה','מזהה הורה ראשון','מזהה הורה שני','מזהה בן או בת זוג'].some(n=>slug(n)===slug(raw)))return;
       const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
       let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
       while(seen.has(key))key+=' ';
