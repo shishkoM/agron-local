@@ -35,6 +35,7 @@ type numericSegment struct {
 	n         int
 }
 type numericTable struct {
+	reader io.ReaderAt
 	byStart  map[int]*numericSegment
 	catalog  *wordCatalog
 	textOnly bool
@@ -214,6 +215,7 @@ func (l *local) openNumbers() {
 			f.Close()
 			continue
 		}
+		l.numbers[i].reader = f
 		l.files[i].Native = !l.numbers[i].textOnly
 		var need int64
 		for _, seg := range meta.Segments {
@@ -312,7 +314,6 @@ func (l *local) reserveNumbers(slot int, meta pairSource) bool {
 	return true
 }
 func (t *numericTable) load(f *os.File, r io.ReaderAt, segs []pairSegment) {
-	defer f.Close()
 	var wg sync.WaitGroup
 	for _, seg := range segs {
 		preparation <- struct{}{}
