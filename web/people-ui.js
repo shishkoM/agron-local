@@ -124,7 +124,7 @@ function sheetText(field,item){
   if(field.mapped==='age')return ageLabel(value(row,maps[s],'born'),value(row,maps[s],'death'));
   if(field.mapped==='person')return displayName(row,maps[s]);
   const raw=idx!=null?row[idx]??'':'';
-  return field.mapped==='number'?displayIdentity(raw):raw;
+  return field.mapped==='kids'?childCount(raw):field.mapped==='number'?displayIdentity(raw):raw;
 }
 // The Elector full name supplies the current surname. A structured source
 // teaches us only where its given-name portion ends; its surname is retained
