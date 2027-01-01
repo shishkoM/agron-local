@@ -2278,3 +2278,19 @@ test('age search matches displayed month labels and completed years',()=>{
   assert.equal(run('חודשיים'),true);
   assert.equal(run('21'),false);
 });
+
+test('requested hidden columns and selected address metadata in merged tables',()=>{
+  const tables=[
+    {label:'first',cols:['tz','address','entrance','postal_code','family_tz','source','update_field','father_tz','mother_tz','spouse_id','children'],rows:[['123','רחוב 2 עיר','א','111','x','x','x','1','2','3','4;5']]},
+    {label:'second',cols:['tz','address','entrance','postal_code','children'],rows:[['123','רחוב 3 עיר','ב','222','4;5']]}
+  ];
+  const {db}=peopleFixture(tables);
+  const fields=db.sheetFields(tables,db.maps,-1);
+  for(const f of fields)assert.ok(!['entrance','parent1','parent2','spouse'].includes(f.mapped)&&!['family_tz','source','update_field'].includes(f.raw));
+  assert.equal(fields.find(f=>f.mapped==='kids').label,'מספר הילדים');
+  const item={s:0,row:tables[0].rows[0],members:tables.map((t,s)=>({s,i:0,row:t.rows[0]}))};
+  const postal=fields.find(f=>f.mapped==='postalCode');
+  assert.deepEqual(Array.from(db.sheetValues(postal,item),v=>v.text),['111']);
+  const reversed={s:1,row:tables[1].rows[0],members:[{s:1,i:0,row:tables[1].rows[0]},{s:0,i:0,row:tables[0].rows[0]}]};
+  assert.deepEqual(Array.from(db.sheetValues(postal,reversed),v=>v.text),['222']);
+});
