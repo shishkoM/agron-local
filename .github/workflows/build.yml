@@ -40,7 +40,7 @@ jobs:
 
   publish:
     needs: windows
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.1.5'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v0.1.6'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -57,17 +57,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          zip -9 Agron-Windows-0.1.5.zip Agron-Portable.exe
-          sha256sum Agron-Portable.exe Agron-Windows-0.1.5.zip > SHA256SUMS.txt
-          git fetch origin refs/tags/v0.1.5:refs/tags/v0.1.5
-          git tag -f v0.1.5 "$GITHUB_SHA"
-          git push origin refs/tags/v0.1.5 --force
-          gh release edit v0.1.5 --title 'אגרון מקומי 0.1.5 · Windows x64' \
-            --notes 'להפעלה הורידו את Agron-Windows-0.1.5.zip וחלצו את Agron-Portable.exe לתיקיית המאגרים. בשדרוג שמרו על תיקיית Indexes. אפשר גם להוריד ישירות את קובץ ההפעלה. שתי האפשרויות מכילות את אותה תוכנה.
+          zip -9 Agron-Windows-0.1.6.zip Agron-Portable.exe
+          sha256sum Agron-Portable.exe Agron-Windows-0.1.6.zip > SHA256SUMS.txt
+          git fetch origin refs/tags/v0.1.6:refs/tags/v0.1.6
+          git tag -f v0.1.6 "$GITHUB_SHA"
+          git push origin refs/tags/v0.1.6 --force
+          gh release edit v0.1.6 --title 'אגרון מקומי 0.1.6 · Windows x64' \
+            --notes 'להפעלה הורידו את Agron-Windows-0.1.6.zip וחלצו את Agron-Portable.exe לתיקיית המאגרים. בשדרוג שמרו על תיקיית Indexes. אפשר גם להוריד ישירות את קובץ ההפעלה. שתי האפשרויות מכילות את אותה תוכנה.
 
           תיקון חיפוש קרובים וקרובי משפחה: הצגת שם וכתובת מאותה רשומה מאוחדת ובהתאם לטבלה. שילוב שמות משפחה קודמים מהחישוב ומהנתונים המקוריים בטור הרשמי.'
-          gh release upload v0.1.5 Agron-Windows-0.1.5.zip Agron-Portable.exe SHA256SUMS.txt --clobber
-          gh release download v0.1.5 --dir verify
+          gh release upload v0.1.6 Agron-Windows-0.1.6.zip Agron-Portable.exe SHA256SUMS.txt --clobber
+          gh release download v0.1.6 --dir verify
           cd verify
           sha256sum --check SHA256SUMS.txt
-          unzip -p Agron-Windows-0.1.5.zip Agron-Portable.exe | cmp - Agron-Portable.exe
+          unzip -p Agron-Windows-0.1.6.zip Agron-Portable.exe | cmp - Agron-Portable.exe
