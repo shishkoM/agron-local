@@ -27,7 +27,7 @@ const fields={
   parent1:['מזהה הורה ראשון','father_id','parent_id','parent1_id','father_tz','מספר אב','מזהה אב','תז אב','תעודת זהות האב','תז האב','מזהה הורה 1'],
   parent2:['מזהה הורה שני','mother_id','parent2_id','mother_tz','מספר אם','מזהה אם','תז אם','תעודת זהות האם','תז האם','מזהה הורה 2'],
   spouse:['מזהה בן או בת זוג','spouse_id','partner_id','spouse_tz','תז בן זוג','תז בת זוג','תעודת זהות בן/בת זוג','מזהה בן זוג','מזהה בת זוג'],
-  kids:['מזהי ילדים','children','children_ids','child_ids','תז ילדים','ילדים','מספרי ילדים'],
+  kids:['מספר הילדים','מזהי ילדים','children','children_ids','child_ids','תז ילדים','ילדים','מספרי ילדים'],
   access:['נגישות','נגיש','קלפי נגישה','נגישה','קוד נגישות','accessible','accessibility','נגישות הקלפי']
 };
 const titles={gender:'מין',personal_status:'מצב אישי',family_tz:'תעודת זהות משפחתית',father_name:'שם האב',mother_name:'שם האם',relationship_status:'מצב משפחתי',education_last_year:'השכלה בשנה האחרונה',entrance:'כניסה',apartment:'דירה',postal_code:'מיקוד',former_name:'משפחה קודמת',status:'סטטוס',source:'מקור הנתונים',update_field:'שדה עדכון',notes:'הערות',uid:'מזהה משתמש',date_registered:'תאריך הרשמה',location:'מיקום',hometown:'עיר מוצא',work:'מקום עבודה',groups:'קבוצות',pages:'דפים',last_update:'עדכון אחרון',creation_time:'זמן יצירה',birth_country:'ארץ לידה',aliyah_date:'תאריך עלייה',organization:'ארגון',first_name:'שם פרטי',last_name:'שם משפחה',fullname:'שם מלא'};
@@ -303,9 +303,15 @@ async function indexHeaders(scope){
   return {'X-Index':'agron-v10','X-Index-Scope':key};
 }
 
+function childCount(raw){
+  if(!hasCellValue(raw))return '';
+  let ids=String(raw).trim();
+  if(ids.startsWith('[')){try{const parsed=JSON.parse(ids);if(Array.isArray(parsed))return String(parsed.filter(hasCellValue).length)}catch{}}
+  return String(ids.split(/[\s,;|·]+/).filter(hasCellValue).length);
+}
 function labelFor(c,m,i){
   const id=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
-  if(id)return fields[id][0];
+  if(id)return id==='kids'?'מספר הילדים':fields[id][0];
   return Object.hasOwn(titles,c.toLowerCase())?titles[c.toLowerCase()]:c;
 }
 
@@ -322,7 +328,8 @@ function sheetFields(dbs,maps,source,sources=source<0?dbs.map((_,i)=>i):[source]
     dbs[s].cols.forEach((raw,i)=>{
       const m=maps[s];
       if(i===m.address)return; // The source text belongs in record details only.
-      if(['מזהה הורה ראשון','מזהה הורה שני','מזהה בן או בת זוג','תעודת זהות משפחתית','מקור הנתונים','שדה עדכון'].includes(raw.trim()))return;
+      const hiddenNames=['כניסה','מזהה הורה ראשון','מזהה הורה שני','מזהה בן או בת זוג','תעודת זהות משפחתית','מקור הנתונים','שדה עדכון'];
+      if(hiddenNames.some(name=>slug(name)===slug(raw))||['entrance','parent1','parent2','spouse'].some(k=>maps[s][k]===i)||['family_tz','source','update_field'].includes(raw.trim().toLowerCase()))return;
       const mapped=m.number===i?'number':Object.keys(m).find(k=>m[k]===i);
       const internal=raw.trim().toLowerCase()==='id'&&mapped!=='number';
       let key=internal?'internal:id':mapped?'field:'+mapped:'raw:'+raw.toLowerCase();
