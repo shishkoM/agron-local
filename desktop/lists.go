@@ -83,12 +83,15 @@ func (p *listData) chunk(i int) []byte {
 	listChunks.Unlock()
 
 	start, end := p.chunkOffsets[i], p.chunkOffsets[i+1]
-	if start < 0 || end <= start || p.info+end > len(p.input) {
+	if start < 0 || end <= start || end > p.bodyLen || p.reader == nil {
 		return nil
 	}
 	size := min(listChunkSize, p.plain-i*listChunkSize)
 	data := make([]byte, size)
-	packed := p.input[p.info+start : p.info+end]
+	packed := make([]byte, end-start)
+	if _, err := p.reader.ReadAt(packed, p.bodyAt+int64(start)); err != nil {
+		return nil
+	}
 	if len(packed) == size {
 		copy(data, packed)
 	} else if !inflateListChunk(data, packed) {
@@ -147,7 +150,7 @@ func (p *listData) list(id int) []byte {
 			b = b[k:]
 		}
 		if i == 0 {
-			if p.input == nil { // Legacy pages are already expanded.
+			if p.reader == nil { // Legacy pages are already expanded.
 				if n <= 0 || at < 0 || at+n > len(p.raw) { return nil }
 				return p.raw[at : at+n]
 			}
@@ -201,7 +204,7 @@ func (p listPage) cost() int64 {
 	chunks := (p.Plain + listChunkSize - 1) / listChunkSize
 	// The compressed bytes stay resident; expanded data is shared in a
 	// bounded LRU rather than retained once per posting page.
-	return int64(p.Info + p.Len + p.Raw + 8*(chunks+1) + 8*((p.Size+31)/32))
+	return int64(max(p.Info, p.Raw) + 8*(chunks+1) + 8*((p.Size+31)/32))
 }
 
 func (p listPage) read(r io.ReaderAt) *listData {
@@ -209,11 +212,11 @@ func (p listPage) read(r io.ReaderAt) *listData {
 		return nil
 	}
 	chunks := (p.Plain + listChunkSize - 1) / listChunkSize
-	input := make([]byte, p.Info+p.Len)
+	input := make([]byte, p.Info)
 	if _, err := r.ReadAt(input, p.At); err != nil {
 		return nil
 	}
-	header := input[:p.Info]
+	header := input
 	if p.Raw != 0 {
 		header = make([]byte, p.Raw)
 		if !inflateListChunk(header, input[:p.Info]) {
@@ -251,7 +254,7 @@ func (p listPage) read(r io.ReaderAt) *listData {
 	if offsets[chunks] != p.Len {
 		return nil
 	}
-	return &listData{input: input, header: header, lengths: header[8*chunks:], chunkOffsets: offsets,
+	return &listData{reader: r, at: p.At, bodyAt: p.At + int64(p.Info), bodyLen: p.Len, header: header, lengths: header[8*chunks:], chunkOffsets: offsets,
 		index: index, count: p.Size, plain: p.Plain, info: p.Info}
 }
 
