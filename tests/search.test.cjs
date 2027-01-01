@@ -366,6 +366,19 @@ test('native batch indexes avoid duplicate idle JavaScript warmups',()=>{
   scheduled[0]();
   assert.deepEqual(primed,[fallback.indexFile]);
 });
+
+test('native word batches do not disable numeric fallback warmup',()=>{
+  const db=companionContext();
+  const nativeBoth={meta:{compact:2},file:{localBase:'local/',nativeBatch:true,nativeDigits:true}};
+  const nativeWordsOnly={meta:{compact:2},file:{localBase:'local/',nativeBatch:true,nativeDigits:false}};
+  const jsOnly={meta:{compact:2},file:{localBase:'local/',nativeBatch:false,nativeDigits:false}};
+  assert.equal(db.needsJavaScriptWordWarmup(nativeBoth),false);
+  assert.equal(db.needsJavaScriptDigitWarmup(nativeBoth),false);
+  assert.equal(db.needsJavaScriptWordWarmup(nativeWordsOnly),false);
+  assert.equal(db.needsJavaScriptDigitWarmup(nativeWordsOnly),true);
+  assert.equal(db.needsJavaScriptWordWarmup(jsOnly),true);
+  assert.equal(db.needsJavaScriptDigitWarmup(jsOnly),true);
+});
 async function companion(blob){
   return {size:blob.size,bytes:new Uint8Array(await blob.arrayBuffer())};
 }
