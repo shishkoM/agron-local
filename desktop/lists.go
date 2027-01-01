@@ -26,6 +26,10 @@ type listPage struct {
 }
 type listData struct {
 	raw          []byte // Legacy in-memory pages used by focused decoder tests.
+	reader       io.ReaderAt
+	at           int64
+	bodyAt       int64
+	bodyLen      int
 	input        []byte
 	header       []byte
 	lengths      []byte
