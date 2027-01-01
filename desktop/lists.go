@@ -3,17 +3,20 @@ package main
 import (
 	"bytes"
 	"compress/flate"
+	"container/list"
 	"encoding/binary"
 	"encoding/json"
 	"hash/crc32"
 	"io"
 	"net/http"
 	"strconv"
+	"sync"
 )
 
-// Keep the larger posting pages on the launcher side. Workers transmit
-// dictionary ordinals, never the query. Return only the corresponding
-// list payloads, in the requested order, to the existing list decoder.
+// Keep posting pages in their compact on-disk form. A query expands only the
+// 32 KiB chunks containing the posting lists it actually uses. The bounded
+// shared chunk cache keeps hot searches fast without retaining every expanded
+// page from every source.
 type listPage struct {
 	At                          int64
 	Vector                      bool
@@ -22,15 +25,104 @@ type listPage struct {
 	CRC                         uint32
 }
 type listData struct {
-	raw     []byte
-	lengths []byte
-	index   []checkpoint
-	count   int
+	input        []byte
+	header       []byte
+	lengths      []byte
+	chunkOffsets []int
+	index        []checkpoint
+	count        int
+	plain        int
+	info         int
 }
 
 // Each checkpoint covers 32 posting numbers. Leave the other lengths
 // in the exact variable-width encoding used in the primary index.
 type checkpoint struct{ at, offset uint32 }
+
+const listChunkSize = 32768
+const listChunkCacheLimit = 128 << 20
+
+type listChunkKey struct {
+	page  *listData
+	chunk int
+}
+type listChunkEntry struct {
+	key  listChunkKey
+	data []byte
+}
+var listChunks = struct {
+	sync.Mutex
+	order *list.List
+	items map[listChunkKey]*list.Element
+	bytes int
+}{order: list.New(), items: make(map[listChunkKey]*list.Element)}
+
+func inflateListChunk(dst, src []byte) bool {
+	input := bytes.NewReader(src)
+	reader := flate.NewReader(input)
+	_, err := io.ReadFull(reader, dst)
+	var extra [1]byte
+	n, end := reader.Read(extra[:])
+	closeErr := reader.Close()
+	return err == nil && n == 0 && end == io.EOF && closeErr == nil && input.Len() == 0
+}
+
+func (p *listData) chunk(i int) []byte {
+	if i < 0 || i+1 >= len(p.chunkOffsets) {
+		return nil
+	}
+	key := listChunkKey{page: p, chunk: i}
+	listChunks.Lock()
+	if element := listChunks.items[key]; element != nil {
+		listChunks.order.MoveToFront(element)
+		data := element.Value.(*listChunkEntry).data
+		listChunks.Unlock()
+		return data
+	}
+	listChunks.Unlock()
+
+	start, end := p.chunkOffsets[i], p.chunkOffsets[i+1]
+	if start < 0 || end <= start || p.info+end > len(p.input) {
+		return nil
+	}
+	size := min(listChunkSize, p.plain-i*listChunkSize)
+	data := make([]byte, size)
+	packed := p.input[p.info+start : p.info+end]
+	if len(packed) == size {
+		copy(data, packed)
+	} else if !inflateListChunk(data, packed) {
+		return nil
+	}
+	check := binary.LittleEndian.Uint32(p.header[4*(len(p.chunkOffsets)-1+i):])
+	if crc32.ChecksumIEEE(data) != check {
+		return nil
+	}
+
+	if len(data) <= listChunkCacheLimit {
+		listChunks.Lock()
+		if element := listChunks.items[key]; element != nil {
+			listChunks.order.MoveToFront(element)
+			data = element.Value.(*listChunkEntry).data
+		} else {
+			entry := &listChunkEntry{key: key, data: data}
+			element := listChunks.order.PushFront(entry)
+			listChunks.items[key] = element
+			listChunks.bytes += len(data)
+			for listChunks.bytes > listChunkCacheLimit {
+				oldest := listChunks.order.Back()
+				if oldest == nil {
+					break
+				}
+				cached := oldest.Value.(*listChunkEntry)
+				delete(listChunks.items, cached.key)
+				listChunks.bytes -= len(cached.data)
+				listChunks.order.Remove(oldest)
+			}
+		}
+		listChunks.Unlock()
+	}
+	return data
+}
 
 func (p *listData) list(id int) []byte {
 	if id < 0 || id >= p.count {
@@ -39,16 +131,57 @@ func (p *listData) list(id int) []byte {
 	base := p.index[id>>5]
 	b, at := p.lengths[base.at:], int(base.offset)
 	for i := id & 31; ; i-- {
+		if len(b) == 0 {
+			return nil
+		}
 		n := int(b[0])
 		if n < 128 {
 			b = b[1:]
 		} else {
 			v, k := binary.Uvarint(b)
+			if k <= 0 || v > uint64(p.plain) {
+				return nil
+			}
 			n = int(v)
 			b = b[k:]
 		}
 		if i == 0 {
-			return p.raw[at : at+n]
+			if n <= 0 || at < 0 || at+n > p.plain {
+				return nil
+			}
+			first, last := at/listChunkSize, (at+n-1)/listChunkSize
+			if first == last {
+				chunk := p.chunk(first)
+				offset := at - first*listChunkSize
+				if offset+n > len(chunk) {
+					return nil
+				}
+				return chunk[offset : offset+n]
+			}
+			out := make([]byte, n)
+			written := 0
+			for chunkID := first; chunkID <= last; chunkID++ {
+				chunk := p.chunk(chunkID)
+				if chunk == nil {
+					return nil
+				}
+				from := 0
+				if chunkID == first {
+					from = at - first*listChunkSize
+				}
+				to := len(chunk)
+				if chunkID == last {
+					to = at + n - chunkID*listChunkSize
+				}
+				if from < 0 || to < from || to > len(chunk) {
+					return nil
+				}
+				written += copy(out[written:], chunk[from:to])
+			}
+			if written != n {
+				return nil
+			}
+			return out
 		}
 		at += n
 	}
@@ -60,83 +193,61 @@ func (p listPage) cost() int64 {
 		p.At < 8 || p.At > 1<<56 {
 		return 0
 	}
-	return int64(p.Plain + max(p.Raw, p.Info) + 8*((p.Size+31)/32))
+	chunks := (p.Plain + listChunkSize - 1) / listChunkSize
+	// The compressed bytes stay resident; expanded data is shared in a
+	// bounded LRU rather than retained once per posting page.
+	return int64(p.Info + p.Len + p.Raw + 8*(chunks+1) + 8*((p.Size+31)/32))
 }
 
 func (p listPage) read(r io.ReaderAt) *listData {
 	if p.cost() == 0 {
 		return nil
 	}
-	const page = 32768
-	n := (p.Plain + page - 1) / page
+	chunks := (p.Plain + listChunkSize - 1) / listChunkSize
 	input := make([]byte, p.Info+p.Len)
 	if _, err := r.ReadAt(input, p.At); err != nil {
 		return nil
 	}
-	var decoder io.ReadCloser
-	unpack := func(dst, src []byte) bool {
-		if len(src) == len(dst) {
-			copy(dst, src)
-			return true
-		}
-		buf := bytes.NewReader(src)
-		if decoder == nil {
-			decoder = flate.NewReader(buf)
-		} else if decoder.(flate.Resetter).Reset(buf, nil) != nil {
-			return false
-		}
-		_, err := io.ReadFull(decoder, dst)
-		var extra [1]byte
-		count, end := decoder.Read(extra[:])
-		return decoder.Close() == nil && err == nil && count == 0 && end == io.EOF && buf.Len() == 0
-	}
 	header := input[:p.Info]
 	if p.Raw != 0 {
 		header = make([]byte, p.Raw)
-		if !unpack(header, input[:p.Info]) {
+		if !inflateListChunk(header, input[:p.Info]) {
 			return nil
 		}
 	}
-	if len(header) < 8*n+p.Size || crc32.ChecksumIEEE(header) != p.CRC {
+	if len(header) < 8*chunks+p.Size || crc32.ChecksumIEEE(header) != p.CRC {
 		return nil
 	}
-	lengths := header[8*n:]
+	lengths := header[8*chunks:]
 	pos := uint32(0)
 	index := make([]checkpoint, (p.Size+31)/32)
-	all := lengths
 	for i := 0; i < p.Size; i++ {
 		if i&31 == 0 {
-			index[i>>5] = checkpoint{uint32(len(all) - len(lengths)), pos}
+			index[i>>5] = checkpoint{uint32(len(header[8*chunks:]) - len(lengths)), pos}
 		}
 		size, k := binary.Uvarint(lengths)
 		if k <= 0 || size == 0 || size > uint64(p.Plain)-uint64(pos) {
 			return nil
 		}
 		pos += uint32(size)
-
 		lengths = lengths[k:]
 	}
 	if len(lengths) != 0 || int(pos) != p.Plain {
 		return nil
 	}
-	data := make([]byte, p.Plain)
-	b := input[p.Info:]
-	for i := 0; i < n; i++ {
+	offsets := make([]int, chunks+1)
+	for i := 0; i < chunks; i++ {
 		size := int(binary.LittleEndian.Uint32(header[4*i:]))
-		check := binary.LittleEndian.Uint32(header[4*(n+i):])
-		out := data[i*page : min((i+1)*page, len(data))]
-		if size <= 0 || size > len(b) || size > len(out) || crc32.ChecksumIEEE(b[:size]) != check || !unpack(out, b[:size]) {
+		if size <= 0 || size > p.Len-offsets[i] {
 			return nil
 		}
-		b = b[size:]
+		offsets[i+1] = offsets[i] + size
 	}
-	if len(b) != 0 {
+	if offsets[chunks] != p.Len {
 		return nil
 	}
-	if p.Raw == 0 {
-		all = bytes.Clone(all)
-	}
-	return &listData{data, all, index, p.Size}
+	return &listData{input: input, header: header, lengths: header[8*chunks:], chunkOffsets: offsets,
+		index: index, count: p.Size, plain: p.Plain, info: p.Info}
 }
 
 func (l *local) selectedLists(w http.ResponseWriter, r *http.Request) {
@@ -179,7 +290,7 @@ func (l *local) selectedLists(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			b := p.list(id)
-			if len(out)+4+len(b) > 8<<20 {
+			if len(b) == 0 || len(out)+4+len(b) > 8<<20 {
 				fail()
 				return
 			}
