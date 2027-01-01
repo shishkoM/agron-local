@@ -8,7 +8,6 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
-	"github.com/wailsapp/go-webview2/pkg/webview2"
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 )
@@ -25,7 +24,6 @@ var (
 	dispatch   = user.NewProc("DispatchMessageW")
 	view       *edge.Chromium
 	ready      bool
-	lowMemory  bool
 )
 
 type rect struct{ left, top, right, bottom int32 }
@@ -47,29 +45,6 @@ type message struct {
 }
 
 func wide(s string) *uint16 { p, _ := windows.UTF16PtrFromString(s); return p }
-
-// WebView2 can trim inactive renderer memory while the window is minimized.
-// QueryInterface is optional: older runtimes simply keep their normal policy.
-func setWebViewMemoryTarget(low bool) {
-	if view == nil || view.GetController() == nil {
-		return
-	}
-	core, err := view.GetController().GetCoreWebView2()
-	if err != nil || core == nil {
-		return
-	}
-	base := (*webview2.ICoreWebView2)(unsafe.Pointer(core))
-	extended := base.GetICoreWebView2_19()
-	if extended != nil {
-		level := webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-		if low {
-			level = webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-		}
-		_ = extended.PutMemoryUsageTargetLevel(level)
-		(*webview2.ICoreWebView2)(unsafe.Pointer(extended)).Release()
-	}
-	core.Release()
-}
 func showError(err error) {
 	user.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(wide(err.Error()))), uintptr(unsafe.Pointer(wide(title))), 0x180010)
 }
@@ -92,16 +67,8 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case 5: // WM_SIZE
 		if ready {
 			if wp == 1 {
-				if !lowMemory {
-					setWebViewMemoryTarget(true)
-					lowMemory = true
-				}
 				_ = view.Hide()
 			} else {
-				if lowMemory {
-					setWebViewMemoryTarget(false)
-					lowMemory = false
-				}
 				_ = view.Show()
 				view.Resize()
 			}
