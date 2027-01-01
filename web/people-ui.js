@@ -175,7 +175,7 @@ function sheetValues(field,item){
   }
   prioritizeHome(item);
   const values=new Map(),address=residenceFields.includes(field.mapped);
-  const members=address?item.homeMembers:item.members;
+  const members=address&&['entrance','postalCode'].includes(field.mapped)&&item.members.some(entry=>maps[entry.s].address!=null&&itemHome(entry,maps[entry.s]).address)?[item.homeMembers[0]]:address?item.homeMembers:item.members;
   // A death date from another source belongs to the merged person too.
   if(field.mapped==='age'){
     const dates=new Map();
