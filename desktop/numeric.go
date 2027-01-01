@@ -26,7 +26,7 @@ type numericColumn struct {
 }
 type numericSegment struct {
 	fields    map[int]readField
-	pages     map[int]listPage
+	pages     map[int]func() *listData
 	days      []dayColumn
 	done      chan struct{}
 	ok        bool
@@ -229,9 +229,9 @@ func (l *local) openNumbers() {
 			l.files[i].Lists = true
 			for _, seg := range meta.Segments {
 				p := l.numbers[i].byStart[seg.Start]
-				p.pages = make(map[int]listPage, len(seg.Parts))
+				p.pages = make(map[int]func() *listData, len(seg.Parts))
 				for id, part := range seg.Parts {
-					if part.cost() > 0 { p.pages[id] = part }
+					if part.cost() > 0 { page := part; p.pages[id] = sync.OnceValues(func() (*listData) { return page.read(f) }) }
 				}
 			}
 			if c, b := newCatalog(meta); c != nil && b+l.listRAM+l.numericRAM <= nativeBudget {
