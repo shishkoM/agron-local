@@ -880,7 +880,7 @@ test('column probes distinguish cancelled requests, retryable errors and selecte
   assert.equal(messages.at(-1).failed,true);
 });
 
-test('an older address can complete the same residence only, including entrance and postal code',async()=>{
+test('an older address can complete the same residence but cannot supply entrance or postal code',async()=>{
   const full={label:'A',cols:['tz','address'],rows:[
     ['100','גנים 2 עיר בדיקה 0'],['101','גנים 2/7 עיר בדיקה 0'],['102','ללא מספר 0'],['103','גנים 2 עיר בדיקה 0']]};
   const split={label:'B',cols:['tz','street','house','city','apartment','entrance','postal_code'],rows:[
@@ -896,8 +896,8 @@ test('an older address can complete the same residence only, including entrance 
   const cell=(key,i)=>Array.from(db.sheetValues(fields.find(f=>f.mapped===key),data[i]),v=>v.text);
   assert.deepEqual(cell('apartment',0),['5']);
   assert.deepEqual(cell('house',0),['2']);
-  assert.deepEqual(cell('postalCode',0),['777']);
-  assert.deepEqual(cell('entrance',0),['ב']);
+  assert.deepEqual(cell('postalCode',0),[]);
+  assert.deepEqual(cell('entrance',0),[]);
   assert.deepEqual(cell('apartment',1),['7']);
   assert.deepEqual(cell('entrance',1),[]);
   assert.deepEqual(cell('city',2),[]);
