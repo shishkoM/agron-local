@@ -293,7 +293,24 @@ func (l *local) selectedLists(w http.ResponseWriter, r *http.Request) {
 	}
 	var out []byte
 	for _, q := range req {
-		p := seg.lists[q.Group]
+		load := seg.fields[q.Group]
+		if load == nil {
+			fail()
+			return
+		}
+		field, ok := load()
+		if !ok {
+			fail()
+			return
+		}
+		if field.materialize != nil {
+			field, ok = field.materialize()
+			if !ok {
+				fail()
+				return
+			}
+		}
+		p := field.page
 		if p == nil {
 			fail()
 			return
