@@ -8,6 +8,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/go-webview2/pkg/edge"
+	"github.com/wailsapp/go-webview2/pkg/webview2"
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
 )
@@ -24,6 +25,7 @@ var (
 	dispatch   = user.NewProc("DispatchMessageW")
 	view       *edge.Chromium
 	ready      bool
+	memoryTarget *webview2.ICoreWebView2_19
 )
 
 type rect struct{ left, top, right, bottom int32 }
@@ -51,10 +53,44 @@ func showError(err error) {
 
 // LPARAM can be a small integer. Keep its native word type until the
 // message identifies a structure supplied by Windows.
+func setWebViewMemoryTarget(level webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL) {
+	if memoryTarget != nil {
+		// WebView2 treats this as a best-effort hint. Keep the normal level
+		// whenever the window is visible so foreground searches stay responsive.
+		_ = memoryTarget.PutMemoryUsageTargetLevel(level)
+	}
+}
+
+func releaseWebViewMemoryTarget() {
+	if memoryTarget != nil {
+		memoryTarget.Vtbl.Release.Call(uintptr(unsafe.Pointer(memoryTarget)))
+		memoryTarget = nil
+	}
+}
+
+func enableWebViewMemoryTarget() {
+	if view == nil || view.GetController() == nil {
+		return
+	}
+	core, err := view.GetController().GetCoreWebView2()
+	if err != nil || core == nil {
+		return
+	}
+	// The edge wrapper exposes the base COM interface; the generated webview2
+	// package exposes the newer ICoreWebView2_19 memory-target interface.
+	base := (*webview2.ICoreWebView2)(unsafe.Pointer(core))
+	memoryTarget = base.GetICoreWebView2_19()
+	base.Vtbl.Release.Call(uintptr(unsafe.Pointer(base)))
+	if memoryTarget != nil {
+		setWebViewMemoryTarget(webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)
+	}
+}
+
 func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 	switch msg {
 	case 2: // WM_DESTROY
 		ready = false
+		releaseWebViewMemoryTarget()
 		if view != nil {
 			view.ShuttingDown()
 		}
@@ -67,8 +103,10 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 	case 5: // WM_SIZE
 		if ready {
 			if wp == 1 {
+				setWebViewMemoryTarget(webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
 				_ = view.Hide()
 			} else {
+				setWebViewMemoryTarget(webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)
 				_ = view.Show()
 				view.Resize()
 			}
@@ -76,6 +114,7 @@ func windowProc(hwnd, msg, wp, lp uintptr) uintptr {
 		return 0
 	case 7: // WM_SETFOCUS
 		if ready {
+			setWebViewMemoryTarget(webview2.COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL)
 			view.Focus()
 		}
 		return 0
@@ -142,6 +181,7 @@ func launch(address string) error {
 	_ = s.PutAreHostObjectsAllowed(false)
 	_ = s.PutAreBrowserAcceleratorKeysEnabled(false)
 	s.Release()
+	enableWebViewMemoryTarget()
 	ready = true
 	view.Resize()
 	view.Navigate(address)
