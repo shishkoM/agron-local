@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/flate"
 	"encoding/binary"
 	"hash/crc32"
 	"testing"
@@ -36,4 +37,39 @@ func TestListReaderChecksBeforeServing(t *testing.T) {
 		t.Fatal("accepted damaged posting chunk")
 	}
 	raw[len(raw)-1] ^= 1
+}
+
+func TestLazyCompressedPostingAcrossChunks(t *testing.T) {
+	first := bytes.Repeat([]byte("a"), listChunkSize)
+	second := bytes.Repeat([]byte("b"), 40000-listChunkSize)
+	compress := func(src []byte) []byte {
+		var out bytes.Buffer
+		w, err := flate.NewWriter(&out, flate.BestSpeed)
+		if err != nil { t.Fatal(err) }
+		if _, err = w.Write(src); err != nil { t.Fatal(err) }
+		if err = w.Close(); err != nil { t.Fatal(err) }
+		return out.Bytes()
+	}
+	packed1, packed2 := compress(first), compress(second)
+	header := make([]byte, 19)
+	binary.LittleEndian.PutUint32(header[0:], uint32(len(packed1)))
+	binary.LittleEndian.PutUint32(header[4:], uint32(len(packed2)))
+	binary.LittleEndian.PutUint32(header[8:], crc32.ChecksumIEEE(first))
+	binary.LittleEndian.PutUint32(header[12:], crc32.ChecksumIEEE(second))
+	header[16] = 0xC0 // Uvarint(40000), completed below.
+	header[16] = 0xC0
+	header[17] = 0xB8
+	header[18] = 0x02
+	p := listPage{At: 8, Size: 1, Info: len(header), Plain: 40000,
+		Len: len(packed1)+len(packed2), CRC: crc32.ChecksumIEEE(header)}
+	file := append(make([]byte, 8), header...)
+	file = append(file, packed1...)
+	file = append(file, packed2...)
+	page := p.read(bytes.NewReader(file))
+	if page == nil { t.Fatal("page header rejected") }
+	got := page.list(0)
+	if len(got) != 40000 || !bytes.Equal(got[:listChunkSize], first) ||
+		!bytes.Equal(got[listChunkSize:], second) {
+		t.Fatal("lazy cross-chunk posting differs")
+	}
 }
