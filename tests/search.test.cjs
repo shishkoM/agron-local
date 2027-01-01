@@ -344,6 +344,28 @@ function companionContext(){
   vm.runInContext(['common','archive','codec','relations','free-index','fast-index','people','order','search'].map(name=>read('web/'+name+'.js')).join('\n'),db);
   return db;
 }
+
+test('native batch indexes avoid duplicate idle JavaScript warmups',()=>{
+  const db=companionContext(),scheduled=[],primed=[];
+  Object.assign(db,{
+    collections:[],streaming:false,readingLinks:false,writingIndex:null,
+    prepareNumberPool:()=>null,warmDigits:()=>{},
+    setTimeout:fn=>{scheduled.push(fn);return scheduled.length},
+    primeTerms:idx=>{primed.push(idx);idx.readAhead=null}
+  });
+  const make=nativeBatch=>({indexFile:{
+    file:{localBase:'local/',nativeBatch},
+    meta:{compact:2,segments:[{start:0,n:4,parts:{}}],ids:[]}
+  }});
+  const native=make(true),fallback=make(false);
+  db.collections=[native,fallback];
+  db.warmWords();
+  assert.equal(native.indexFile.warmed,undefined);
+  assert.equal(fallback.indexFile.warmed,true);
+  assert.equal(scheduled.length,1);
+  scheduled[0]();
+  assert.deepEqual(primed,[fallback.indexFile]);
+});
 async function companion(blob){
   return {size:blob.size,bytes:new Uint8Array(await blob.arrayBuffer())};
 }
