@@ -823,11 +823,15 @@ function nativeDecimal(part){
   return part.decimal.length===4&&part.column!=='phone'&&(!part.decimal[3]||
     part.width===10&&part.decimal[3]===1&&part.decimal[1]<=16);
 }
-function needsJavaScriptWarmup(idx){
-  // The native batch reader owns dictionaries and posting pages for these
-  // indexes. Keep the JavaScript reader cold until a query actually falls
-  // back to it; primeTerms still loads every fallback query on demand.
+function needsJavaScriptWordWarmup(idx){
+  // Native batch owns dictionaries and posting pages. Keep this duplicate
+  // JavaScript warmup cold; fallback queries still load on demand.
   return !!idx?.meta?.compact&&!!idx.file?.localBase&&!idx.file.nativeBatch;
+}
+function needsJavaScriptDigitWarmup(idx){
+  // Numeric preload is independent from native word batches. Preserve the
+  // JavaScript numeric path whenever the native numeric columns did not fit.
+  return !!idx?.meta?.compact&&!!idx.file?.localBase&&!idx.file.nativeDigits;
 }
 function laneBudget(lanes){
   // A 20M-row index can have more numeric bytes than compressed disk
@@ -915,7 +919,7 @@ async function warmPostings(idx,seg,cycle){
 function warmDigits(lanes=1,reserved=0){
   const cycle=++warmCycle,steps=[];
   const budget=Math.max(0,laneBudget(lanes)-reserved);
-  const sources=collections.map(t=>t.indexFile).filter(needsJavaScriptWarmup);
+  const sources=collections.map(t=>t.indexFile).filter(needsJavaScriptDigitWarmup);
   const total=sources.reduce((sum,idx)=>sum+idx.meta.total,0);
   if(!total)return;
   // The native reader handles large posting pages. Small lists and
@@ -1015,7 +1019,7 @@ function warmWords(){
   const jobs=[];
   for(const t of collections){
     const idx=t.indexFile;
-    if(!needsJavaScriptWarmup(idx))continue;
+    if(!needsJavaScriptWordWarmup(idx))continue;
     if(pool?.owners.has(idx.meta.segments[0])&&idx.meta.lex.some(lex=>(lex.raw||lex.len)>=262144))continue;
     budget-=idx.warmCost||0;
     if(idx.warmed)continue;
