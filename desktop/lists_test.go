@@ -23,11 +23,17 @@ func TestListReaderChecksBeforeServing(t *testing.T) {
 	if data == nil || data.count != n || !bytes.Equal(data.list(n-1), []byte{2}) || data.reader == nil || data.bodyLen != p.Len || len(data.raw) != 0 {
 		t.Fatal("list mismatch")
 	}
-	for _, at := range []int{8, len(raw) - 1} {
-		raw[at] ^= 1
-		if p.read(bytes.NewReader(raw)) != nil {
-			t.Fatal("accepted damaged page")
-		}
-		raw[at] ^= 1
+	// Header corruption is rejected eagerly; posting chunk corruption is
+	// detected when that chunk is actually requested.
+	raw[8] ^= 1
+	if p.read(bytes.NewReader(raw)) != nil {
+		t.Fatal("accepted damaged header")
 	}
+	raw[8] ^= 1
+	raw[len(raw)-1] ^= 1
+	broken := p.read(bytes.NewReader(raw))
+	if broken == nil || broken.list(n-1) != nil {
+		t.Fatal("accepted damaged posting chunk")
+	}
+	raw[len(raw)-1] ^= 1
 }
